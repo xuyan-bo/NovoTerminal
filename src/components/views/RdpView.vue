@@ -146,6 +146,7 @@ const RDP_AUTH_RETRY = 2;
 
 export default {
   name: 'RdpView',
+  emits: ['connection'],
   mixins: [
     createFullscreenMixin({
       fallbackClass: 'is-rdp-fullscreen',

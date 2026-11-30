@@ -94,6 +94,7 @@ const DEFAULT_WIDTHS = [200, 92, 66, 155, 76, 240, 240, 72];
 
 export default {
   name: 'SftpTransferQueue',
+  emits: ['toggle-pause', 'remove-task', 'expand-change'],
   props: {
     tasks: { type: Array, default: () => [] },
     expandedKeys: { type: Array, default: () => [] },

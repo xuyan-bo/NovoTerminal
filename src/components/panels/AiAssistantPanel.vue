@@ -505,6 +505,7 @@ function rowsFromRecord(record) {
 
 export default {
   name: 'AiAssistantPanel',
+  emits: ['close', 'running-change', 'need-input'],
   components: { AiMarkdown },
   props: {
     /** 当前存活的 SSH 会话 ID；重连后会变，届时重新拉历史。 */

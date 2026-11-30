@@ -23,6 +23,7 @@
 <script>
 export default {
   name: 'CtxMenu',
+  emits: ['select'],
   data() {
     return { visible: false, items: [], x: 0, y: 0 };
   },

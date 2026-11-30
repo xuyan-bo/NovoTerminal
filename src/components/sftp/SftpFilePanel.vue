@@ -90,6 +90,27 @@ import { fileIcon } from './utils';
 
 export default {
   name: 'SftpFilePanel',
+  // select 与原生同名事件：声明后监听器只走 emit，不再落到根元素上
+  emits: [
+    'select',
+    'blank-click',
+    'blank-context',
+    'item-dbl',
+    'item-context',
+    'path-input',
+    'navigate',
+    'up',
+    'home',
+    'refresh',
+    'sort-change',
+    'drag-start',
+    'drag-end',
+    'drag-over',
+    'drag-leave',
+    'row-over',
+    'zone-drop',
+    'marquee',
+  ],
   props: {
     side: { type: String, required: true },
     items: { type: Array, default: () => [] },

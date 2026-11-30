@@ -66,6 +66,7 @@ const VNC_AUTH_RETRY = 2;
 
 export default {
   name: 'VncView',
+  emits: ['connection'],
   mixins: [createFullscreenMixin({
     fallbackClass: 'is-vnc-fullscreen',
     onResize() { this._applyVncScale(); },
@@ -83,7 +84,6 @@ export default {
       status: 'idle',
       statusDetail: '',
       liveSessionId: null,
-      rfb: null,
       offState: null,
       desktopName: '',
     };
@@ -128,9 +128,9 @@ export default {
       this.$emit('connection', connected);
     },
     active(v) {
-      if (v && this.rfb) {
+      if (v && this._rfb) {
         this.$nextTick(() => {
-          this.rfb.focus();
+          this._rfb.focus();
         });
       }
     },
@@ -141,6 +141,8 @@ export default {
     this._connectVersion = 0;
     this._reask = false;
     this._authTries = 0;
+    // RFB 实例不能进 data：Vue 3 深响应式会包成 Proxy，事件回调里的原始引用比对会永远失败
+    this._rfb = null;
     this.connect();
   },
   beforeUnmount() {
@@ -232,7 +234,7 @@ export default {
         }
 
         rfb.addEventListener('connect', () => {
-          if (this.rfb !== rfb) return;
+          if (this._rfb !== rfb) return;
           this.status = 'ready';
           this.statusDetail = '';
           this._reask = false;
@@ -250,7 +252,7 @@ export default {
          * 用户只能看到下一次重连时的 ECONNREFUSED（服务器多半已经退出或把本机拉黑），猜不到是口令错。
          */
         rfb.addEventListener('securityfailure', (e) => {
-          if (this.rfb !== rfb) return;
+          if (this._rfb !== rfb) return;
           const reason = (e.detail && e.detail.reason) || '';
           this.status = 'error';
           this.statusDetail = reason ? `${t('vnc.authFailed')} — ${reason}` : t('vnc.authFailed');
@@ -266,7 +268,7 @@ export default {
         });
 
         rfb.addEventListener('disconnect', () => {
-          if (this.rfb !== rfb) return;
+          if (this._rfb !== rfb) return;
           if (this._cleanupClipboard) {
             this._cleanupClipboard();
             this._cleanupClipboard = null;
@@ -284,7 +286,7 @@ export default {
           rfb.sendCredentials({ username, password });
         });
 
-        this.rfb = rfb;
+        this._rfb = rfb;
 
         if (typeof ResizeObserver !== 'undefined' && screenEl) {
           this._resizeObserver = new ResizeObserver(() => {
@@ -315,7 +317,7 @@ export default {
       let pendingWrite = Promise.resolve();
       let keyQueue = null;
       const normalize = (text) => text.replace(/\r\n/g, '\n');
-      const canSync = () => !disposed && this.rfb === rfb && this.active && !rfb.viewOnly &&
+      const canSync = () => !disposed && this._rfb === rfb && this.active && !rfb.viewOnly &&
         document.hasFocus() && screenEl.contains(document.activeElement);
 
       const syncLocal = (force = false) => {
@@ -458,7 +460,7 @@ export default {
     },
 
     _applyVncScale() {
-      const rfb = this.rfb;
+      const rfb = this._rfb;
       if (!rfb) return;
       const s = this._vncScale;
       if (!s || s === 'fit') {
@@ -483,9 +485,9 @@ export default {
         this._cleanupClipboard();
         this._cleanupClipboard = null;
       }
-      if (this.rfb) {
-        try { this.rfb.disconnect(); } catch (_) {}
-        this.rfb = null;
+      if (this._rfb) {
+        try { this._rfb.disconnect(); } catch (_) {}
+        this._rfb = null;
       }
       if (sid && api.vncDisconnect) {
         try {

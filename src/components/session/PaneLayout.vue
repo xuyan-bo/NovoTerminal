@@ -91,6 +91,7 @@ const ZONES = ['top', 'bottom', 'left', 'right', 'center'];
  */
 export default {
   name: 'PaneLayout',
+  emits: ['toggle-tree'],
   components: { TabBar },
   props: {
     node: { type: Object, required: true },

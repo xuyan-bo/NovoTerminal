@@ -74,6 +74,7 @@ const PRE = [
 
 export default {
   name: 'SshThemeDialog',
+  emits: ['saved'],
   props: {
     assetId: { type: String, default: '' },
     /** SSH / Telnet 共用终端配色，按当前访问方式读写，默认 ssh 兼容既有调用 */

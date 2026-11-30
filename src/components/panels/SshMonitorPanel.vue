@@ -140,6 +140,7 @@ const HISTORY = 45;
 
 export default {
   name: 'SshMonitorPanel',
+  emits: ['interval-change', 'close'],
   props: {
     /** probing | live | unsupported | error | offline */
     state: { type: String, default: 'probing' },

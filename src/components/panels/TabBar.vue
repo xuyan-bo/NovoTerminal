@@ -114,6 +114,7 @@ import { isElementIcon } from '../../lib/icons';
  */
 export default {
   name: 'TabBar',
+  emits: ['toggle-tree'],
   components: { CtxMenu },
   props: {
     node: { type: Object, required: true },

@@ -182,6 +182,7 @@ const DOT_STATE = { connecting: 'connecting', ready: 'ready', error: 'error' };
 
 export default {
   name: 'TerminalView',
+  emits: ['connection', 'session'],
   components: {
     SshThemeDialog,
     CtxMenu,

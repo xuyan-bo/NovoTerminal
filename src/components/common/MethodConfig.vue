@@ -94,6 +94,7 @@ import { METHOD_ORDER, getProtocol } from '../../protocols';
 
 export default {
   name: 'MethodConfig',
+  emits: ['port-change', 'auth', 'advanced', 'test', 'remove', 'add'],
   props: {
     /** { [methodId]: { port, advanced?, auth? } }，键序即展示顺序 */
     draft: { type: Object, required: true },
