@@ -135,13 +135,29 @@ export default {
       return !this.appliedFilter.trim();
     },
     treeData() {
-      // el-tree 拖放会就地改写它拿到的那份数组，失败时没有刷新，靠 treeRev 强制重建回真实数据
-      const _ = this.treeRev;
-      return filterTree(
-        buildAssetTree(this.groups),
-        this.appliedFilter,
-        (asset) => assetDisplayUser(asset, store.snapshot.credentials)
-      );
+      // el-tree 收到新数组引用就会清空 nodesMap 整棵重建，重建后展开状态只来自 default-expanded-keys。
+      // refresh() 里对 groups 的去重只保留数组引用，但 snapshot 上的其他字段（credentials）每次都是新引用，
+      // 直接在这里读会让树跟着每次刷新重建，把用户刚点开的文件夹打回去。所以按 rev/groups/filter 缓存，
+      // 只有真正决定结构的数据变化才重建。el-tree 拖放会就地改写它拿到的那份数组，失败时没有刷新，
+      // 靠 treeRev 强制重建回真实数据。搜索态下凭证会影响命中（登录名匹配），credentials 引用变化要重算。
+      const rev = this.treeRev;
+      const groups = this.groups;
+      const filter = this.appliedFilter.trim();
+      const cache = this._treeCache;
+      if (
+        cache &&
+        cache.rev === rev &&
+        cache.filter === filter &&
+        cache.groups === groups &&
+        (filter === '' || cache.creds === store.snapshot.credentials)
+      ) {
+        return cache.data;
+      }
+      const data = filter
+        ? filterTree(buildAssetTree(groups), filter, (asset) => assetDisplayUser(asset, store.snapshot.credentials))
+        : buildAssetTree(groups);
+      this._treeCache = { rev, groups, filter, creds: filter ? store.snapshot.credentials : null, data };
+      return data;
     },
   },
   watch: {
@@ -164,6 +180,11 @@ export default {
     // el-tree 不给拖拽源加类名，只能自己记住那一行并在 dragend 还原
     this._dragEl = null;
     this._filterTimer = null;
+    // treeData 的重建缓存，见 treeData 注释
+    this._treeCache = null;
+    // persistOpen 是先改本地再异步写主进程，期间的 refresh() 快照仍带旧 open 值，
+    // 这里记录尚未被快照确认的本地值，防止刚点的展开/收起被旧快照翻回去
+    this._pendingOpen = new Map();
   },
   mounted() {
     this.syncExpansion();
@@ -203,6 +224,7 @@ export default {
      * 展开状态以持久化的 folder.open 为唯一来源：搜索时命中分支强制展开，但写回仍只在用户操作时发生。
      */
     syncExpansion() {
+      this.reconcilePendingOpen();
       const open = this.groups.filter((g) => g.open !== false).map((g) => 'f:' + g.id);
       const keys = this.appliedFilter.trim() ? Array.from(new Set(open.concat(folderKeys(this.treeData)))) : open;
       this.expandedKeys = keys;
@@ -290,12 +312,35 @@ export default {
     persistOpen(gid, open) {
       const g = this.groups.find((x) => x.id === gid);
       if (g) g.open = open;
-      api.updateGroup(gid, { open }).catch((e) => {
+      const entry = { open, done: false };
+      this._pendingOpen.set(gid, entry);
+      api.updateGroup(gid, { open }).then(() => {
+        entry.done = true;
+      }).catch((e) => {
+        // 写失败时不再坚持本地值，让下一次快照按主进程的真实状态恢复 UI
+        this._pendingOpen.delete(gid);
         if (api.logWrite) {
           api.logWrite({
             level: 'warn', source: 'store', message: 'update group open failed',
             meta: { gid, open, message: e.message || String(e) },
           }).catch(() => {});
+        }
+      });
+    },
+    /**
+     * 快照与 persistOpen 的写入并发时，快照里可能是写之前的旧 open；
+     * 未确认（写入完成且快照已带上相同值）前以本地为准，防止刚点的展开/收起被旧快照翻回去。
+     */
+    reconcilePendingOpen() {
+      if (!this._pendingOpen.size) return;
+      this._pendingOpen.forEach((entry, gid) => {
+        const g = this.groups.find((x) => x.id === gid);
+        if (!g) {
+          this._pendingOpen.delete(gid);
+        } else if (g.open === entry.open) {
+          if (entry.done) this._pendingOpen.delete(gid);
+        } else {
+          g.open = entry.open;
         }
       });
     },

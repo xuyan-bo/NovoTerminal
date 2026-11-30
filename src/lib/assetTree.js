@@ -4,6 +4,8 @@
  * only read it.
  */
 
+import { toRaw } from 'vue';
+
 function childFolders(groups, pid) {
   const parent = pid || '';
   return (groups || []).filter((g) => (g.pid || '') === parent);
@@ -84,6 +86,10 @@ export function cascaderOptions(groups, omitIds = []) {
  * el-tree 的数据：文件夹携带子文件夹与资产，资产以 kind 区分，顺序沿用持久化数组。
  * key 前缀 f:/a: 保证文件夹与资产 id 不会相撞；raw 挂原始对象供插槽渲染。
  * count 是本节点及以下全部资产数，folderCount 只记直接子分组（删除前的占用判断要用）。
+ *
+ * raw 必须取 toRaw：el-tree 对 :data 挂了 deep watcher，只要数据里还挂着响应式对象，
+ * 改任何字段（例如展开时写 group.open）都会触发它，而它内部比较 props.data 与响应式
+ * root.data 恒不相等，于是整棵树重建、所有节点展开态被打回 default-expanded-keys 的旧值。
  */
 export function buildAssetTree(groups) {
   const build = (pid) =>
@@ -98,7 +104,7 @@ export function buildAssetTree(groups) {
         color: g.color || '#409EFF',
         count: g.nodes.length + folders.reduce((sum, f) => sum + f.count, 0),
         folderCount: folders.length,
-        raw: g,
+        raw: toRaw(g),
         children: folders.concat(
           g.nodes.map((asset) => ({
             key: 'a:' + asset.id,
@@ -106,7 +112,7 @@ export function buildAssetTree(groups) {
             id: asset.id,
             gid: g.id,
             name: asset.name || '',
-            raw: asset,
+            raw: toRaw(asset),
           }))
         ),
       };
