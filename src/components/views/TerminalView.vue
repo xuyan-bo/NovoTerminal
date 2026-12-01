@@ -162,7 +162,7 @@
 </template>
 
 <script>
-import { defineAsyncComponent } from 'vue';
+import { defineAsyncComponent, markRaw } from 'vue';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
@@ -333,6 +333,13 @@ export default {
         this._lastW = 0;
         this._lastH = 0;
         this.$nextTick(() => {
+          // 隐藏期间容器是 display:none，尺寸为 0，doFit 一律跳过，终端还停在旧列宽上。
+          // 切回来这一帧必须先按真实尺寸对齐再交给浏览器绘制：走 scheduleFit 的防抖会晚一拍，
+          // 用户看到的就是先按旧尺寸画一帧、随后整体跳一下。
+          this.doFit();
+          // 合屏/分屏回收要过一两帧才把尺寸定稳，差几个像素就会让行数取整多出一行；
+          // 尺寸缓存又会压住后续重算，于是只能靠手动再切一次页签修好。这里自己收敛几帧。
+          this.settleFit();
           this.scheduleFit();
           // xterm only receives keystrokes while focused; tab switches can steal it
           if (this.term) {
@@ -369,6 +376,7 @@ export default {
   mounted() {
     this._fitTimer = null;
     this._rsTimer = null;
+    this._replayPending = 0;
     this._lastW = 0;
     this._lastH = 0;
     this._sentCols = 0;
@@ -378,9 +386,6 @@ export default {
     if (this.attachSessionId && api.sshAttach) this.attachTo(this.attachSessionId);
     else this.connect();
     window.addEventListener('resize', this.scheduleFit);
-  },
-  activated() {
-    this.scheduleFit();
   },
   beforeUnmount() {
     this._disposed = true;
@@ -457,6 +462,7 @@ export default {
     },
     initTerm() {
       if (this.term) return;
+      this._replayPending = 0;
       const term = new Terminal({
         fontSize: 13,
         fontFamily: 'Consolas, "Courier New", monospace',
@@ -479,8 +485,10 @@ export default {
         this.findIndex = ev.resultIndex;
       });
       term.open(this.$refs.termEl);
-      this.term = term;
-      this.fit = fit;
+      // xterm 实例不能进响应式：Proxy 会把内部每次属性读写都过一遍陷阱，重输出时明显变慢，
+      // 且与 initTerm 闭包里持有的原始对象不再全等（与 VNC/RDP 同一类问题）。
+      this.term = markRaw(term);
+      this.fit = markRaw(fit);
       // 远端 shell 自带集成时会用 OSC 7 报告当前目录，记下它供 SFTP 打开时定位
       this._offOsc7 = term.parser.registerOscHandler(7, (data) => this.onOscCwd(data));
       // sync CSS background variable with theme (canvas bg comes from options.theme)
@@ -531,6 +539,9 @@ export default {
     },
 
     async sendInput(data, binary = false) {
+      // 回放历史期间 xterm 会重新解析其中的设备查询（DA/DSR/OSC 颜色、DECRQM），
+      // 应答经 onData 回流就成了「凭空输入」，必须在回放窗口内丢掉
+      if (this._replayPending > 0) return;
       const sid = this.liveSessionId;
       if (!sid || this.status !== 'ready') return;
       try {
@@ -798,7 +809,36 @@ export default {
       this._fitTimer = setTimeout(() => this.doFit(), FIT_DEBOUNCE_MS);
     },
 
-    doFit() {
+    /**
+     * 布局在被激活后的头几帧里还可能微调（合屏少一条分屏缝、滚动条出现等），
+     * 而尺寸缓存 `_lastW/_lastH` 会把后续重算压掉，结果就是「差一点点，手动切一次页签才好」。
+     * 这里连着几帧强制对齐，等价于替用户切那一次。
+     */
+    settleFit(attempts = 3) {
+      // 重排会改 scrollHeight，滚动条中途会被浏览器按旧值锚在半路；先记住收敛前是不是贴底
+      const b = this.term && this.term.buffer && this.term.buffer.active;
+      const wasAtBottom = !!b && b.viewportY >= b.baseY;
+      const step = (left) => {
+        if (this._disposed || !this.term || !this.term.element) return;
+        this.doFit(true);
+        if (left > 0) {
+          requestAnimationFrame(() => step(left - 1));
+          return;
+        }
+        // 收尾再钉一次底部：此时行列已定、scrollHeight 已是最终值，滚动条才会落到底
+        requestAnimationFrame(() => {
+          if (this._disposed || !this.term) return;
+          if (wasAtBottom) {
+            try {
+              this.term.scrollToBottom();
+            } catch (_) {}
+          }
+        });
+      };
+      requestAnimationFrame(() => step(attempts));
+    },
+
+    doFit(force = false) {
       if (!this.term || !this.fit || this._fitting) return;
       const el = this.$refs.termEl;
       if (!el) return;
@@ -806,7 +846,7 @@ export default {
       const h = el.clientHeight;
       if (w < 60 || h < 40) return;
       // Skip if container pixel size unchanged — prevents fit ↔ layout loops
-      if (w === this._lastW && h === this._lastH) return;
+      if (!force && w === this._lastW && h === this._lastH) return;
       this._lastW = w;
       this._lastH = h;
 
@@ -819,12 +859,9 @@ export default {
         this.fit.fit();
       } catch (_) {
         /* ignore */
-      }
-      // 贴底对齐：把 .xterm 高度收成本 rows*行高+上下内边距，余量留给 .ssh-term 顶部
-      const screenEl = el.querySelector('.xterm-screen');
-      if (screenEl && this.term.rows > 0) {
-        const cellH = screenEl.getBoundingClientRect().height / this.term.rows;
-        this.term.element.style.height = this.term.rows * cellH + 10 + 'px';
+      } finally {
+        // 中途抛错也要放开，否则后面每次 doFit 都会被 _fitting 挡掉，终端永久停在小尺寸上
+        this._fitting = false;
       }
       // 窗口尺寸变化后 xterm 视口的 scrollHeight 滞后一帧，原来到底的视图会被误判成滚到了中间；下一帧钉回底部
       if (atBottom) {
@@ -832,7 +869,6 @@ export default {
           if (!this._disposed && this.term) this.term.scrollToBottom();
         });
       }
-      this._fitting = false;
 
       const cols = this.term.cols;
       const rows = this.term.rows;
@@ -932,6 +968,21 @@ export default {
       this.term.writeln(text);
     },
 
+    /**
+     * 换宿主时回放上一实例已渲染的 tail。tail 里带终端查询（DA/DSR/OSC 颜色、DECRQM），
+     * 再让 xterm 解析一遍就会多答一遍，应答被 shell 当输入回显到提示符，拖动一次脏一段。
+     * 回放期间用 write 的回调计数挡住 onData，等这些分片解析完再放行。
+     */
+    writeReplay(chunks) {
+      const term = this.term;
+      if (!term || !chunks || !chunks.length) return;
+      const done = () => {
+        this._replayPending = Math.max(0, (this._replayPending || 0) - 1);
+      };
+      this._replayPending = (this._replayPending || 0) + chunks.length;
+      chunks.forEach((chunk) => term.write(chunk, done));
+    },
+
     chunkToWrite(payload) {
       if (payload == null) return null;
       if (typeof payload === 'string') return payload;
@@ -996,7 +1047,7 @@ export default {
         if (!isCurrent()) return;
         this._sentCols = cols;
         this._sentRows = rows;
-        if (this.term && r.tail) r.tail.forEach((chunk) => this.term.write(chunk));
+        if (this.term && r.tail) this.writeReplay(r.tail);
         this.status = r.ready ? 'ready' : 'connecting';
         // 换宿主不换 runner：它的 client 还是同一个，广播目标 ownerId 已随 ssh:attach 转移
         await this.applyMonitorUi();
@@ -1023,6 +1074,7 @@ export default {
     releaseHost() {
       this._connectVersion += 1;
       this._handedOff = true;
+      this._replayPending = 0;
       if (this._rsTimer) clearTimeout(this._rsTimer);
       if (this.offData) {
         this.offData();
@@ -1363,6 +1415,8 @@ export default {
 
     disconnectNow(silent) {
       this._connectVersion += 1;
+      // 断连时把回放闸门清零：分片回调可能再也不会来，留着会把后续输入全吞掉
+      this._replayPending = 0;
       if (this._rsTimer) clearTimeout(this._rsTimer);
       const sid = this.liveSessionId;
       // 监控要先停：sid 置空后 status 监听与 beforeUnmount 都拿不到会话，runner 只能空转到下一轮
@@ -1651,7 +1705,9 @@ export default {
   background: var(--accent, #409eff);
 }
 .ssh-term :deep(.xterm) {
-  height: 100%;
+  /* 高度交给内容（rows*行高 + 内边距），再由 .ssh-term 的 flex-end 贴底；
+     以前是 height:100% + JS 写行内高度，xterm 视口高度和画布高度对不上，滚动条会错位 */
+  height: auto;
   width: 100%;
   box-sizing: border-box;
   /* FitAddon 只从父元素尺寸里扣 .xterm 自身的 padding，父级带 padding 会被算进可用高度导致多排一行、贴底裁切，故内边距放这里 */

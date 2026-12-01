@@ -1,5 +1,6 @@
 /** Lightweight i18n — components re-read translations when store.localeTick changes */
 
+import { ref } from 'vue';
 import { UI_FONTS } from './constants';
 import zhLocale from 'element-plus/es/locale/lang/zh-cn';
 import enLocale from 'element-plus/es/locale/lang/en';
@@ -13,9 +14,16 @@ export const i18n = {
   locale: 'zh',
 };
 
+/** 语言版本号：t() 每次都读它，computed/render 里的文案才会随切换语言重算 */
+const localeVersion = ref(0);
+
 export function setLocale(locale) {
-  i18n.locale = locale === 'en' ? 'en' : 'zh';
-  document.documentElement.lang = i18n.locale === 'zh' ? 'zh-CN' : 'en';
+  const next = locale === 'en' ? 'en' : 'zh';
+  const changed = i18n.locale !== next;
+  i18n.locale = next;
+  document.documentElement.lang = next === 'zh' ? 'zh-CN' : 'en';
+  // 只有真正换了语言才递增，否则每次 store 刷新都会把所有翻译 computed 打回重算
+  if (changed) localeVersion.value += 1;
 }
 
 /** Element Plus 内置文案（分页、表格空态、日期控件）由根部的 el-config-provider 消费。 */
@@ -24,6 +32,7 @@ export function elementLocale() {
 }
 
 export function t(key, params) {
+  void localeVersion.value;
   const table = dict[i18n.locale] || dict.zh;
   let s = table[key] != null ? table[key] : dict.zh[key] != null ? dict.zh[key] : key;
   if (params) {

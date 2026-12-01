@@ -157,6 +157,11 @@ function normalizeHost(value) {
   return v.startsWith('[') && v.endsWith(']') ? v.slice(1, -1) : v;
 }
 
+/** 过 IPC 的参数必须是纯数据：草稿是 Vue 3 响应式对象（Proxy），结构化克隆会报 "An object could not be cloned." */
+function toPlain(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
 /** IPv6：完整 8 段，或用 `::` 省略一段（最多一处，被省略的段可以位于任意位置） */
 function isIpv6(host) {
   const sides = host.split('::');
@@ -588,11 +593,13 @@ export default {
       }
       try {
         const r = unwrap(
-          await api.sessionTest({
-            asset: { host: normalizeHost(this.form.host) },
-            method,
-            draft: this.draftForProbe(row.id),
-          })
+          await api.sessionTest(
+            toPlain({
+              asset: { host: normalizeHost(this.form.host) },
+              method,
+              draft: this.draftForProbe(row.id),
+            })
+          )
         );
         if (r && r.ok) {
           const parts = [`${t(row.meta.nameKey)} · ${r.latencyMs ?? '-'} ms`];
@@ -647,7 +654,9 @@ export default {
               auth: row.auth ? { ...row.auth } : undefined,
             };
           });
-          const payload = {
+          // 浅拷贝只脱离第一层：advanced 里的 SSH 配色（含嵌套对象与 ansi 数组）仍是响应式 Proxy，
+          // 原样过 IPC 会报 "An object could not be cloned."，整份载荷统一转纯数据
+          const payload = toPlain({
             name: this.form.name.trim(),
             icon: this.form.icon,
             host: normalizeHost(this.form.host),
@@ -655,7 +664,7 @@ export default {
             note: this.form.note,
             methods,
             gid: this.form.gid,
-          };
+          });
           if (this.isEdit) {
             await updateAsset(store.assetDialog.editId, payload);
             this.$message.success(t('msg.assetUpdated'));

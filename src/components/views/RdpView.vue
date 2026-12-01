@@ -55,6 +55,7 @@
 </template>
 
 <script>
+import { markRaw } from 'vue';
 import { connectionErrorMessage, api, unwrap, refresh, findAsset, enabledMethods, store } from '../../store';
 import { t } from '../../i18n';
 import init, {
@@ -214,6 +215,9 @@ export default {
     active(v) {
       if (v && this.session) {
         this.$nextTick(() => {
+          // 隐藏时容器是 0 尺寸，缩放只能等 ResizeObserver 回调，切回来会晚一帧对齐；
+          // 这里先按当前尺寸算一次，画面直接以最终大小出现
+          this._applyScale();
           const c = this.$refs.canvas;
           c && c.focus();
         });
@@ -412,7 +416,9 @@ export default {
           this.disconnectNow(true);
           return;
         }
-        this.session = session;
+        // WASM 会话不能进响应式：代理后 this.session 与 setupInput 拿到的原始对象不再全等，
+        // 每个输入回调都会被「会话已换」的判断挡掉，于是画面照常刷新但鼠标键盘毫无反应。
+        this.session = markRaw(session);
         const ds = session.desktopSize();
         canvas.width = ds.width;
         canvas.height = ds.height;
