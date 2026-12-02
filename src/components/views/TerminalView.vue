@@ -1625,6 +1625,9 @@ export default {
   opacity: 0.55;
   transition: opacity 0.18s ease, background 0.18s ease;
 }
+.monitor-toggle:focus {
+  outline: none;
+}
 .monitor-toggle:hover {
   opacity: 1;
   background: rgba(28, 36, 48, 0.9);

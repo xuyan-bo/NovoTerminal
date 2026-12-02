@@ -14,6 +14,7 @@
           :allow-drag="allowDrag"
           :allow-drop="allowDrop"
           :default-expanded-keys="expandedKeys"
+          :auto-expand-parent="false"
           highlight-current
           empty-text=" "
           @node-click="onNodeClick"
@@ -228,6 +229,12 @@ export default {
       const open = this.groups.filter((g) => g.open !== false).map((g) => 'f:' + g.id);
       const keys = this.appliedFilter.trim() ? Array.from(new Set(open.concat(folderKeys(this.treeData)))) : open;
       this.expandedKeys = keys;
+      // el-tree 的 defaultExpandedKeys watcher 会以 autoExpandParent=true 展开命中节点的整条祖先链，
+      // 重建时 setCurrentNodeKey 也会展开 currentKey 的父链；两者都会把按 folder.open 收起的分组
+      // （包括与被操作资产无关的其他顶级分组）闪一下展开，随后又被下面的循环收回。
+      // 模板已关掉 autoExpandParent；这里在重建前清掉 current key，恢复选中时也显式关掉自动展开。
+      const currentTree = this.$refs.tree;
+      if (currentTree) currentTree.setCurrentKey(null);
       this.$nextTick(() => {
         const tree = this.$refs.tree;
         if (!tree) return;
@@ -238,7 +245,7 @@ export default {
           if (set.has(key)) node.expand();
           else node.collapse();
         });
-        tree.setCurrentKey(this.activeAssetId ? 'a:' + this.activeAssetId : null);
+        tree.setCurrentKey(this.activeAssetId ? 'a:' + this.activeAssetId : null, false);
       });
     },
 
