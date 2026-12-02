@@ -125,6 +125,13 @@ class AiManager {
         compressTurn: 0,
         /** 归档归属与记录身份：第一次用到时从 SSH 会话取，之后即使连接已断也还能归档。 */
         meta: null, recordId: '', title: '',
+        /**
+         * 标题还是 autoTitle 兜底名（没被用户改过、也没被 AI 命名过）时为 true：
+         * 首轮问答成功后据此决定要不要让模型自动起名。
+         */
+        titleAuto: false,
+        /** 自动命名请求在途标记：防止同一场会话并发起多个命名请求。 */
+        titlePending: false,
       };
       this.conversations.set(sessionId, conv);
     }
@@ -219,6 +226,7 @@ class AiManager {
     conv.record = [];
     conv.recordId = '';
     conv.title = '';
+    conv.titleAuto = false;
     conv.context = null;
     conv.tokenRatio = 1;
     conv.compressTurn = 0;
@@ -229,6 +237,9 @@ class AiManager {
   _archive(conv, title) {
     if (!this.sessions || !conv.meta || !conv.record.length) return null;
     try {
+      // 写文件时既没有指定名也没有内存名，说明最终用的是 autoTitle 兜底：
+      // 这条对话还没有「人工确认过」的名字，标记成可被 AI 自动命名。
+      const fallbackTitle = !((typeof title === 'string' && title.trim()) || conv.title);
       const summary = this.sessions.write({
         id: conv.recordId || 'ais-' + crypto.randomUUID(),
         ...conv.meta,
@@ -244,10 +255,69 @@ class AiManager {
       });
       conv.recordId = summary.id;
       conv.title = summary.title;
+      // 只置 true 不置 false：后续归档带着内存里的兜底名再来，不能把它洗成「用户起的名」；
+      // 改成 false 的入口只有三处——用户改名、AI 命名成功、载入已有记录。
+      if (fallbackTitle) conv.titleAuto = true;
       return summary;
     } catch (e) {
       this.log && this.log.error('ai', 'ai session archive failed', { sessionId: conv.sessionId, code: e.code, message: e.message });
       return null;
+    }
+  }
+
+  /**
+   * 会话自动命名：首轮问答成功跑完（此时会话选用的模型已被验证可用）后，
+   * 用同一个模型把开头的一问一答压成一个短标题。整个动作是静默的——
+   * 失败只记日志、保留首条提问的兜底名；生成期间被改名、切走或新建会话就放弃这份结果。
+   */
+  async _aiTitle(conv, model) {
+    if (!conv.titleAuto || conv.titlePending) return;
+    const qa = [];
+    for (const m of conv.record) {
+      if (m.role === 'user' && m.text) qa.push((this.store.getSettings().lang === 'en' ? 'User: ' : '用户：') + String(m.text).slice(0, 400));
+      else if (m.role === 'ai' && m.text) qa.push((this.store.getSettings().lang === 'en' ? 'Assistant: ' : '助手：') + String(m.text).slice(0, 400));
+      if (qa.length >= 6) break;
+    }
+    // 至少要凑出一问一答才有可归纳的内容；只有一句提问就先不生成，等回答回来再说
+    if (qa.length < 2) return;
+    // 生成期间会话可能被改名/切走/重新开档：记下此刻的身份，回来时对不上就放弃
+    const atRecordId = conv.recordId;
+    const atTitle = conv.title;
+    conv.titlePending = true;
+    const en = this.store.getSettings().lang === 'en';
+    try {
+      const res = await completeOnce({
+        baseUrl: model.baseUrl,
+        apiKey: model.apiKey,
+        model: model.model,
+        messages: [
+          {
+            role: 'system',
+            content: en
+              ? 'You name a conversation. Read the exchange below and output one short title (at most 5 words) in English. Output the title only: no quotes, no ending punctuation, no explanation.'
+              : '根据下面的对话内容起一个简短的会话标题，不超过 12 个字，用简体中文。只输出标题本身：不要引号、不要句号等结尾标点、不要任何解释或前缀。',
+          },
+          { role: 'user', content: qa.join('\n\n') },
+        ],
+        // 思考型模型会把额度先花在 reasoning 上，给足余量免得 content 为空
+        maxTokens: 512,
+        temperature: 0.2,
+      });
+      const title = String(res.text || '').trim().split(/\r?\n/)[0]
+        .replace(/^[\s"'「『【（(]+/, '')
+        .replace(/[\s"'」』】）)。.,!?！？]+$/, '')
+        .slice(0, TITLE_CHARS);
+      if (!title) return;
+      if (!conv.titleAuto || conv.title !== atTitle || conv.recordId !== atRecordId) return;
+      conv.title = title;
+      conv.titleAuto = false;
+      this._archive(conv, title);
+      this.emitTurn(conv, { type: 'title', title, recordId: conv.recordId });
+      this.log && this.log.info('ai', 'ai session title generated', { sessionId: conv.sessionId, host: conv.meta ? conv.meta.host : '', model: model.model, title });
+    } catch (error) {
+      this.log && this.log.warn('ai', 'ai session title generation failed, keep fallback title', { sessionId: conv.sessionId, code: error.code, message: error.message });
+    } finally {
+      conv.titlePending = false;
     }
   }
 
@@ -266,7 +336,10 @@ class AiManager {
     const conv = this._meta(req && req.sessionId);
     const session = this.sessions.rename(conv.meta.assetId, conv.meta.protocol, req.id, req.title);
     // 改的正是当前这条记录时，内存里的名字必须跟着变，否则下一轮写文件会覆盖回旧名
-    if (req.id === conv.recordId) conv.title = session.title;
+    if (req.id === conv.recordId) {
+      conv.title = session.title;
+      conv.titleAuto = false;
+    }
     return { ok: true, session };
   }
 
@@ -280,6 +353,7 @@ class AiManager {
       // 删掉的就是当前对话：内存里一并丢掉，不然下一轮会把它当成新会话再写一份
       conv.recordId = '';
       conv.title = '';
+      conv.titleAuto = false;
       conv.record = [];
       conv.messages = [];
       conv.context = null;
@@ -303,6 +377,8 @@ class AiManager {
     conv.record = rec.messages.slice();
     conv.recordId = rec.id;
     conv.title = rec.title;
+    // 载入的是已有记录：标题以落盘的那份为准，不再触发自动命名
+    conv.titleAuto = false;
     conv.messages = this._contextFromRecord(rec);
     conv.compressTurn = 0;
     const ratio = Number(rec.context && rec.context.ratio);
@@ -729,7 +805,11 @@ class AiManager {
     }
     // 面板可能已经给这条对话改过名，先接住再落盘，否则首次写文件会退回自动标题
     const named = typeof req.title === 'string' ? req.title.trim().slice(0, TITLE_CHARS * 3) : '';
-    if (named) conv.title = named;
+    if (named) {
+      conv.title = named;
+      // 用户亲口起的名字不作废：自动命名不会再碰这条对话
+      conv.titleAuto = false;
+    }
     this._archive(conv, conv.title);
 
     const ctx = {
@@ -1001,6 +1081,9 @@ class AiManager {
       // 收尾这轮又追加了正文与工具回包，圆环要显示的是真正留下来的量
       if (scope) this.emitContext(conv, this._budget(conv, scope));
       this._archive(conv, conv.title);
+      // 正常答完一轮说明当前模型可用：标题还是兜底名就让这个模型顺手起一个，
+      // 异步进行不阻塞收尾；失败/被改名/切会话都静默放弃。
+      if (finished) setImmediate(() => { this._aiTitle(conv, model).catch(() => {}); });
       // 回合在插话注入前就结束了（末轮直接作答、异常等）：接成新一轮，
       // 否则这条引导会无声消失；state 保持 running，渲染端不会并发 flush 自己的队列。
       const leftover = conv.steering.splice(0);

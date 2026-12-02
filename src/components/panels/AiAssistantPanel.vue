@@ -1101,6 +1101,16 @@ export default {
         if (api.aiScreenReply) api.aiScreenReply({ sessionId: this.sessionId, requestId: ev.requestId, text: this.screenText() });
         return;
       }
+      if (ev.type === 'title') {
+        // 主进程用模型给会话自动起的标题：头部展示与历史列表同步换名；
+        // 用户手动改过名的话主进程根本不会发这条事件，这里不必再做取舍。
+        if (ev.title) this.sessionTitle = ev.title;
+        if (ev.recordId) {
+          const hit = this.historyRows.find((x) => x.id === ev.recordId);
+          if (hit) hit.title = ev.title;
+        }
+        return;
+      }
       if (ev.type === 'done') {
         this.running = false;
         const turn = this.turnOf(ev);
