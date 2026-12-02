@@ -13,9 +13,13 @@ const AI_DEFAULTS = Object.freeze({
   temperature: 0.2,
   services: [],
   defaultRef: null,
+  search: null,
 });
 
 const PERMISSIONS = ['ask', 'auto', 'full'];
+
+/** 搜索服务商的合法 id，必须与 webSearch.js 的 PROVIDERS 一致（改一处必须改两处）。 */
+const SEARCH_PROVIDERS = ['tavily', 'brave', 'bocha', 'exa', 'bailian'];
 
 /**
  * 上下文窗口的边界，单位是 token（设置页按 k token 输入，1k = 1000 token）。
@@ -92,6 +96,27 @@ function normalizeService(raw) {
   return { id, name: str(src.name, 60) || baseUrl, baseUrl, apiKey: str(src.apiKey, 400), models };
 }
 
+/**
+ * 联网搜索配置：baseUrl 留空表示跟随所选服务商的默认地址（由 webSearch.js 解析），
+ * 这样切换服务商不会残留上一个家的地址；写了值就按自建代理/中转对待。
+ * freshness 是通用过滤参数，不支持的服务商在 webSearch.js 里忽略。
+ */
+const SEARCH_FRESHNESS = ['any', 'day', 'week', 'month', 'year'];
+
+function normalizeSearch(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  let baseUrl = str(src.baseUrl, 300).replace(/\/+$/, '');
+  if (baseUrl && !/^https?:\/\//i.test(baseUrl)) baseUrl = '';
+  return {
+    enabled: bool(src.enabled, false),
+    provider: SEARCH_PROVIDERS.includes(src.provider) ? src.provider : 'tavily',
+    baseUrl,
+    apiKey: str(src.apiKey, 400),
+    maxResults: int(src.maxResults, 1, 10, 5),
+    freshness: SEARCH_FRESHNESS.includes(src.freshness) ? src.freshness : 'any',
+  };
+}
+
 function normalize(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const seenService = new Set();
@@ -115,6 +140,7 @@ function normalize(raw) {
     temperature: clampTemp(src.temperature, AI_DEFAULTS.temperature),
     services,
     defaultRef,
+    search: normalizeSearch(src.search),
   };
 }
 
@@ -157,4 +183,4 @@ function resolveModel(settings, ref) {
   };
 }
 
-module.exports = { AI_DEFAULTS, PERMISSIONS, CONTEXT_DEFAULT, normalize, resolveModel };
+module.exports = { AI_DEFAULTS, PERMISSIONS, CONTEXT_DEFAULT, SEARCH_PROVIDERS, normalize, resolveModel };

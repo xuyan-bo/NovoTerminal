@@ -32,6 +32,7 @@ const {
 } = require('./ai/aiAttachments');
 const { testConnection, listModels } = require('./ai/aiClient');
 const { normalize: normalizeAi } = require('./ai/aiSettings');
+const { searchWeb } = require('./ai/webSearch');
 const { SSH_DEFAULTS, isPrivateKeyUsable } = require('./ssh/connection');
 const { createHostKeyVerifier } = require('./ssh/hostKeys');
 const { SshPrompts } = require('./ssh/SshPrompts');
@@ -1701,12 +1702,27 @@ function registerIpc() {
       throw e;
     }
   }, true);
+  // 搜索测试按服务商发一条真实查询：探活不通不等于能搜到内容，能返回结果才算通过
+  handle('ai:search-test', async (sender, req) => {
+    const src = req && typeof req === 'object' ? req : {};
+    const cfg = normalizeAi({ search: src }).search;
+    const query = typeof src.query === 'string' && src.query.trim() ? src.query.trim().slice(0, 100) : 'test';
+    if (!cfg.apiKey) throw Object.assign(new Error('Missing API key'), { code: 'AI_NO_KEY' });
+    const started = Date.now();
+    try {
+      await searchWeb(query, cfg);
+      logger.info('ai', 'ai search test ok', { provider: cfg.provider, baseUrl: cfg.baseUrl || '', ms: Date.now() - started });
+      return { ms: Date.now() - started };
+    } catch (e) {
+      logger.warn('ai', 'ai search test failed', { provider: cfg.provider, baseUrl: cfg.baseUrl || '', code: e.code || 'AI_SEARCH_HTTP', message: e.message });
+      throw e;
+    }
+  }, true);
   handle('ai:models', async (sender, req) => {
     const probe = aiProbe(req);
     try {
       const r = await listModels(probe);
-      logger.info('ai', 'ai model list fetched', { baseUrl: safeBaseUrl(probe.baseUrl), ms: r.ms, models: r.models.length });
-      return r;
+      logger.info('ai', 'ai model list fetched', { baseUrl: safeBaseUrl(probe.baseUrl), ms: r.ms, models: r.models.length });      return r;
     } catch (e) {
       logger.warn('ai', 'ai model list failed', { baseUrl: safeBaseUrl(probe.baseUrl), code: e.code || 'AI_REQUEST', message: e.message });
       throw e;

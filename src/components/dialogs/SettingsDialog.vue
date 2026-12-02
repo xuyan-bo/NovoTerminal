@@ -216,7 +216,7 @@
                     <span class="svc-tag" :class="svc.test.ok ? 'ok' : 'bad'">{{ svc.test.text }}</span>
                   </el-tooltip>
                   <span class="svc-ops">
-                    <el-button type="text" :loading="!!svc.testing" @click="testService(svc)">
+                    <el-button link type="primary" :loading="!!svc.testing" @click="testService(svc)">
                       {{ $t('settings.ai.test') }}
                     </el-button>
                     <el-popconfirm
@@ -227,7 +227,7 @@
                       @confirm="removeService(i)"
                     >
                       <template #reference>
-                        <el-button type="text" class="svc-del">{{ $t('settings.ai.deleteService') }}</el-button>
+                        <el-button link type="primary" class="svc-del">{{ $t('settings.ai.deleteService') }}</el-button>
                       </template>
                     </el-popconfirm>
                   </span>
@@ -264,7 +264,7 @@
                     <el-tooltip :content="$t('settings.ai.modelsTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
                     <el-button
                       class="head-plus"
-                      type="text"
+                      link type="primary"
                       icon="Plus"
                       :loading="!!svc.picking"
                       :title="$t('settings.ai.pickModels')"
@@ -330,13 +330,13 @@
                       </el-tooltip>
                       <el-button
                         v-if="editing[svc.id + '#' + m.id]"
-                        type="text"
+                        link type="primary"
                         @click="commitModelEdit(svc, m)"
                       >{{ $t('settings.ai.confirm') }}</el-button>
-                      <el-button v-else type="text" @click="startModelEdit(svc, m)">{{ $t('settings.ai.editAlias') }}</el-button>
+                      <el-button v-else link type="primary" @click="startModelEdit(svc, m)">{{ $t('settings.ai.editAlias') }}</el-button>
                       <el-button
                         v-if="editing[svc.id + '#' + m.id]"
-                        type="text"
+                        link type="primary"
                         @click="cancelModelEdit(svc, m)"
                       >{{ $t('settings.cancel') }}</el-button>
                       <el-popconfirm
@@ -348,7 +348,7 @@
                         @confirm="removeModel(svc, j)"
                       >
                         <template #reference>
-                          <el-button type="text" class="svc-del">
+                          <el-button link type="primary" class="svc-del">
                             {{ $t('settings.ai.deleteModel') }}
                           </el-button>
                         </template>
@@ -372,15 +372,83 @@
                     />
                     <span class="model-ops">
                       <el-button @click="addModel(svc)">{{ $t('settings.ai.addModel') }}</el-button>
-                      <el-button type="text" @click="closeManual(svc)">{{ $t('settings.cancel') }}</el-button>
+                      <el-button link type="primary" @click="closeManual(svc)">{{ $t('settings.cancel') }}</el-button>
                     </span>
                   </div>
-                  <el-button v-else type="text" icon="Plus" @click="openManual(svc)">
+                  <el-button v-else link type="primary" icon="Plus" @click="openManual(svc)">
                     {{ $t('settings.ai.manualAdd') }}
                   </el-button>
                 </div>
               </div>
               <el-button icon="Plus" @click="addService">{{ $t('settings.ai.addService') }}</el-button>
+            </div>
+          </el-form-item>
+
+          <el-form-item>
+            <template #label>
+              {{ $t('settings.ai.search') }}
+              <el-tooltip :content="$t('settings.ai.searchTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
+            </template>
+            <el-switch v-model="ai.search.enabled" />
+          </el-form-item>
+          <el-form-item v-if="ai.search.enabled">
+            <template #label>
+              {{ $t('settings.ai.searchProvider') }}
+            </template>
+            <div class="svc-list">
+              <div class="svc-card">
+                <div class="svc-top">
+                  <el-select v-model="ai.search.provider" style="width: 150px" @change="onSearchProviderChange">
+                    <el-option v-for="p in AI_SEARCH_PROVIDERS" :key="p.id" :value="p.id" :label="p.label" />
+                  </el-select>
+                  <el-tooltip v-if="searchTest" :content="searchTest.text" placement="top">
+                    <span class="svc-tag" :class="searchTest.ok ? 'ok' : 'bad'">{{ searchTest.text }}</span>
+                  </el-tooltip>
+                  <span class="svc-ops">
+                    <el-button link type="primary" :loading="searchTesting" @click="testSearch">
+                      {{ $t('settings.ai.test') }}
+                    </el-button>
+                  </span>
+                </div>
+                <div class="svc-grid">
+                  <label class="svc-field">
+                    <span>
+                      {{ $t('settings.ai.searchBaseUrl') }}
+                      <el-tooltip :content="$t('settings.ai.searchBaseUrlTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
+                    </span>
+                    <el-input v-model="ai.search.baseUrl" class="mono" maxlength="300" :placeholder="searchBaseUrlPlaceholder" />
+                  </label>
+                  <label class="svc-field">
+                    <span>{{ $t('settings.ai.searchApiKey') }}</span>
+                    <el-input v-model="ai.search.apiKey" class="mono" maxlength="400" autocomplete="off"
+                              :type="searchKey.visible ? 'text' : 'password'" clearable>
+                      <template #append>
+                        <button
+                          type="button"
+                          class="svc-key-reveal"
+                          :disabled="searchKey.checking"
+                          :title="searchKey.checking ? $t('auth.verifying') : (searchKey.visible ? $t('auth.hidePass') : $t('auth.revealPass'))"
+                          @click="onToggleSearchKeyVisible"
+                        >
+                          <svg-icon v-if="searchKey.checking" class="spin-icon" name="spinner" :size="14" />
+                          <svg-icon v-else-if="!searchKey.visible" name="eye-open" :size="18" />
+                          <svg-icon v-else name="eye-closed" :size="18" />
+                        </button>
+                      </template>
+                    </el-input>
+                  </label>
+                </div>
+                <label class="svc-field svc-count">
+                  <span>{{ $t('settings.ai.searchMaxResults') }}</span>
+                  <el-input-number v-model="ai.search.maxResults" :min="AI_SEARCH_LIMITS.maxResults[0]" :max="AI_SEARCH_LIMITS.maxResults[1]" controls-position="right" />
+                </label>
+                <label class="svc-field svc-count">
+                  <span>{{ $t('settings.ai.searchFreshness') }}</span>
+                  <el-select v-model="ai.search.freshness" style="width: 150px">
+                    <el-option v-for="f in AI_SEARCH_FRESHNESS" :key="f.id" :value="f.id" :label="$t('settings.ai.searchFresh' + f.id[0].toUpperCase() + f.id.slice(1))" />
+                  </el-select>
+                </label>
+              </div>
             </div>
           </el-form-item>
         </div>
@@ -522,6 +590,9 @@ import {
   AI_PERMISSIONS,
   AI_DEFAULTS,
   AI_LIMITS,
+  AI_SEARCH_PROVIDERS,
+  AI_SEARCH_LIMITS,
+  AI_SEARCH_FRESHNESS,
   AI_CONTEXT_DEFAULT_K,
   AI_CONTEXT_PRESETS,
   RECENT_LIMIT_DEFAULT,
@@ -570,6 +641,15 @@ function cleanService(svc) {
 /** 手输的模型 ID：非空、不含空白、长度受主进程 normalize 的 120 上限约束。 */
 const MODEL_ID_RE = /^[^\s]{1,120}$/;
 
+/** 搜索测试按服务商发一条真实查询（探活≠能搜到内容）；没列出的走通用查询。 */
+const SEARCH_TEST_QUERIES = {
+  tavily: 'OpenAI latest model release',
+  brave: 'independent web search engines',
+  bocha: '杭州今日天气',
+  exa: 'Anthropic Claude announcement',
+  bailian: '阿里云最新产品动态',
+};
+
 /** 什么都没填的服务商是误点「添加」留下的，保存时直接丢掉，不该拦住整次保存。 */
 function isEmptyService(svc) {
   return !String(svc.name || '').trim() && !String(svc.baseUrl || '').trim()
@@ -598,6 +678,11 @@ export default {
       /** 模型行拖动排序：svcId + from 标记被拖行，to 是插入位置（0 ~ length），-1 表示未在拖。 */
       modelDrag: { svcId: '', from: -1, to: -1 },
       picker: { visible: false, service: null, loading: false, error: '', filter: '', rows: [] },
+      /** 搜索 Key 与模型 Key 同一套展示口径：默认打码，查看前先过系统身份验证。 */
+      searchKey: { visible: false, checking: false },
+      /** 搜索测试的结果标签：null 是还没测过，ok/bad 决定 tag 颜色。 */
+      searchTest: null,
+      searchTesting: false,
       ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
       sections: [
         { id: 'general', icon: 'Setting' },
@@ -678,11 +763,20 @@ export default {
     persistedSettings() {
       return store.snapshot.settings;
     },
+    /** 搜索地址的占位提示：跟随当前所选服务商的默认地址，留空即生效。 */
+    searchBaseUrlPlaceholder() {
+      const hit = AI_SEARCH_PROVIDERS.find((p) => p.id === this.ai.search.provider);
+      return hit ? hit.baseUrl : '';
+    },
   },
   watch: {
     visible(v) {
       if (v) {
         this.activeMenu = 'general';
+        this.searchKey.visible = false;
+        // 测试结果是一次性的：重开弹窗还是旧结果会误导（配置可能已经变了），一并清掉
+        this.searchTest = null;
+        this.searchTesting = false;
         this.load();
       }
     },
@@ -697,6 +791,9 @@ export default {
   created() {
     // 模板里引用的静态界限值：普通实例字段，不需要 Vue 观测
     this.AI_LIMITS = AI_LIMITS;
+    this.AI_SEARCH_PROVIDERS = AI_SEARCH_PROVIDERS;
+    this.AI_SEARCH_LIMITS = AI_SEARCH_LIMITS;
+    this.AI_SEARCH_FRESHNESS = AI_SEARCH_FRESHNESS;
     this.RECENT_LIMIT_MAX = RECENT_LIMIT_MAX;
     this.LOG_TOTAL_MIN_MB = LOG_TOTAL_MIN_MB;
     this.LOG_TOTAL_MAX_MB = LOG_TOTAL_MAX_MB;
@@ -780,6 +877,7 @@ export default {
         permission: AI_PERMISSIONS.some((p) => p.id === ai.permission) ? ai.permission : AI_DEFAULTS.permission,
         services,
         defaultRef: refOk ? { serviceId: ref.serviceId, modelId: ref.modelId } : null,
+        search: { ...AI_DEFAULTS.search, ...(ai.search || {}) },
       };
       this.ensureDrafts();
       this.applyAppearance(this.form);
@@ -889,6 +987,70 @@ export default {
         this.$message.error(msg);
       } finally {
         svc._keyChecking = false;
+      }
+    },
+    /** 搜索 Key 的查看流程与模型 Key 一致：非空时先过系统身份验证再显示。 */
+    async onToggleSearchKeyVisible() {
+      if (this.searchKey.checking) return;
+      if (this.searchKey.visible) {
+        this.searchKey.visible = false;
+        return;
+      }
+      if (!String(this.ai.search.apiKey || '').trim()) {
+        this.searchKey.visible = true;
+        return;
+      }
+      if (!api.verifySystemAuth) {
+        this.$message.error(t('auth.needElectron'));
+        return;
+      }
+      this.searchKey.checking = true;
+      try {
+        const r = unwrap(await api.verifySystemAuth(t('auth.viewKeyReason')));
+        if (r && r.ok) {
+          this.searchKey.visible = true;
+        } else {
+          const code = (r && r.code) || '';
+          let msg = t('auth.failed');
+          if (/Canceled|UserCanceled/i.test(code)) msg = t('auth.canceled');
+          else if (/NotConfigured/i.test(code)) msg = t('auth.notConfigured');
+          else if (r && r.message) msg = r.message;
+          this.$message.error(msg);
+        }
+      } catch (e) {
+        const code = e.code || '';
+        let msg = e.message || t('auth.failed');
+        if (/Canceled|UserCanceled/i.test(code)) msg = t('auth.canceled');
+        else if (/NotConfigured/i.test(code)) msg = t('auth.notConfigured');
+        this.$message.error(msg);
+      } finally {
+        this.searchKey.checking = false;
+      }
+    },
+    /** 搜索测试：按当前所选服务商发一条真实查询，成功与否都挂在下拉右侧的 tag 上。 */
+    async testSearch() {
+      if (this.searchTesting) return;
+      if (!String(this.ai.search.apiKey || '').trim()) {
+        this.$message.warning(t('settings.ai.searchTestNeedKey'));
+        return;
+      }
+      this.searchTesting = true;
+      this.searchTest = null;
+      const started = Date.now();
+      try {
+        unwrap(await api.aiSearchTest({
+          provider: this.ai.search.provider,
+          baseUrl: String(this.ai.search.baseUrl || '').trim(),
+          apiKey: String(this.ai.search.apiKey || ''),
+          maxResults: Number(this.ai.search.maxResults) || AI_DEFAULTS.search.maxResults,
+          freshness: this.ai.search.freshness,
+          query: SEARCH_TEST_QUERIES[this.ai.search.provider] || 'hello world',
+        }));
+        this.searchTest = { ok: true, text: t('settings.ai.testOk', { ms: Date.now() - started }) };
+      } catch (e) {
+        this.searchTest = { ok: false, text: this.aiErrorText(e) };
+      } finally {
+        this.searchTesting = false;
       }
     },
     removeService(i) {
@@ -1093,7 +1255,20 @@ export default {
         temperature: Number.isFinite(temp) ? temp : AI_DEFAULTS.temperature,
         services,
         defaultRef: refOk ? { serviceId: ref.serviceId, modelId: ref.modelId } : null,
+        search: {
+          enabled: !!this.ai.search.enabled,
+          provider: this.ai.search.provider,
+          baseUrl: String(this.ai.search.baseUrl || '').trim(),
+          apiKey: String(this.ai.search.apiKey || ''),
+          maxResults: Number(this.ai.search.maxResults) || AI_DEFAULTS.search.maxResults,
+          freshness: AI_SEARCH_FRESHNESS.some((f) => f.id === this.ai.search.freshness) ? this.ai.search.freshness : AI_DEFAULTS.search.freshness,
+        },
       };
+    },
+
+    /** 切换搜索服务商就清掉自填地址：自建代理只对配置时的那家有意义，残留会指向错误的端点。 */
+    onSearchProviderChange() {
+      this.ai.search.baseUrl = '';
     },
 
     /** 备份的系统身份验证就在点这颗按钮时做完，弹窗内的导出/导入不再重复认证。 */
@@ -1290,8 +1465,23 @@ export default {
 .svc-tag.ok { background: rgba(103, 194, 58, 0.16); color: var(--success); }
 .svc-tag.bad { background: rgba(245, 108, 108, 0.16); color: var(--danger); }
 .svc-ops { margin-left: auto; display: flex; align-items: center; flex: none; gap: 6px; }
-.svc-del { color: var(--danger); }
-.svc-del:hover { color: var(--danger-hover, #f78989); }
+.svc-count { margin-bottom: 9px; width: 150px; }
+.svc-count .el-input-number { width: 100%; }
+/* el-button 的 type="text" 在 Element Plus 3.0 移除，按官方说明改用 link 属性（配 type 指定主题色）。
+   link 默认高度自适应、上下左右内边距 2px，与旧 text 按钮（32px 行高、左右无内边距）不同，
+   这里补回旧尺寸，免得这一屏的操作按钮换行、错位。 */
+.el-button.is-link {
+  height: 32px;
+  padding: 8px 0;
+  --el-button-hover-link-text-color: var(--el-color-primary-light-3);
+}
+/* 删除按钮走危险色：.el-button.is-link 的文字色权重高于 .svc-del，这里一起提权才压得住 */
+.el-button.svc-del {
+  color: var(--danger);
+}
+.el-button.svc-del:hover {
+  color: var(--danger-hover, #f78989);
+}
 .svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .svc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .svc-field > span { font-size: 11px; color: var(--text-3); }

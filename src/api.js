@@ -270,6 +270,9 @@ export const api = hasBridge
       async aiTest() {
         return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
       },
+      async aiSearchTest() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
+      },
       async aiModels() {
         return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
       },

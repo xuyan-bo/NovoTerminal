@@ -156,6 +156,7 @@ const api = {
   aiHistory: (req) => ipcRenderer.invoke('ai:history', req),
   aiScreenReply: (req) => ipcRenderer.invoke('ai:screen-reply', req),
   aiTest: (req) => ipcRenderer.invoke('ai:test', req),
+  aiSearchTest: (req) => ipcRenderer.invoke('ai:search-test', req),
   aiModels: (req) => ipcRenderer.invoke('ai:models', req),
   onAiEvent: (cb) => {
     const handler = (_e, payload) => cb(payload);

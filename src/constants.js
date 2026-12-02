@@ -503,6 +503,9 @@ export const AI_DEFAULTS = {
   temperature: 0.2,
   services: [],
   defaultRef: null,
+  // 联网搜索：baseUrl 留空表示跟随服务商默认地址，切换服务商时由界面清空；
+  // freshness 是跨服务商的通用过滤参数，不支持的服务商由适配层忽略
+  search: { enabled: false, provider: 'tavily', baseUrl: '', apiKey: '', maxResults: 5, freshness: 'any' },
 };
 
 export const AI_LIMITS = {
@@ -542,6 +545,31 @@ export const AI_CONTEXT_PRESETS = [
   ['mistral', 128],
   ['gemma', 128],
   ['command', 128],
+];
+
+/**
+ * 联网搜索的服务商下拉项，必须与 electron/ai/webSearch.js 的 PROVIDERS 一致：
+ * 那边承载真实请求与响应解析，这边只给设置页下拉与默认地址占位。改一处必须改两处。
+ */
+export const AI_SEARCH_PROVIDERS = [
+  { id: 'tavily', label: 'Tavily', baseUrl: 'https://api.tavily.com' },
+  { id: 'brave', label: 'Brave Search', baseUrl: 'https://api.search.brave.com' },
+  { id: 'bocha', label: '博查 Bocha', baseUrl: 'https://api.bochaai.com' },
+  { id: 'exa', label: 'Exa', baseUrl: 'https://api.exa.ai' },
+  { id: 'bailian', label: '百炼 Web Search', baseUrl: 'https://dashscope.aliyuncs.com/api/v1/mcps/WebSearch' },
+];
+
+export const AI_SEARCH_LIMITS = {
+  maxResults: [1, 10],
+};
+
+/** 联网搜索的时效范围选项，必须与 electron/ai/aiSettings.js 的 SEARCH_FRESHNESS 一致。 */
+export const AI_SEARCH_FRESHNESS = [
+  { id: 'any' },
+  { id: 'day' },
+  { id: 'week' },
+  { id: 'month' },
+  { id: 'year' },
 ];
 
 /** Element async-validator: required with i18n at validate time */

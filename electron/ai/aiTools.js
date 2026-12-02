@@ -27,6 +27,7 @@
 
 const iconv = require('iconv-lite');
 const { exec, platformOf } = require('../ssh/exec');
+const { searchWeb } = require('./webSearch');
 
 /** 日志只记命令名与长度：整条命令行常带明文口令（mysql -p…、curl -u…），不能进持久化日志。 */
 function commandBrief(text) {
@@ -851,6 +852,20 @@ const DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description: '联网搜索公开网页，返回标题、链接与摘要。需要你知识截止之后的信息（新版本发布、近期公告、实时状态）或需要核对不确定的事实时使用；不要用它查这台主机本地的信息，本地信息用 run_command 或文件工具获取。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '搜索关键词，一句话；必要时可带年份或版本号' },
+        },
+        required: ['query'],
+      },
+    },
+  },
 ];
 
 /**
@@ -1273,6 +1288,36 @@ function createTools(ctx) {
     return { channel: 'file', exitCode: 0, text: '已修改 ' + path + '：替换 ' + (opts.replaceAll === true ? hits : 1) + ' 处，' + writtenNote(buf, now) + '。' };
   }
 
+  /** 联网搜索：只读的外部调用，但查询词会外发给第三方并可能产生费用，审批口径与 read_file 一致。 */
+  async function webSearchTool(query, opts = {}) {
+    const cfg = settings.search;
+    if (!cfg || !cfg.enabled || !cfg.apiKey) {
+      return { channel: 'search', failed: true, text: '联网搜索未启用或未配置 API Key，请到设置里开启后重试。' };
+    }
+    if (settings.permission === 'ask') {
+      const decision = await requestApproval({ name: 'web_search', command: query, readOnly: true, reason: '' });
+      if (decision !== 'allow') {
+        return decision === 'deny'
+          ? { channel: 'search', denied: 'deny', text: '用户拒绝了这次联网搜索。不要用同一个关键词重试，直接说明无法获取联网信息。' }
+          : { channel: 'search', denied: decision, text: '这一轮已经结束，搜索没有执行。' };
+      }
+    }
+    if (opts.onStart) opts.onStart();
+    const started = Date.now();
+    try {
+      const text = await searchWeb(query, cfg, { signal });
+      log && log.info('ai', 'ai web_search finished', { sessionId, provider: cfg.provider, query: query.slice(0, 200), ms: Date.now() - started });
+      return { channel: 'search', text: clip(text) };
+    } catch (error) {
+      if (error.code === 'AI_SEARCH_CANCELED') {
+        return { channel: 'search', canceled: true, text: '用户已停止这一轮，搜索没有完成。' };
+      }
+      log && log.warn('ai', 'ai web_search failed', { sessionId, provider: cfg.provider, query: query.slice(0, 200), code: error.code, message: error.message });
+      const hint = error.code === 'AI_SEARCH_AUTH' ? '请检查搜索服务商的 API Key。' : '';
+      return { channel: 'search', failed: true, text: '搜索失败：' + error.message + (hint ? ' ' + hint : '') };
+    }
+  }
+
   async function invoke(call, onStart) {
     const args = call.args || {};
     if (call.name === 'run_command') {
@@ -1328,13 +1373,21 @@ function createTools(ctx) {
       }
       return { channel: 'ask', text: '用户选择：' + picked };
     }
+    if (call.name === 'web_search') {
+      const query = typeof args.query === 'string' ? args.query.trim().slice(0, 400) : '';
+      if (!query) throw aiToolError('AI_ARGS', 'query required');
+      return webSearchTool(query, { onStart });
+    }
     throw aiToolError('AI_UNKNOWN_TOOL', 'unknown tool: ' + String(call.name).slice(0, 60));
   }
 
-  // 关了读屏就别把 read_terminal_screen 报给模型：它既占上下文，又骗模型花一整轮去调一个注定拿不到内容的工具
-  const definitions = settings.readScreen
+  // 关了读屏就别把 read_terminal_screen 报给模型：它既占上下文，又骗模型花一整轮去调一个注定拿不到内容的工具。
+  // 联网搜索同理：没启用或没配 Key 时整个工具不下发。
+  const searchReady = !!(settings.search && settings.search.enabled && settings.search.apiKey);
+  let definitions = settings.readScreen
     ? DEFINITIONS
     : DEFINITIONS.filter((d) => d.function.name !== 'read_terminal_screen');
+  if (!searchReady) definitions = definitions.filter((d) => d.function.name !== 'web_search');
   return { definitions, invoke };
 }
 

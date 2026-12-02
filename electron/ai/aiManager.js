@@ -428,10 +428,11 @@ class AiManager {
       } else if (item.role === 'step') {
         seq += 1;
         const callId = 'restored-' + seq;
-        // 老记录没存工具参数，只能按展示行重建：文件工具回填路径，正文确实拿不回来
+        // 老记录没存工具参数，只能按展示行重建：文件工具回填路径，搜索回填查询词，正文确实拿不回来
         const args = item.name === 'read_terminal_screen' ? {}
-          : item.name === 'read_file' || item.name === 'write_file' || item.name === 'edit_file' ? { path: item.command || '' }
-            : { command: item.command };
+          : item.name === 'web_search' ? { query: item.command || '' }
+            : item.name === 'read_file' || item.name === 'write_file' || item.name === 'edit_file' ? { path: item.command || '' }
+              : { command: item.command };
         out.push({
           role: 'assistant',
           content: null,
@@ -631,6 +632,11 @@ class AiManager {
         : '改文件用文件工具，不要用 shell：往末尾追加几行直接 edit_file 的 mode=append（不必先读全文）；改其中几行先 read_file，再用 edit_file 的 mode=replace，old_string 要逐字取自读到的内容。write_file 只用于新建或整份重写。不要用 echo >>、sed -i、tee 这类命令直接改文件。',
       en ? 'Answer in English.' : '用中文回答。',
     ];
+    if (settings.search && settings.search.enabled && settings.search.apiKey) {
+      lines.push(en
+        ? 'A web_search tool is available: use it proactively when the question involves information beyond your training data (recent releases, current versions, news) or facts you are unsure about, and cite the source URLs in your answer.'
+        : '你可以使用 web_search 工具检索公开网页：涉及你训练数据之后的信息（新版本发布、近期公告、实时状态）或拿不准的事实时主动使用，并在回答里给出引用的来源链接。');
+    }
     if (screen) {
       lines.push('');
       lines.push(en ? '--- terminal screen (most recent lines) ---\n' + screen : '——— 用户终端当前屏幕（最近若干行）———\n' + screen);
@@ -981,7 +987,8 @@ class AiManager {
           const isFileTool = call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file';
           const command = isFileTool && typeof call.args?.path === 'string'
             ? call.args.path.trim().slice(0, 400)
-            : (call.args && typeof call.args.command === 'string' ? call.args.command : '');
+            : call.name === 'web_search' && typeof call.args?.query === 'string' ? call.args.query.trim().slice(0, 400)
+              : (call.args && typeof call.args.command === 'string' ? call.args.command : '');
           // ask_user 自己发 ask / 落 choice，不能再套一层命令卡片
           const isAsk = call.name === 'ask_user';
           // OpenAI 要求每个 tool_call 都有对应回包，缺一条下一轮请求就会被拒
