@@ -44,7 +44,31 @@
           </p>
         </div>
         <div v-for="row in items" :key="row.key" class="ai-item">
-          <div v-if="row.kind === 'user'" class="msg-user">{{ row.text }}</div>
+          <template v-if="row.kind === 'user'">
+            <div v-if="row.text" class="msg-user">{{ row.text }}</div>
+            <div v-if="row.attachments && row.attachments.length" class="msg-atts">
+              <div
+                v-for="a in row.attachments"
+                :key="a.id || a.name"
+                class="att-chip"
+                :class="{ 'is-image': a.kind === 'image' }"
+                :title="a.kind === 'image' ? $t('ai.attPreview') : $t('ai.attOpen')"
+                @click="a.kind !== 'image' && openAttachment(a)"
+              >
+                <el-image
+                  v-if="a.kind === 'image'"
+                  class="att-thumb"
+                  :src="a.preview"
+                  fit="cover"
+                  @click.stop="showImageViewer(a)"
+                />
+                <template v-else>
+                  <el-icon class="att-file"><Document /></el-icon>
+                  <span class="att-name">{{ a.name }}</span>
+                </template>
+              </div>
+            </div>
+          </template>
           <div v-else-if="row.kind === 'steer'" class="msg-user">
             {{ row.text }}
             <span v-if="row.state === 'queued'" class="steer-wait">{{ $t('ai.steerWait') }}</span>
@@ -268,7 +292,8 @@
         <div v-for="(q, i) in queued" :key="q.id" class="ai-queue-row">
           <span class="q-no mono">{{ i + 1 }}</span>
           <span class="q-text">{{ q.text }}</span>
-          <button type="button" class="q-btn" :title="$t('ai.queueSteer')" @click="steerQueued(q)">
+          <el-icon v-if="q.attachmentIds && q.attachmentIds.length" class="q-att"><Paperclip /></el-icon>
+          <button v-if="!q.attachmentIds || !q.attachmentIds.length" type="button" class="q-btn" :title="$t('ai.queueSteer')" @click="steerQueued(q)">
             <el-icon><Promotion /></el-icon>
           </button>
           <button type="button" class="q-btn" :title="$t('ai.queueEdit')" @click="editQueued(q)">
@@ -279,13 +304,51 @@
           </button>
         </div>
       </div>
-      <div class="ai-box" :class="{ 'is-focus': boxFocused }">
+      <div
+        class="ai-box"
+        :class="{ 'is-focus': boxFocused, 'is-drag': dragOver }"
+        @dragover.prevent="onDragOver"
+        @dragleave="onDragLeave"
+        @drop.prevent="onDrop"
+      >
         <div
           class="ai-box-grip"
           :class="{ dragging: boxDragging }"
           :title="$t('ai.resizeTip')"
           @mousedown.prevent="startBoxResize"
         ><i></i></div>
+        <div v-if="attachments.length" class="ai-atts">
+          <div
+            v-for="a in attachments"
+            :key="a.id"
+            class="att-chip"
+            :class="{ 'is-image': a.kind === 'image' }"
+            :title="a.kind === 'image' ? $t('ai.attPreview') : $t('ai.attOpen')"
+            @click="a.kind !== 'image' && openAttachment(a)"
+          >
+            <el-image
+              v-if="a.kind === 'image'"
+              class="att-thumb"
+              :src="a.preview"
+              fit="cover"
+              @click.stop="showImageViewer(a)"
+            />
+            <template v-else>
+              <el-icon class="att-file"><Document /></el-icon>
+              <span class="att-name">{{ a.name }}</span>
+              <span class="att-size mono">{{ fmtSize(a.size) }}</span>
+            </template>
+            <button
+              type="button"
+              class="att-x"
+              :class="{ 'is-corner': a.kind === 'image' }"
+              :title="$t('ai.attRemove')"
+              @click.stop="removeAttachment(a)"
+            >
+              <el-icon><Close /></el-icon>
+            </button>
+          </div>
+        </div>
         <textarea
           ref="boxEl"
           v-model="input"
@@ -296,8 +359,19 @@
           @focus="boxFocused = true"
           @blur="boxFocused = false"
           @keydown="onKeydown"
+          @paste="onPaste"
         ></textarea>
         <div class="ai-bar">
+          <el-tooltip :content="$t('ai.attPickTip')" placement="top">
+            <button
+              type="button"
+              class="bar-btn bar-icon"
+              :disabled="picking || attachments.length >= 6"
+              @click="pickFiles"
+            >
+              <el-icon :class="{ 'is-loading': picking }"><Loading v-if="picking" /><Paperclip v-else /></el-icon>
+            </button>
+          </el-tooltip>
           <el-dropdown trigger="click" placement="top-start" @command="setPermission">
             <button type="button" class="bar-btn" :class="'perm-' + permission">
               <el-icon><component :is="permissionIcon" /></el-icon>{{ $t('ai.perm.' + permission) }}<el-icon class="bar-caret"><ArrowDown /></el-icon>
@@ -374,10 +448,12 @@
       </div>
     </div>
   </div>
+  <el-image-viewer v-if="viewerOpen" :url-list="viewerList" @close="viewerOpen = false" />
 </template>
 
 <script>
 import { reactive } from 'vue';
+import { ElImageViewer } from 'element-plus';
 import { api, unwrap, store } from '../../store';
 import { t } from '../../i18n';
 import { AI_PERMISSIONS } from '../../constants';
@@ -391,6 +467,12 @@ const DAY_MS = 86400000;
 const CAP_RATIO = 0.42;
 const CAP_MIN = 140;
 const TICK_MS = 200;
+const ATT_LIMIT = 6;
+const ATT_ERROR_KEYS = {
+  AI_ATTACH_TOO_LARGE: 'ai.attTooLarge',
+  AI_ATTACH_BINARY: 'ai.attBinary',
+  AI_ATTACH_LIMIT: 'ai.attLimit',
+};
 /** 没有命令行可显示的工具，过程行头部用本地化工具名。 */
 const TOOL_LABELS = {
   read_terminal_screen: 'ai.toolReadScreen',
@@ -465,8 +547,8 @@ function rowsFromRecord(record) {
     if (e.role === 'user') {
       turn = null;
       rows.push(e.steer
-        ? { key: nextKey(), kind: 'steer', text: e.text, state: 'injected' }
-        : { key: nextKey(), kind: 'user', text: e.text });
+        ? { key: nextKey(), kind: 'steer', text: e.text, state: 'injected', attachments: e.attachments || [] }
+        : { key: nextKey(), kind: 'user', text: e.text, attachments: e.attachments || [] });
     } else if (e.role === 'turn') {
       if (turn) {
         turn.ms = e.ms;
@@ -506,7 +588,7 @@ function rowsFromRecord(record) {
 export default {
   name: 'AiAssistantPanel',
   emits: ['close', 'running-change', 'need-input'],
-  components: { AiMarkdown },
+  components: { AiMarkdown, ElImageViewer },
   props: {
     /** 当前存活的 SSH 会话 ID；重连后会变，届时重新拉历史。 */
     sessionId: { type: String, default: '' },
@@ -524,6 +606,12 @@ export default {
       /** 渲染行：提问气泡、逻辑回合、答复气泡、提示行。 */
       items: [],
       input: '',
+      /** 待发送附件：文件已落地到数据目录临时区，这里只留 id 与预览。 */
+      attachments: [],
+      picking: false,
+      dragOver: false,
+      viewerOpen: false,
+      viewerList: [],
       /** 运行中输入的后续消息：先排在这里，当前回合结束再依次送出。 */
       queued: [],
       running: false,
@@ -615,7 +703,8 @@ export default {
       if (!this.items.length) return t('ai.sessionNew');
       if (this.sessionTitle) return this.sessionTitle;
       const first = this.items.find((i) => i.kind === 'user');
-      return first ? clip(String(first.text).replace(/\s+/g, ' ').trim(), 40) : t('ai.untitled');
+      const text = first ? (first.text || (first.attachments || []).map((a) => a.name).join(' ')) : '';
+      return text ? clip(String(text).replace(/\s+/g, ' ').trim(), 40) : t('ai.untitled');
     },
     historyAssetText() {
       const a = this.historyAsset;
@@ -657,7 +746,7 @@ export default {
       return mapped === key ? this.error.message || t('err.AI_REQUEST') : mapped;
     },
     errorNeedsSettings() {
-      return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL'].includes(this.error && this.error.code);
+      return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL', 'AI_VISION'].includes(this.error && this.error.code);
     },
     /** 圆环配色分两档：60% 起变黄提醒，85%（主进程触发压缩的水位）变红。 */
     ctxColor() {
@@ -702,6 +791,7 @@ export default {
   },
   created() {
     this._offEvent = null;
+    this._lastSent = null;
     this._queueSeq = 0;
     this._disposed = false;
     this._boxMove = null;
@@ -719,6 +809,7 @@ export default {
   },
   beforeUnmount() {
     this._disposed = true;
+    this.clearAttachments();
     this.setTicker(false);
     if (this._ro) {
       this._ro.disconnect();
@@ -754,6 +845,7 @@ export default {
     clearConversation() {
       this.items = [];
       this.queued = [];
+      this.clearAttachments();
       this.error = null;
       this.follow = true;
       this.ctx = { ...EMPTY_CTX };
@@ -1023,6 +1115,10 @@ export default {
         // 第一轮提问起记录就存在，主进程把 id 带回来，面板立刻知道自己是「哪一条历史」
         if (ev.recordId) this.recordId = ev.recordId;
         this.error = ev.error && ev.error.code !== 'AI_CANCELED' ? ev.error : null;
+        if (ev.error && ev.error.code === 'AI_VISION' && this._lastSent && this._lastSent.attachments.length) {
+          this.attachments = this._lastSent.attachments.slice();
+          this._lastSent = null;
+        }
         this.stick();
         return;
       }
@@ -1209,22 +1305,154 @@ export default {
       return raw.split(/\r?\n/).slice(-LINE_LIMIT).join('\n');
     },
 
+    async pickFiles() {
+      if (this.picking || !api.aiPickFiles) return;
+      this.picking = true;
+      try {
+        this.applyAttachments(unwrap(await api.aiPickFiles()));
+      } catch (_) {
+        this.$message.warning(t('ai.attReadFailed'));
+      } finally {
+        this.picking = false;
+      }
+    },
+
+    /** 拖拽/粘贴的 File：有本地路径直接落地，图片读成 data URL，其余按文本读取。 */
+    async addFiles(files) {
+      const paths = [];
+      const pendingImages = [];
+      const pendingTexts = [];
+      for (const f of files || []) {
+        const p = api.getPathForFile ? api.getPathForFile(f) : '';
+        if (p) paths.push(p);
+        else if (f && String(f.type || '').startsWith('image/')) pendingImages.push(f);
+        else if (f) pendingTexts.push(f);
+      }
+      const images = await Promise.all(pendingImages.map((f) => new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: f.name || t('ai.attPasted'), dataUrl: String(reader.result || '') });
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(f);
+      })));
+      const texts = await Promise.all(pendingTexts.map((f) => new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ name: f.name || t('ai.attPasted'), text: String(reader.result || '') });
+        reader.onerror = () => resolve(null);
+        reader.readAsText(f);
+      })));
+      const imageList = images.filter(Boolean);
+      const textList = texts.filter(Boolean);
+      if (!paths.length && !imageList.length && !textList.length) return;
+      try {
+        this.applyAttachments(unwrap(await api.aiAddAttachments({ paths, images: imageList, texts: textList })));
+      } catch (_) {
+        this.$message.warning(t('ai.attReadFailed'));
+      }
+    },
+
+    applyAttachments(r) {
+      const files = (r && r.files) || [];
+      const failed = (r && r.failed) || [];
+      const room = ATT_LIMIT - this.attachments.length;
+      if (files.length > room) this.$message.warning(t('ai.attLimit'));
+      this.attachments = this.attachments.concat(files.slice(0, Math.max(0, room)));
+      if (failed.length) this.$message.warning(t(ATT_ERROR_KEYS[failed[0].code] || 'ai.attReadFailed'));
+    },
+
+    removeAttachment(att) {
+      const at = this.attachments.findIndex((a) => a.id === att.id);
+      if (at < 0) return;
+      this.attachments.splice(at, 1);
+      this.dropAttachmentIds([att.id]);
+    },
+
+    clearAttachments() {
+      const ids = this.attachments.map((a) => a.id);
+      this.attachments = [];
+      if (ids.length) this.dropAttachmentIds(ids);
+    },
+
+    dropAttachmentIds(ids) {
+      if (!api.aiRemoveAttachments) return;
+      api.aiRemoveAttachments(ids).catch(() => {});
+    },
+
+    onPaste(e) {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      const files = [];
+      for (const item of items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (!files.length) return;
+      e.preventDefault();
+      this.addFiles(files);
+    },
+
+    onDragOver(e) {
+      this.dragOver = true;
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    },
+
+    onDragLeave(e) {
+      if (e.currentTarget && e.currentTarget.contains && e.currentTarget.contains(e.relatedTarget)) return;
+      this.dragOver = false;
+    },
+
+    onDrop(e) {
+      this.dragOver = false;
+      const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+      if (files.length) this.addFiles(files);
+    },
+
+    fmtSize(n) {
+      if (!n) return '';
+      return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + 'M' : Math.ceil(n / 1024) + 'K';
+    },
+
+    async showImageViewer(att) {
+      if (!api.aiGetAttachment || !att.id) return;
+      try {
+        const data = unwrap(await api.aiGetAttachment(att.id)).data;
+        this.viewerList = [data];
+        this.viewerOpen = true;
+      } catch (e) {
+        this.$message.warning(t(e.code === 'AI_ATTACH_GONE' ? 'err.AI_ATTACH_GONE' : 'ai.attReadFailed'));
+      }
+    },
+
+    async openAttachment(att) {
+      if (!api.aiOpenAttachment || !att.id) return;
+      try {
+        unwrap(await api.aiOpenAttachment(att.id));
+      } catch (e) {
+        this.$message.warning(t(e.code === 'AI_ATTACH_GONE' ? 'err.AI_ATTACH_GONE' : 'ai.attReadFailed'));
+      }
+    },
+
     send(mode) {
       const text = this.input.trim();
-      if (!text || !this.available) return;
+      const attachments = this.attachments.slice();
+      if ((!text && !attachments.length) || !this.available) return;
       // 桥接缺失时先报错并保留输入，不能让用户的文字无声消失
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.input = '';
+      this.attachments = [];
+      const ids = attachments.map((a) => a.id);
       if (this.running) {
-        if (mode === 'steer') this.sendSteer(text);
-        else this.queueText(text);
+        // 插话只走文本：带附件的消息必须等当前回合结束，否则文件还没被读走就被清理
+        if (mode === 'steer' && !ids.length) this.sendSteer(text);
+        else this.queueText(text, ids, attachments);
         return;
       }
-      this.sendText(text);
+      this.sendText(text, ids, attachments);
     },
 
-    queueText(text) {
-      this.queued.push({ id: 'q' + (this._queueSeq += 1), text });
+    queueText(text, attachmentIds, attachments) {
+      this.queued.push({ id: 'q' + (this._queueSeq += 1), text, attachmentIds: attachmentIds || [], attachments: attachments || [] });
       this.follow = true;
       this.scrollToEnd();
     },
@@ -1241,12 +1469,15 @@ export default {
 
     flushQueue() {
       if (this.running || !this.queued.length || !this.available) return;
-      this.sendText(this.queued.shift().text);
+      const q = this.queued.shift();
+      this.sendText(q.text, q.attachmentIds, q.attachments);
     },
 
     removeQueued(item) {
       const at = this.queued.findIndex((q) => q.id === item.id);
-      if (at >= 0) this.queued.splice(at, 1);
+      if (at < 0) return;
+      this.queued.splice(at, 1);
+      if (item.attachmentIds && item.attachmentIds.length) this.dropAttachmentIds(item.attachmentIds);
     },
 
     editQueued(item) {
@@ -1254,6 +1485,7 @@ export default {
       if (at < 0) return;
       this.queued.splice(at, 1);
       this.input = item.text;
+      if (item.attachments && item.attachments.length) this.attachments = item.attachments.slice();
       this.$nextTick(() => {
         if (this.$refs.boxEl) this.$refs.boxEl.focus();
       });
@@ -1264,16 +1496,20 @@ export default {
       this.sendSteer(item.text);
     },
 
-    async sendText(text) {
+    async sendText(text, attachmentIds, attachments) {
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
-      this.items.push({ key: nextKey(), kind: 'user', text });
+      this._lastSent = { attachments: attachments || [] };
+      this.items.push({ key: nextKey(), kind: 'user', text, attachments: attachments || [] });
       const turn = this.startTurn('');
       this.error = null;
       this.running = true;
       this.follow = true;
       this.scrollToEnd();
       try {
-        unwrap(await api.aiSend({ sessionId: this.sessionId, text, screen: this.screenText(), cwd: this.cwd, modelRef: this.modelRef, title: this.sessionTitle }));
+        unwrap(await api.aiSend({
+          sessionId: this.sessionId, text, attachmentIds: attachmentIds || [],
+          screen: this.screenText(), cwd: this.cwd, modelRef: this.modelRef, title: this.sessionTitle,
+        }));
       } catch (e) {
         this.running = false;
         // 主进程在校验阶段就回绝了（未启用、上一条还没结束等），不该留下空回合
@@ -1281,7 +1517,7 @@ export default {
         this.error = { code: e.code || 'AI_REQUEST', message: e.message };
         // done 与下一轮 state 之间有个极短窗口 running 被置回 false，此时发的消息主进程仍在忙；
         // 退回队列，等当前轮结束的 state 事件统一 flush，不能就这么丢了。
-        if (e.code === 'AI_BUSY') this.queued.push({ id: 'q' + (this._queueSeq += 1), text });
+        if (e.code === 'AI_BUSY') this.queued.push({ id: 'q' + (this._queueSeq += 1), text, attachmentIds: attachmentIds || [], attachments: attachments || [] });
         // 其余校验失败主进程不会发 state，队列要在这里接手，否则后续消息永远卡住
         else this.flushQueue();
       }
@@ -1336,6 +1572,7 @@ export default {
 
     clearLocal() {
       this.items = [];
+      this.clearAttachments();
       this.error = null;
       this.follow = true;
       this.sessionTitle = '';
@@ -1374,7 +1611,7 @@ export default {
       // 列表摘要只关心看得见的内容：提问与正文算消息，命令、审批算步骤
       let nodes = 0;
       for (const i of this.items) {
-        if (i.kind === 'user') { texts.push(i.text); continue; }
+        if (i.kind === 'user') { texts.push(i.text || (i.attachments || []).map((a) => a.name).join(' ')); continue; }
         if (i.kind !== 'turn') continue;
         for (const n of i.nodes) {
           if (n.nk === 'say' && String(n.text || '').trim()) texts.push(n.text);
@@ -1765,6 +2002,35 @@ export default {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.msg-atts {
+  display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end;
+  margin-left: auto; width: fit-content; max-width: 92%; margin-top: 6px;
+}
+.msg-atts .att-chip.is-image { cursor: zoom-in; }
+.att-chip {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 190px;
+  padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elevated);
+}
+.att-thumb { width: 20px; height: 20px; border-radius: 4px; object-fit: cover; flex: none; }
+.att-chip.is-image {
+  position: relative; width: 40px; height: 40px; max-width: none; padding: 0;
+  overflow: visible; cursor: zoom-in;
+}
+.att-chip.is-image .att-thumb { width: 100%; height: 100%; border-radius: 5px; }
+.att-x.is-corner {
+  position: absolute; top: -6px; right: -6px; width: 16px; height: 16px; z-index: 1;
+  background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 50%;
+  opacity: 0;
+}
+.att-chip.is-image:hover .att-x.is-corner { opacity: 1; }
+.att-file { font-size: 13px; color: var(--text-3); flex: none; }
+.att-name { font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.att-size { font-size: 10px; color: var(--text-3); flex: none; }
+.att-x {
+  flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 3px; background: none; color: var(--text-3); font-size: 10px; cursor: pointer;
+}
+.att-x:hover { background: var(--bg-hover); color: var(--text); }
 .steer-wait { display: inline-block; margin-left: 6px; font-size: 10px; color: var(--text-3); }
 .msg-ai-cursor {
   display: inline-block;
@@ -1996,6 +2262,7 @@ html.theme-light .act.is-live .a-title.mono,
   cursor: pointer;
 }
 .q-btn:hover { background: var(--bg-hover); color: var(--text); }
+.q-att { flex: none; font-size: 11px; color: var(--text-3); }
 .ai-box {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -2004,6 +2271,9 @@ html.theme-light .act.is-live .a-title.mono,
   transition: border-color 0.15s ease;
 }
 .ai-box.is-focus { border-color: var(--accent); }
+.ai-box.is-drag { border-color: var(--accent); background: var(--accent-soft); }
+.ai-atts { display: flex; gap: 6px; padding: 8px 8px 0; flex-wrap: wrap; }
+.ai-atts .att-chip { flex: none; }
 .ai-box-grip {
   display: flex;
   align-items: center;
@@ -2063,6 +2333,9 @@ html.theme-light .act.is-live .a-title.mono,
   white-space: nowrap;
 }
 .bar-btn:hover { background: var(--bg-hover); color: var(--text); }
+.bar-icon { padding: 0 8px; }
+.bar-icon :deep(.el-icon) { font-size: 15px; }
+.bar-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .bar-caret { font-size: 10px; opacity: 0.7; }
 .bar-btn.perm-auto { color: var(--warning); }
 .bar-btn.perm-full { color: var(--danger); }

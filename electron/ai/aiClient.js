@@ -26,6 +26,12 @@ function clientFor(baseUrl, apiKey) {
   });
 }
 
+/** 多模态请求被拒通常带 400/415/422 与 image/vision 字样的错误体，单独归类才能给出可操作的提示。 */
+function isVisionError(status, message) {
+  if (status !== 400 && status !== 415 && status !== 422) return false;
+  return /image|vision|multimodal|image_url|media type|图片|视觉|多模态/i.test(message);
+}
+
 /** SDK 的异常类型不带我们自己的 code，这里按状态码归一，401/404/429 是最常见的三类。 */
 function toAiError(error) {
   // openai v4 的取消异常 name 就是 'Error'，只按 name 判会把「停止」报成请求失败
@@ -35,6 +41,7 @@ function toAiError(error) {
   const status = Number(error && error.status);
   const message = String((error && error.message) || error || 'unknown error').slice(0, 300);
   if (status === 401 || status === 403) return aiError('AI_AUTH', message, status);
+  if (isVisionError(status, message)) return aiError('AI_VISION', message, status);
   if (status === 404 || status === 400 || status === 422) return aiError('AI_MODEL', message, status);
   if (status === 429) return aiError('AI_RATE', message, status);
   if (status >= 500) return aiError('AI_SERVER', message, status);

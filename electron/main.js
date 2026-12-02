@@ -25,6 +25,11 @@ const { TELNET_DEFAULTS } = require('./telnet/connection');
 const { SshMonitorManager } = require('./ssh/SshMonitorManager');
 const { AiManager } = require('./ai/aiManager');
 const { AiSessionStore } = require('./ai/sessionStore');
+const {
+  fileOf: aiAttachmentFile,
+  pickFiles: pickAiFiles, stagePaths: stageAiPaths, stageImages: stageAiImages, stageTexts: stageAiTexts,
+  readMany: readAiAttachments, removeMany: removeAiAttachments,
+} = require('./ai/aiAttachments');
 const { testConnection, listModels } = require('./ai/aiClient');
 const { normalize: normalizeAi } = require('./ai/aiSettings');
 const { SSH_DEFAULTS, isPrivateKeyUsable } = require('./ssh/connection');
@@ -1576,6 +1581,41 @@ function registerIpc() {
   }, true);
 
   // ---- AI 助手：一切动作都以「是否拥有这条 SSH 会话」为权限边界 ----
+  /** 附件落地在数据目录的 ai-uploads/，跨进程只传 id 与缩略图；只认可信渲染进程。 */
+  handle('ai:pick-files', async (sender) => {
+    const parent = BrowserWindow.fromWebContents(sender) || win;
+    const r = await pickAiFiles(parent, store.getSettings().lang, store.dataDir(), logger);
+    if (r.files.length) logger.info('ai', 'ai attachments picked', { count: r.files.length, kinds: r.files.map((f) => f.kind) });
+    return { ok: true, ...r };
+  }, true);
+  handle('ai:add-attachments', (sender, req) => {
+    const dataDir = store.dataDir();
+    const fromPaths = stageAiPaths(req && req.paths, dataDir, logger);
+    const fromImages = stageAiImages(req && req.images, dataDir, logger);
+    const fromTexts = stageAiTexts(req && req.texts, dataDir, logger);
+    const files = fromPaths.files.concat(fromImages.files, fromTexts.files);
+    if (files.length) logger.info('ai', 'ai attachments picked', { count: files.length, kinds: files.map((f) => f.kind) });
+    return { ok: true, files, failed: fromPaths.failed.concat(fromImages.failed, fromTexts.failed) };
+  }, true);
+  handle('ai:remove-attachments', (sender, req) => {
+    const ids = req && req.ids;
+    removeAiAttachments(ids, store.dataDir());
+    return { ok: true, removed: (Array.isArray(ids) ? ids : []).length };
+  }, true);
+  handle('ai:get-attachment', (sender, req) => {
+    const file = readAiAttachments([req && req.id], store.dataDir())[0];
+    return { ok: true, data: file.data };
+  }, true);
+  handle('ai:open-attachment', (sender, req) => {
+    const id = req && req.id;
+    if (!/^[a-f0-9]{32}$/.test(id)) throw Object.assign(new Error('invalid attachment id'), { code: 'AI_ATTACH_ID' });
+    const file = aiAttachmentFile(store.dataDir(), id);
+    if (!fs.existsSync(file)) throw Object.assign(new Error('attachment missing'), { code: 'AI_ATTACH_GONE' });
+    shell.openPath(file).then((error) => {
+      if (error) logger.error('ai', 'ai attachment open failed', { code: 'AI_OPEN', message: error });
+    });
+    return { ok: true };
+  }, true);
   handle('ai:send', (sender, req) => {
     ownSsh(sender, req && req.sessionId);
     return req && req.mode === 'steer' ? aiAssistant.steer(req) : aiAssistant.turn(req);

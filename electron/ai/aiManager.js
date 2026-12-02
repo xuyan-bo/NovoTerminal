@@ -11,6 +11,7 @@
 
 const crypto = require('crypto');
 const { streamChat, completeOnce } = require('./aiClient');
+const { readMany: readAttachments } = require('./aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('./aiSettings');
 const { createTools, commandBrief } = require('./aiTools');
 const {
@@ -61,10 +62,28 @@ function stepState(outcome, exitCode) {
   return 'done';
 }
 
-/** 没改名时用首条用户提问当会话名；留空由界面按「未命名会话」显示。 */
+/** 没改名时用首条用户提问当会话名；只有附件时退到文件名。 */
 function autoTitle(record) {
-  const first = (record.find((m) => m.role === 'user') || {}).text || '';
-  return first.replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS);
+  const first = record.find((m) => m.role === 'user') || {};
+  const text = first.text || (first.attachments || []).map((a) => a.name).join(' ');
+  return String(text).replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS);
+}
+
+/** 展示记录只留附件元信息，图片 data URL 与文本内容都随临时文件一起清理。 */
+function attachmentMeta(att) {
+  return { id: att.id, name: att.name, kind: att.kind, mime: att.mime, size: att.size, fileUrl: att.fileUrl || '', preview: att.preview || '' };
+}
+
+/** 图片走多模态 part，文本按文件名标段注入；没有附件时仍保持纯字符串 content。 */
+function userContent(text, attachments) {
+  if (!attachments.length) return text;
+  const parts = [];
+  if (text) parts.push({ type: 'text', text });
+  for (const a of attachments) {
+    if (a.kind === 'image') parts.push({ type: 'image_url', image_url: { url: a.data } });
+    else parts.push({ type: 'text', text: '--- attachment: ' + a.name + ' ---\n' + a.data });
+  }
+  return parts;
 }
 
 class AiManager {
@@ -309,7 +328,11 @@ class AiManager {
     const out = [];
     let seq = 0;
     for (const item of record) {
-      if (item.role === 'user') out.push({ role: 'user', content: item.text });
+      if (item.role === 'user') {
+        const names = (item.attachments || []).map((a) => a.name);
+        const head = item.text || '';
+        out.push({ role: 'user', content: names.length ? (head ? head + '\n' : '') + '附件：' + names.join('、') : head });
+      }
       else if (item.role === 'ai') out.push({ role: 'assistant', content: item.text });
       // 思考全文与整轮统计只服务于界面回放，重新塞给模型只会污染上下文
       else if (item.role === 'think' || item.role === 'turn') continue;
@@ -669,7 +692,17 @@ class AiManager {
     const target = this.ssh.execTarget(sessionId);
     if (!target) throw aiError('AI_SESSION_GONE', 'SSH 会话未连接');
     const text = typeof req.text === 'string' ? req.text.trim().slice(0, 8000) : '';
-    if (!text) throw aiError('AI_REQUEST', 'empty message');
+    const attachmentIds = Array.isArray(req.attachmentIds) ? req.attachmentIds.slice(0, 6) : [];
+    let attachments = [];
+    if (attachmentIds.length) {
+      try {
+        attachments = readAttachments(attachmentIds, this.store.dataDir());
+      } catch (error) {
+        this.log && this.log.error('ai', 'ai attachments read failed', { sessionId, code: error.code, message: error.message });
+        throw error;
+      }
+    }
+    if (!text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
 
     const conv = this._meta(sessionId);
     // 插话在 finally 里接成的新一轮会预置 running=true 防止面板并发 flush；
@@ -688,8 +721,12 @@ class AiManager {
     conv.running = true;
     conv.abort = abort;
     conv.turnId = 't' + (conv.turnSeq += 1);
-    conv.messages.push({ role: 'user', content: text });
-    this._record(conv, { role: 'user', text, steer: !!req.steer });
+    const userMessage = { role: 'user', content: userContent(text, attachments) };
+    conv.messages.push(userMessage);
+    this._record(conv, { role: 'user', text, steer: !!req.steer, attachments: attachments.map(attachmentMeta) });
+    if (attachmentIds.length) {
+      this.log && this.log.info('ai', 'ai attachments included', { sessionId, host: target.host, count: attachmentIds.length });
+    }
     // 面板可能已经给这条对话改过名，先接住再落盘，否则首次写文件会退回自动标题
     const named = typeof req.title === 'string' ? req.title.trim().slice(0, TITLE_CHARS * 3) : '';
     if (named) conv.title = named;
@@ -946,6 +983,12 @@ class AiManager {
     } catch (error) {
       const code = error.code || 'AI_REQUEST';
       const canceled = code === 'AI_CANCELED' || abort.signal.aborted;
+      if (code === 'AI_VISION') {
+        // 这条消息没被模型消费过，留在上下文里会让后续每轮都带着同样的图片继续报错
+        const at = conv.messages.indexOf(userMessage);
+        if (at >= 0) conv.messages.splice(at, 1);
+        this.log && this.log.error('ai', 'ai vision unsupported', { sessionId, host: target.host, model: model.model, code, message: error.message });
+      }
       this._repairHistory(conv);
       if (!canceled) this.log && this.log.error('ai', 'ai turn failed', { sessionId, host: target.host, model: model.model, code, message: error.message });
       else this.log && this.log.info('ai', 'ai turn canceled', { sessionId, host: target.host, ms: Date.now() - started });
@@ -969,7 +1012,7 @@ class AiManager {
         this.log && this.log.info('ai', 'ai steer carried to next turn', { sessionId, host: target.host, count: leftover.length });
         const nextAbort = new AbortController();
         conv.abort = nextAbort;
-        const nextReq = { ...req, text: leftover.map((item) => item.text).join('\n'), steer: true, abort: nextAbort };
+        const nextReq = { ...req, text: leftover.map((item) => item.text).join('\n'), attachmentIds: [], steer: true, abort: nextAbort };
         nextReq[INTERNAL_TURN] = true;
         setImmediate(() => { this.turn(nextReq).catch(() => {}); });
       }

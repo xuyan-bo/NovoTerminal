@@ -24,6 +24,8 @@ const GUARD_RATIO = 0.05;
 const MIN_GUARD_TOKENS = 1024;
 /** 每条消息的角色、分隔等结构开销。 */
 const MSG_OVERHEAD_TOKENS = 4;
+/** 一张图按固定估值计入水位，真实图片开销由网关的 usage 校准。 */
+const IMAGE_TOKENS = 1200;
 /** 尾部至少留这么多条不许动，否则模型会连用户刚问什么都看不见。 */
 const KEEP_LAST_MESSAGES = 2;
 /** 少于这么条消息不值得发起压缩请求，直接走裁剪。 */
@@ -49,8 +51,28 @@ function withRatio(tokens, ratio) {
   return Math.ceil(tokens * r);
 }
 
+function contentTokens(content) {
+  if (!Array.isArray(content)) return estimateTokens(content);
+  let n = 0;
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.type === 'text') n += estimateTokens(part.text);
+    else if (part.type === 'image_url') n += IMAGE_TOKENS;
+  }
+  return n;
+}
+
+function contentText(content) {
+  if (!Array.isArray(content)) return String(content == null ? '' : content);
+  return content.map((part) => {
+    if (!part || typeof part !== 'object') return '';
+    if (part.type === 'text') return String(part.text || '');
+    return part.type === 'image_url' ? '[图片]' : '';
+  }).filter(Boolean).join('\n');
+}
+
 function messageTokens(msg, ratio) {
-  let raw = estimateTokens(msg.content) + MSG_OVERHEAD_TOKENS;
+  let raw = contentTokens(msg.content) + MSG_OVERHEAD_TOKENS;
   for (const call of msg.tool_calls || []) {
     raw += estimateTokens(call.function ? call.function.name : '')
       + estimateTokens(call.function ? call.function.arguments : '');
@@ -163,7 +185,7 @@ function digestSource(list) {
   const lines = [];
   let chars = 0;
   for (const m of list) {
-    let body = String(m.content == null ? '' : m.content).slice(0, DIGEST_ITEM_CHARS);
+    let body = contentText(m.content).slice(0, DIGEST_ITEM_CHARS);
     for (const call of m.tool_calls || []) {
       body = (body ? body + ' ' : '') + '调用 ' + (call.function ? call.function.name : '')
         + '(' + String(call.function ? call.function.arguments : '').slice(0, 400) + ')';

@@ -24,6 +24,10 @@ const PROTOCOL_KEY = /^[a-z0-9-]{1,16}$/;
 const SESSION_KEY = /^ais-[a-zA-Z0-9-]{1,64}$/;
 const OUTPUT_CHARS = 4000;
 const TEXT_CHARS = 8000;
+const ATTACH_NAME_CHARS = 120;
+const ATTACH_PREVIEW_CHARS = 20000;
+const CONTEXT_IMAGE_CHARS = 8 * 1024 * 1024;
+const CONTEXT_PARTS = 8;
 /** 正文与思考的上限：远高于单次输出派生上限（`aiManager` 的 OUTPUT_MAX 8192 token）能产出的长度，否则长答案会在记录里被腰斩。 */
 const ANSWER_CHARS = 200000;
 const CONTEXT_ARGS_CHARS = 4000;
@@ -37,11 +41,46 @@ function numOrNull(v) {
   return Number.isFinite(v) ? v : null;
 }
 
+function normalizeRecordAttachments(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const a of list.slice(0, 6)) {
+    if (!a || typeof a !== 'object') continue;
+    const name = str(a.name, ATTACH_NAME_CHARS).trim();
+    const kind = a.kind === 'image' ? 'image' : a.kind === 'text' ? 'text' : '';
+    if (!name || !kind) continue;
+    out.push({
+      id: str(a.id, 32), name, kind,
+      mime: str(a.mime, 60),
+      fileUrl: str(a.fileUrl, 200),
+      size: Number.isFinite(a.size) ? a.size : 0,
+      preview: kind === 'image' ? str(a.preview, ATTACH_PREVIEW_CHARS) : '',
+    });
+  }
+  return out;
+}
+
+function normalizeContentParts(list) {
+  const out = [];
+  for (const p of list.slice(0, CONTEXT_PARTS)) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type === 'text') out.push({ type: 'text', text: str(p.text, ANSWER_CHARS) });
+    else if (p.type === 'image_url') {
+      const url = str(p.image_url && p.image_url.url, CONTEXT_IMAGE_CHARS);
+      if (url) out.push({ type: 'image_url', image_url: { url } });
+    }
+  }
+  return out;
+}
+
 function summaryOf(rec) {
   let preview = '';
   for (let i = rec.messages.length - 1; i >= 0; i -= 1) {
     const m = rec.messages[i];
-    if (m.role === 'ai' || m.role === 'user') { preview = m.text; break; }
+    if (m.role === 'ai' || m.role === 'user') {
+      preview = m.text || (m.attachments || []).map((a) => a.name).join(' ');
+      break;
+    }
   }
   return {
     id: rec.id,
@@ -261,7 +300,11 @@ function normalizeMessage(m) {
   if (!m || typeof m !== 'object') return null;
   if (m.role === 'user' || m.role === 'ai') {
     const text = str(m.text, ANSWER_CHARS).trim();
-    return text ? { role: m.role, text } : null;
+    const atts = m.role === 'user' ? normalizeRecordAttachments(m.attachments) : [];
+    if (!text && !atts.length) return null;
+    const out = { role: m.role, text };
+    if (atts.length) out.attachments = atts;
+    return out;
   }
   if (m.role === 'approval') {
     const out = {
@@ -327,7 +370,7 @@ function normalizeContextMessage(m) {
   if (!m || typeof m !== 'object') return null;
   if (!['system', 'user', 'assistant', 'tool'].includes(m.role)) return null;
   // 与展示记录同一把上限：重启后恢复的模型序列必须和内存里那份一致，否则重开一次就换了上下文
-  const out = { role: m.role, content: str(m.content, ANSWER_CHARS) };
+  const out = { role: m.role, content: Array.isArray(m.content) ? normalizeContentParts(m.content) : str(m.content, ANSWER_CHARS) };
   if (m.role === 'tool') {
     const callId = str(m.tool_call_id, 60);
     if (!callId) return null;

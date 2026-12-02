@@ -220,7 +220,7 @@ export default {
       monitorState: 'probing',
       monitorMeta: null,
       monitorSnapshot: null,
-      monitorWidth: 30,
+      monitorWidth: 36,
       monitorDragging: false,
       monitorIntervalSec: null,
       oscCwd: '',

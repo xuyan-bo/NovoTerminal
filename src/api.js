@@ -228,6 +228,21 @@ export const api = hasBridge
       onMonitorEnd() {
         return () => {};
       },
+      async aiPickFiles() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
+      },
+      async aiAddAttachments() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
+      },
+      async aiRemoveAttachments() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
+      },
+      async aiGetAttachment() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
+      },
+      async aiOpenAttachment() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
+      },
       async aiSend() {
         return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
       },

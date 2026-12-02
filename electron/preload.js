@@ -137,6 +137,11 @@ const api = {
   },
 
   // AI assistant (always bound to one SSH terminal session)
+  aiPickFiles: () => ipcRenderer.invoke('ai:pick-files'),
+  aiAddAttachments: (req) => ipcRenderer.invoke('ai:add-attachments', req),
+  aiRemoveAttachments: (ids) => ipcRenderer.invoke('ai:remove-attachments', { ids }),
+  aiGetAttachment: (id) => ipcRenderer.invoke('ai:get-attachment', { id }),
+  aiOpenAttachment: (id) => ipcRenderer.invoke('ai:open-attachment', { id }),
   aiSend: (req) => ipcRenderer.invoke('ai:send', req),
   aiApprove: (req) => ipcRenderer.invoke('ai:approve', req),
   aiCancel: (req) => ipcRenderer.invoke('ai:cancel', req),
