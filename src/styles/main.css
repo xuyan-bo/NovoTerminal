@@ -10,6 +10,10 @@
   --text-3: #5c6b80;
   --accent: #409eff;
   --accent-soft: rgba(64, 158, 255, 0.15);
+  /* Chromium 108 不支持 color-mix()，半透明叠加按 token 值预先算好（浅色主题各有一套） */
+  --border-soft: rgba(42, 53, 68, 0.6);
+  --bg-elevated-soft: rgba(28, 36, 48, 0.62);
+  --bg-panel-soft: rgba(21, 27, 35, 0.92);
   --success: #67c23a;
   --warning: #e6a23c;
   --danger: #f56c6c;
@@ -34,6 +38,9 @@ html.theme-light .app-root,
   --text-2: #606266;
   --text-3: #909399;
   --accent-soft: rgba(64, 158, 255, 0.12);
+  --border-soft: rgba(220, 223, 230, 0.6);
+  --bg-elevated-soft: rgba(240, 243, 248, 0.62);
+  --bg-panel-soft: rgba(255, 255, 255, 0.92);
   --think: #7b5aa6;
   --think-soft: rgba(123, 90, 166, 0.1);
 }
@@ -802,7 +809,7 @@ button {
   font-size: 12px;
   color: var(--text-2);
   border-radius: 6px 6px 0 0;
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border: 1px solid var(--border-soft);
   border-bottom: none;
   cursor: pointer;
   white-space: nowrap;
@@ -839,7 +846,7 @@ button {
 .tab.active {
   color: var(--accent);
   background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  border-color: rgba(64, 158, 255, 0.35);
 }
 
 .tab[draggable='true'] {

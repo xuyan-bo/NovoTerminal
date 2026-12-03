@@ -558,7 +558,7 @@ export default {
   align-items: center;
   justify-content: center;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
+  background: var(--bg-elevated-soft);
   color: var(--accent);
   font-size: 20px;
 }

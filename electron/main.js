@@ -169,6 +169,14 @@ function isNewerVersion(a, b) {
   return false;
 }
 
+// Node 16（Electron 22）没有 AbortSignal.timeout，用 AbortController 手工实现
+function timeoutSignal(ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  timer.unref();
+  return controller.signal;
+}
+
 /**
  * 取最新正式版本：不依赖接口的默认排序，在返回的这页里挑可解析出的最高版本；
  * 排除 draft 与 prerelease，发布页用自身的 html_url，缺失时回落仓库 releases 页。
@@ -176,7 +184,7 @@ function isNewerVersion(a, b) {
 async function fetchLatestRelease() {
   const res = await net.fetch(RELEASES_API, {
     headers: { Accept: 'application/json', 'User-Agent': pkg.name },
-    signal: AbortSignal.timeout(RELEASES_TIMEOUT_MS),
+    signal: timeoutSignal(RELEASES_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error('GitHub releases HTTP ' + res.status);

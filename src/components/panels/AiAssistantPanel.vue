@@ -2177,9 +2177,9 @@ export default {
 .act.is-live .a-title.mono {
   background-image: linear-gradient(100deg,
     var(--text) 40%,
-    color-mix(in srgb, var(--accent) 80%, var(--text)) 48%,
-    color-mix(in srgb, var(--accent) 20%, #fff) 50%,
-    color-mix(in srgb, var(--accent) 80%, var(--text)) 52%,
+    #61aefd 48%,
+    #d9ecff 50%,
+    #61aefd 52%,
     var(--text) 60%);
   background-repeat: repeat;
   background-size: 240% 100%;
@@ -2193,9 +2193,9 @@ html.theme-light .act.is-live .a-title.mono,
 #app.theme-light .act.is-live .a-title.mono {
   background-image: linear-gradient(100deg,
     var(--text) 40%,
-    color-mix(in srgb, var(--accent) 90%, var(--text)) 48%,
+    #3e93eb 48%,
     var(--accent) 50%,
-    color-mix(in srgb, var(--accent) 90%, var(--text)) 52%,
+    #3e93eb 52%,
     var(--text) 60%);
 }
 @keyframes ai-title-sheen {

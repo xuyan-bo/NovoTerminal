@@ -1255,7 +1255,7 @@ export default {
   justify-content: center;
   gap: 12px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+  background: var(--bg-panel-soft);
 }
 .sftp-session-error .err-text {
   font-size: 12px;
