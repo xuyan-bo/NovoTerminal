@@ -106,12 +106,12 @@
                         <div class="fold" :class="{ 'is-open': n.open }">
                           <div class="fold-inner">
                             <div class="act-detail">
-                              <div v-if="n.nk === 'think'" class="think-text mono" :class="{ typing: n.running }" :style="capStyle">{{ n.text }}</div>
+                              <div v-if="n.nk === 'think'" class="think-text mono" :class="{ typing: n.running }" :data-think-key="n.key" :style="capStyle">{{ n.text }}</div>
                               <template v-else>
                                 <div v-if="n.nk !== 'choice'" class="cmd-line mono">{{ n.nk === 'ask' ? n.command : n.command || toolName(n.name) }}</div>
                                 <div v-if="n.nk === 'cmd' && n.auto" class="step-note">{{ $t('ai.autoRanNote') }}</div>
                                 <div v-if="n.reason" class="step-note">{{ n.reason }}</div>
-                                <div v-if="n.nk === 'cmd' && n.output" class="cmd-out mono" :style="capStyle">{{ n.output }}</div>
+                                <div v-if="n.nk === 'cmd' && n.output" class="cmd-out mono" :data-out-key="n.key" :style="capStyle">{{ n.output }}</div>
                                 <div v-if="n.nk === 'choice'" class="choice-list">
                                   <div class="choice-q">{{ n.question }}</div>
                                   <div
@@ -467,6 +467,8 @@ const DAY_MS = 86400000;
 const CAP_RATIO = 0.42;
 const CAP_MIN = 140;
 const TICK_MS = 200;
+/** 打字机节拍：流式分片整块追加会一顿一顿，这里把积压按拍匀速放出。 */
+const TYPE_TICK_MS = 22;
 const ATT_LIMIT = 6;
 const ATT_ERROR_KEYS = {
   AI_ATTACH_TOO_LARGE: 'ai.attTooLarge',
@@ -800,6 +802,8 @@ export default {
     this._ro = null;
     this._thinkPending = false;
     this._bodyPending = false;
+    this._typeBufs = new Map();
+    this._typeTimer = null;
     this.subscribe();
     this.clearConversation();
   },
@@ -811,6 +815,7 @@ export default {
     this._disposed = true;
     this.clearAttachments();
     this.setTicker(false);
+    this.stopTypewriter();
     if (this._ro) {
       this._ro.disconnect();
       this._ro = null;
@@ -846,6 +851,7 @@ export default {
       this.items = [];
       this.queued = [];
       this.clearAttachments();
+      this.stopTypewriter();
       this.error = null;
       this.follow = true;
       this.ctx = { ...EMPTY_CTX };
@@ -943,6 +949,32 @@ export default {
       turn.liveStart = Date.now();
     },
 
+    /** 打字机平滑层：流式分片先进积压，按拍匀速放出——积压越多吐得越快，尾段保持逐字节奏。 */
+    type(node, text) {
+      if (!text) return;
+      this._typeBufs.set(node, (this._typeBufs.get(node) || '') + text);
+      if (!this._typeTimer) this._typeTimer = setInterval(() => this.typeTick(), TYPE_TICK_MS);
+    },
+    typeTick() {
+      for (const [node, pending] of this._typeBufs) {
+        if (!pending) { this._typeBufs.delete(node); continue; }
+        // 积压越大步长越大（约 0.6s 追平当前积压），低于 15 字时退回逐字
+        const step = pending.length > 15 ? Math.max(2, Math.ceil(pending.length / 28)) : 1;
+        node.text += pending.slice(0, step);
+        this._typeBufs.set(node, pending.slice(step));
+        if (node.nk === 'think' && node.running) this.scrollThink();
+      }
+      this.stick();
+      if (![...this._typeBufs.values()].some(Boolean)) this.stopTypewriter();
+    },
+    stopTypewriter() {
+      if (this._typeTimer) {
+        clearInterval(this._typeTimer);
+        this._typeTimer = null;
+      }
+      this._typeBufs.clear();
+    },
+
     endThink(turn) {
       for (const n of turn.nodes) {
         if (n.nk === 'think' && n.running) {
@@ -994,8 +1026,8 @@ export default {
         // 同一段正文要一直并在一行里追加：中间插进来的思考不能把答复切成两行。
         // 命令/审批用 closeSay 收掉真正的段落边界，边界之后的正文另起一行留在时间线上。
         const say = turn.nodes.filter((n) => n.nk === 'say' && n.typing).pop();
-        if (say) say.text += ev.text || '';
-        else turn.nodes.push({ key: nextKey(), nk: 'say', text: ev.text || '', typing: true });
+        if (say) this.type(say, ev.text || '');
+        else turn.nodes.push({ key: nextKey(), nk: 'say', text: '', typing: true });
         this.stick();
         return;
       }
@@ -1017,7 +1049,7 @@ export default {
           node = { key: nextKey(), nk: 'think', text: '', ms: null, running: true, startedAt: Date.now(), open: true };
           turn.nodes.push(node);
         }
-        node.text += ev.text || '';
+        this.type(node, ev.text || '');
         this.stick();
         this.scrollThink();
         return;
@@ -1161,7 +1193,18 @@ export default {
 
     toggleNode(node) {
       node.open = !node.open;
-      if (node.open) this.stick();
+      if (!node.open) return;
+      this.stick();
+      // 手动展开时输出块直接落到末尾：与处理中的贴底行为一致，结果/错误都在结尾
+      this.$nextTick(() => {
+        // 组件模板有 el-image-viewer 这个根级兄弟，是 Vue3 多根组件，$el 是占位锚点而非元素；
+        // 查询目标都在会话区里，一律用 logEl 起查
+        const root = this.$refs.logEl;
+        if (!root || !root.querySelector) return;
+        const el = root.querySelector('.cmd-out[data-out-key="' + node.key + '"]')
+          || root.querySelector('.think-text[data-think-key="' + node.key + '"]');
+        if (el) el.scrollTop = el.scrollHeight;
+      });
     },
 
     segments(turn) {
@@ -1854,16 +1897,20 @@ export default {
       this.scrollBodies();
       if (this.follow) this.scrollToEnd();
     },
-    /** 过程段有最大高度，新步骤到达后把展开中的段滚到最末尾，否则最新一条会顶出可视区。 */
+    /** 过程段有最大高度，新步骤到达后把展开中的段滚到最末尾，否则最新一条会顶出可视区；命令输出块同理。 */
     scrollBodies() {
       if (this._bodyPending) return;
       this._bodyPending = true;
       this.$nextTick(() => {
         this._bodyPending = false;
-        const root = this.$el;
+        // 组件是 Vue3 多根组件（根级还有 el-image-viewer），$el 是占位锚点不是元素，
+        // 必须从 logEl 起查，否则这里会静默失效
+        const root = this.$refs.logEl;
         if (!root || !root.querySelectorAll) return;
         root.querySelectorAll('.turn-body[data-live="1"]').forEach((el) => {
           el.scrollTop = el.scrollHeight;
+          // 命令输出在完成时一次性灌入且同样有上限：不贴底就只能看到开头，而结果和错误都在结尾
+          el.querySelectorAll('.cmd-out').forEach((o) => { o.scrollTop = o.scrollHeight; });
         });
       });
     },
@@ -1880,7 +1927,8 @@ export default {
       this._thinkPending = true;
       this.$nextTick(() => {
         this._thinkPending = false;
-        const root = this.$el;
+        // 多根组件下 $el 是占位锚点，从 logEl 起查
+        const root = this.$refs.logEl;
         if (!root || !root.querySelector) return;
         const el = root.querySelector('.think-text.typing');
         if (el) el.scrollTop = el.scrollHeight;

@@ -267,19 +267,19 @@ class AiManager {
 
   /**
    * 会话自动命名：首轮问答成功跑完（此时会话选用的模型已被验证可用）后，
-   * 用同一个模型把开头的一问一答压成一个短标题。整个动作是静默的——
+   * 用同一个模型根据用户的提问生成一个短标题。整个动作是静默的——
    * 失败只记日志、保留首条提问的兜底名；生成期间被改名、切走或新建会话就放弃这份结果。
    */
   async _aiTitle(conv, model) {
     if (!conv.titleAuto || conv.titlePending) return;
-    const qa = [];
+    // 标题只看用户问了什么：助手的回答是结论（还可能是错的结论），
+    // 混进素材里标题就会变成对答案的断言（比如「报错与服务器无关」），而不是对问题的概括。
+    const questions = [];
     for (const m of conv.record) {
-      if (m.role === 'user' && m.text) qa.push((this.store.getSettings().lang === 'en' ? 'User: ' : '用户：') + String(m.text).slice(0, 400));
-      else if (m.role === 'ai' && m.text) qa.push((this.store.getSettings().lang === 'en' ? 'Assistant: ' : '助手：') + String(m.text).slice(0, 400));
-      if (qa.length >= 6) break;
+      if (m.role === 'user' && m.text) questions.push(String(m.text).slice(0, 400));
+      if (questions.length >= 6) break;
     }
-    // 至少要凑出一问一答才有可归纳的内容；只有一句提问就先不生成，等回答回来再说
-    if (qa.length < 2) return;
+    if (!questions.length) return;
     // 生成期间会话可能被改名/切走/重新开档：记下此刻的身份，回来时对不上就放弃
     const atRecordId = conv.recordId;
     const atTitle = conv.title;
@@ -294,10 +294,10 @@ class AiManager {
           {
             role: 'system',
             content: en
-              ? 'You name a conversation. Read the exchange below and output one short title (at most 5 words) in English. Output the title only: no quotes, no ending punctuation, no explanation.'
-              : '根据下面的对话内容起一个简短的会话标题，不超过 12 个字，用简体中文。只输出标题本身：不要引号、不要句号等结尾标点、不要任何解释或前缀。',
+              ? 'You name a conversation. Read the user questions below and output one short title (at most 5 words) in English that summarizes what the user asked or wants to solve. Base the title on the questions themselves; do not adopt or restate any conclusions or answers. Output the title only: no quotes, no ending punctuation, no explanation.'
+              : '根据下面用户提出的问题起一个简短的会话标题，不超过 12 个字，用简体中文。标题要概括用户想要解决的问题或询问的内容，只基于用户的问题本身，不要采纳、复述或断言任何回答的结论。只输出标题本身：不要引号、不要句号等结尾标点、不要任何解释或前缀。',
           },
-          { role: 'user', content: qa.join('\n\n') },
+          { role: 'user', content: questions.join('\n\n') },
         ],
         // 思考型模型会把额度先花在 reasoning 上，给足余量免得 content 为空
         maxTokens: 512,
