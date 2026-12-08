@@ -1,413 +1,634 @@
 <template>
-  <div class="home-scroll">
-    <div class="dash-grid">
-      <!-- left: assets + backup -->
-      <div class="dash-card dash-assets">
-        <h3>{{ $t('home.total') }} <span class="tag">{{ $t('home.groupSummary') }}</span></h3>
-        <div class="stat-big">
-          <span class="num">{{ assetCount }}</span>
-          <span class="unit">{{ $t('home.assets') }} · {{ groups.length }} {{ $t('home.groups') }}</span>
-        </div>
-        <div class="stat-chips" ref="chipsEl">
-          <span v-for="row in visibleTypes" :key="row.id" class="chip">
-            <span class="type-dot" :style="{ background: row.color }"></span>
-            <el-icon v-if="row.glyph" class="os-icon" aria-hidden="true"><component :is="row.glyph" /></el-icon>
-            <span v-else class="os-icon" :class="'os-' + row.id" v-html="iconSvg(row.id)"></span>
-            {{ $t(row.nameKey) }} <b>{{ row.count }}</b>
-          </span>
-          <el-tooltip v-if="hiddenTypes.length" placement="top">
-            <template #content>
-              <div>
-                <div v-for="row in hiddenTypes" :key="row.id" class="chip-more-row">
-                  <span class="type-dot" :style="{ background: row.color }"></span>
-                  {{ $t(row.nameKey) }} <b>{{ row.count }}</b>
-                </div>
-              </div>
-            </template>
-            <span class="chip chip-more">+{{ hiddenTypes.length }}</span>
-          </el-tooltip>
-        </div>
-        <!-- 等宽的隐藏量算层：始终铺全部类型，用来数出第三行起被折掉几颗，不参与布局高度 -->
-        <div class="stat-chips stat-chips-measure" ref="measureEl" aria-hidden="true">
-          <span v-for="row in typeRows" :key="row.id" class="chip">
-            <span class="type-dot" :style="{ background: row.color }"></span>
-            <el-icon v-if="row.glyph" class="os-icon"><component :is="row.glyph" /></el-icon>
-            <span v-else class="os-icon" :class="'os-' + row.id" v-html="iconSvg(row.id)"></span>
-            {{ $t(row.nameKey) }} <b>{{ row.count }}</b>
-          </span>
-        </div>
-        <div class="pie-wrap">
-          <div ref="pieEl" class="os-pie-chart"></div>
-        </div>
-      </div>
-
-      <!-- right: recent connections (taller) -->
-      <div class="dash-card dash-recent">
-        <h3>{{ $t('home.recent') }} <span class="tag">{{ recentRows.length }}</span></h3>
-        <div v-if="recentRows.length" class="recent-wrap">
-          <el-scrollbar class="recent-scroll-wrap">
-            <div class="recent-list">
-              <div v-for="row in recentRows" :key="row.key" class="recent-item">
-                <el-icon v-if="iconGlyph(row.icon)" class="os-icon"><component :is="iconGlyph(row.icon)" /></el-icon>
-                <span v-else class="os-icon" :class="'os-' + row.icon" v-html="iconSvg(row.icon)"></span>
-                <div class="ri-main">
-                  <div class="ri-name">{{ row.name }}</div>
-                  <div class="ri-sub">{{ row.host }}:{{ row.port }} · {{ row.protoText }}</div>
-                </div>
-                <span class="ri-time" :title="row.timeFull">{{ row.timeText }}</span>
-                <el-tooltip :content="$t('detail.connect')" placement="top">
-                  <button
-                    type="button"
-                    class="recent-connect-btn"
-                    :disabled="busyKey === row.key || !row.method"
-                    @click="connectRecent(row)"
-                  >
-                    <svg-icon name="link" />
-                  </button>
-                </el-tooltip>
-                <el-tooltip :content="$t('home.removeRecent')" placement="top">
-                  <button type="button" class="recent-delete-btn" @click="removeRecentRecord(row)">
-                    <el-icon><Delete /></el-icon>
-                  </button>
-                </el-tooltip>
-              </div>
-            </div>
-            <div class="recent-foot">{{ $t('home.recentLimit', { n: recentLimit }) }}</div>
-          </el-scrollbar>
-        </div>
-        <div v-else class="empty">{{ $t('home.recentEmpty') }}</div>
-      </div>
+  <div
+    class="hd-scroll"
+    @contextmenu.prevent
+    @mousedown="onPressStart"
+    @mouseup="cancelPress"
+    @mouseleave="cancelPress"
+  >
+    <div v-if="editing" class="dash-toolbar">
+      <span class="sp"></span>
+      <el-button size="small" type="primary" :icon="Check" @click="editing = false">{{ $t('home.dash.editDone') }}</el-button>
+      <el-button size="small" :icon="Plus" @click="drawer = true">{{ $t('home.dash.add') }}</el-button>
     </div>
+
+    <div class="hd-grid" :class="{ editing }">
+      <section
+        v-for="(w, i) in dashboard.layout"
+        :key="w.id"
+        class="hd-card"
+        :style="{
+          '--span': w.span,
+          '--min-h': (w.height || WIDGETS[w.id].h[0]) + 'px',
+          '--max-h': (w.height || WIDGETS[w.id].h[1]) + 'px',
+        }"
+        :draggable="editing"
+        @dragstart="onDragStart($event, i)"
+        @dragover="onDragOver($event, i)"
+        @drop="onDrop($event, i)"
+        @dragend="onDragEnd"
+      >
+        <div class="card-head">
+          <el-icon v-if="editing" class="grip"><Rank /></el-icon>
+          <h3>
+            {{ $t(WIDGETS[w.id].titleKey) }}
+            <span v-if="WIDGETS[w.id].ssh" class="tag">SSH</span>
+          </h3>
+          <span class="sp"></span>
+          <el-tooltip v-if="WIDGETS[w.id].ssh" :content="$t('home.w.configure')" placement="top">
+            <button type="button" class="hd-gear" @click="openCfg(w.id)">
+              <el-icon><Setting /></el-icon>
+            </button>
+          </el-tooltip>
+          <button v-if="editing" type="button" class="del-btn" :title="$t('home.dash.remove')" @click="removeWidget(i)">
+            <el-icon><Close /></el-icon>
+          </button>
+        </div>
+        <div class="card-body"><component :is="WIDGETS[w.id].comp" /></div>
+        <div v-if="editing" class="resize-handle" :title="$t('home.dash.resize')" @mousedown="onResizeStart($event, i)">
+          <el-icon><BottomRight /></el-icon>
+        </div>
+      </section>
+      <div v-if="!dashboard.layout.length" class="w-empty">{{ $t('home.dash.empty') }}</div>
+    </div>
+
+    <div v-if="pressing" class="press-ring" :style="{ left: pressPos.x + 'px', top: pressPos.y + 'px' }">
+      <svg viewBox="0 0 80 80">
+        <circle class="pr-bg" cx="40" cy="40" :r="RING_R" />
+        <circle
+          class="pr-fg"
+          cx="40"
+          cy="40"
+          :r="RING_R"
+          :stroke-dasharray="RING_CIRCUM"
+          :stroke-dashoffset="RING_CIRCUM * (1 - pressProgress)"
+        />
+      </svg>
+    </div>
+
+    <el-drawer v-model="drawer" :title="$t('home.dash.add')" size="340px" append-to-body>
+      <template v-for="group in catalogGroups" :key="group.key">
+        <div class="cat-group">{{ $t(group.key) }}</div>
+        <div
+          v-for="def in group.items"
+          :key="def.id"
+          class="cat-item"
+          :class="{ placed: placedIds.includes(def.id) }"
+          @click="addWidget(def.id)"
+        >
+          <div class="cat-main">
+            <div class="cat-name">
+              {{ $t(def.titleKey) }}
+              <span v-if="def.ssh" class="cat-badge">{{ $t('home.dash.needSsh') }}</span>
+            </div>
+            <div class="cat-desc">{{ $t(def.descKey) }}</div>
+          </div>
+          <el-icon class="cat-add"><Plus /></el-icon>
+        </div>
+      </template>
+    </el-drawer>
+
+    <HomeAssetPickerDialog
+      v-model:visible="cfgVisible"
+      :title="cfgTitle"
+      :selected="cfgSelected"
+      :show-interval="cfgWidget === 'monitor'"
+      :interval-sec="dashboard.monitorIntervalSec"
+      @save="onCfgSave"
+    />
   </div>
 </template>
 
 <script>
-import * as echarts from 'echarts/core';
-import { PieChart } from 'echarts/charts';
-import { TooltipComponent } from 'echarts/components';
-import { CanvasRenderer } from 'echarts/renderers';
-import { store, findAsset, enabledMethods, connectAsset, connectionErrorMessage, removeRecent } from '../../store';
-import { protocolLabel } from '../../protocols';
-import { ASSET_ICONS, assetIcon, assetIconGlyph, RECENT_LIMIT_DEFAULT, RECENT_LIMIT_MAX } from '../../constants';
-import { t, formatTime } from '../../i18n';
+import { defineAsyncComponent } from 'vue';
+import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
+import { dashboard, saveDashboard } from '../../store';
+import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
 
-echarts.use([PieChart, TooltipComponent, CanvasRenderer]);
+const LONG_PRESS_MS = 2000;
+const RING_R = 34;
+const RING_CIRCUM = 2 * Math.PI * RING_R;
 
-// 类型色只服务于首页这一张分布图，明暗两套底色下都取得到对比度，所以不再按主题分支
-const TYPE_COLORS = {
-  win: '#3b82f6',
-  mac: '#909399',
-  linux: '#34d399',
-  router: '#f59e0b',
-  nas: '#a78bfa',
-  firewall: '#f43f5e',
-  generic: '#64748b',
+/** id 与 store.js 的 DASH_WIDGET_IDS 对应；h 为 [最小高度, 最大高度]（px） */
+const WIDGETS = {
+  monitor: {
+    titleKey: 'home.w.monitor',
+    descKey: 'home.w.monitorDesc',
+    group: 'home.w.gMonitor',
+    span: 100,
+    ssh: true,
+    h: [240, 640],
+    comp: defineAsyncComponent(() => import('../home/HomeMonitorWidget.vue')),
+  },
+  assets: {
+    titleKey: 'home.w.assetsTitle',
+    descKey: 'home.w.assetsDesc',
+    group: 'home.w.gBase',
+    span: 33,
+    h: [280, 440],
+    comp: defineAsyncComponent(() => import('../home/HomeAssetsWidget.vue')),
+  },
+  recent: {
+    titleKey: 'home.recent',
+    descKey: 'home.w.recentDesc',
+    group: 'home.w.gBase',
+    span: 33,
+    h: [280, 440],
+    comp: defineAsyncComponent(() => import('../home/HomeRecentWidget.vue')),
+  },
+  localinfo: {
+    titleKey: 'home.w.local',
+    descKey: 'home.w.localDesc',
+    group: 'home.w.gMonitor',
+    span: 34,
+    h: [320, 520],
+    comp: defineAsyncComponent(() => import('../home/HomeLocalInfoWidget.vue')),
+  },
+  aiSummary: {
+    titleKey: 'home.w.ai',
+    descKey: 'home.w.aiDesc',
+    group: 'home.w.gAi',
+    span: 50,
+    h: [280, 460],
+    comp: defineAsyncComponent(() => import('../home/HomeAiSummaryWidget.vue')),
+  },
+  audit: {
+    titleKey: 'home.w.audit',
+    descKey: 'home.w.auditDesc',
+    group: 'home.w.gLog',
+    span: 50,
+    h: [280, 460],
+    comp: defineAsyncComponent(() => import('../home/HomeAuditWidget.vue')),
+  },
+  logSearch: {
+    titleKey: 'home.w.search',
+    descKey: 'home.w.searchDesc',
+    group: 'home.w.gLog',
+    span: 100,
+    h: [260, 420],
+    comp: defineAsyncComponent(() => import('../home/HomeLogSearchWidget.vue')),
+  },
 };
-// 目录新增类型时不必改这里：按下标从备用色板循环取色
-const TYPE_COLOR_CYCLE = ['#38bdf8', '#c084fc', '#2dd4bf', '#fb923c', '#e879f9', '#818cf8', '#facc15'];
 
-function typeColor(id, index) {
-  if (Object.prototype.hasOwnProperty.call(TYPE_COLORS, id)) return TYPE_COLORS[id];
-  return TYPE_COLOR_CYCLE[index % TYPE_COLOR_CYCLE.length];
-}
-
-/** 图例最多占两行，多余的折成 +N */
-const CHIP_MAX_ROWS = 2;
+const GROUP_ORDER = ['home.w.gBase', 'home.w.gMonitor', 'home.w.gAi', 'home.w.gLog'];
 
 export default {
   name: 'HomeView',
+  components: { HomeAssetPickerDialog },
   data() {
     return {
-      nowMs: Date.now(),
-      busyKey: null,
-      chipLimit: null,
+      WIDGETS,
+      RING_R,
+      RING_CIRCUM,
+      editing: false,
+      drawer: false,
+      cfgVisible: false,
+      cfgWidget: '',
+      dragIndex: -1,
+      pressing: false,
+      pressProgress: 0,
+      pressPos: { x: 0, y: 0 },
     };
   },
   computed: {
-    groups() {
-      return store.snapshot.groups || [];
+    dashboard() {
+      return dashboard;
     },
-    recent() {
-      return store.snapshot.recent || [];
+    placedIds() {
+      return dashboard.layout.map((w) => w.id);
     },
-    recentLimit() {
-      const n = Number((store.snapshot.settings || {}).recentLimit);
-      return n > 0 ? Math.min(RECENT_LIMIT_MAX, Math.floor(n)) : RECENT_LIMIT_DEFAULT;
+    catalogGroups() {
+      return GROUP_ORDER.map((key) => ({
+        key,
+        items: Object.entries(WIDGETS)
+          .filter(([, def]) => def.group === key)
+          .map(([id, def]) => ({ id, ...def })),
+      })).filter((g) => g.items.length);
     },
-    assetCount() {
-      return this.groups.reduce((s, g) => s + g.nodes.length, 0);
+    cfgTitle() {
+      const def = WIDGETS[this.cfgWidget];
+      return def ? this.$t('home.w.pickTitle', { name: this.$t(def.titleKey) }) : '';
     },
-    iconStats() {
-      const counts = {};
-      ASSET_ICONS.forEach((ic) => {
-        counts[ic.id] = 0;
-      });
-      this.groups.forEach((g) =>
-        g.nodes.forEach((n) => {
-          if (counts[n.icon] != null) counts[n.icon]++;
-        })
-      );
-      return counts;
-    },
-    typeRows() {
-      return ASSET_ICONS.map((ic, i) => ({
-        id: ic.id,
-        nameKey: ic.nameKey,
-        glyph: assetIconGlyph(ic.id),
-        count: this.iconStats[ic.id],
-        color: typeColor(ic.id, i),
-      }));
-    },
-    visibleTypes() {
-      return this.chipLimit === null ? this.typeRows : this.typeRows.slice(0, this.chipLimit);
-    },
-    hiddenTypes() {
-      return this.chipLimit === null ? [] : this.typeRows.slice(this.chipLimit);
-    },
-    localeTick() {
-      return store.localeTick;
-    },
-    themeTick() {
-      return store.themeTick;
-    },
-    /** 名称、主机、端口与系统都取资产现值：连接当时存下的快照会随改名、改端口一起过期 */
-    recentRows() {
-      const index = new Map();
-      this.groups.forEach((g) => g.nodes.forEach((n) => index.set(n.id, n)));
-      return this.recent.map((r) => {
-        const asset = index.get(r.id);
-        const method = asset ? enabledMethods(asset).find((m) => m.id === r.method) : null;
-        return {
-          key: r.id + '-' + (r.method || ''),
-          id: r.id,
-          methodId: r.method,
-          method,
-          name: (asset && asset.name) || r.name,
-          icon: (asset && asset.icon) || r.icon,
-          host: (asset && asset.host) || r.host,
-          port: (method && method.port) || r.port,
-          protoText: protocolLabel(r.method),
-          timeText: formatTime(r.time, this.nowMs),
-          timeFull: r.time ? new Date(r.time).toLocaleString() : '',
-        };
-      });
-    },
-    pieSignature() {
-      return [this.assetCount, Object.values(this.iconStats).join(','), this.localeTick, this.themeTick].join('|');
+    cfgSelected() {
+      return (dashboard.cfg && dashboard.cfg[this.cfgWidget]) || [];
     },
   },
-  watch: {
-    pieSignature() {
-      this.renderPie();
-      this.$nextTick(this.measureChips);
-    },
-  },
-  mounted() {
-    this.$nextTick(() => {
-      this.initPie();
-      this.measureChips();
-    });
-    window.addEventListener('resize', this.resizePie);
-    if (window.ResizeObserver) {
-      // 卡片宽度一变换行的行数就变，两行的判定得重算
-      this._chipsRO = new ResizeObserver(() => this.measureChips());
-      this._chipsRO.observe(this.$refs.chipsEl);
-    }
-    // 相对时间只到分钟粒度，不自己走就会一直停在渲染那一刻
-    this._timeTimer = setInterval(() => {
-      this.nowMs = Date.now();
-    }, 60000);
+  created() {
+    this.Check = Check;
+    this.Plus = Plus;
   },
   beforeUnmount() {
-    clearInterval(this._timeTimer);
-    window.removeEventListener('resize', this.resizePie);
-    if (this._chipsRO) {
-      try {
-        this._chipsRO.disconnect();
-      } catch (_) {}
-      this._chipsRO = null;
-    }
-    if (this._pieRO) {
-      try {
-        this._pieRO.disconnect();
-      } catch (_) {}
-      this._pieRO = null;
-    }
-    if (this._pie) {
-      try {
-        this._pie.dispose();
-      } catch (_) {}
-      this._pie = null;
+    this.cancelPress();
+    if (this._resizing) {
+      document.removeEventListener('mousemove', this.onResizeMove);
+      document.removeEventListener('mouseup', this.onResizeEnd);
+      this._resizing = null;
     }
   },
   methods: {
-    iconSvg(icon) {
-      return assetIcon(icon);
-    },
-    iconGlyph(icon) {
-      return assetIconGlyph(icon);
-    },
-    /** 主题类写在 DOM 上，必须是每次现读的方法：computed 没有响应依赖，会被永久缓存 */
-    isLight() {
-      return (
-        typeof document !== 'undefined' &&
-        (document.documentElement.classList.contains('theme-light') ||
-          (document.getElementById('app') &&
-            document.getElementById('app').classList.contains('theme-light')))
-      );
-    },
-    themeTokens() {
-      const light = this.isLight();
-      return {
-        text: light ? '#303133' : '#e6edf3',
-        text3: light ? '#909399' : '#5c6b80',
-        track: light ? 'rgba(144,147,153,0.2)' : 'rgba(148,163,184,0.18)',
+    onPressStart(event) {
+      if (event.button !== 2 || this.editing || this.pressing) return;
+      this.pressPos = { x: event.clientX, y: event.clientY };
+      this.pressing = true;
+      this.pressProgress = 0;
+      this._pressSince = performance.now();
+      const tick = () => {
+        if (!this.pressing) return;
+        this.pressProgress = Math.min(1, (performance.now() - this._pressSince) / LONG_PRESS_MS);
+        this._pressRaf = requestAnimationFrame(tick);
       };
+      this._pressRaf = requestAnimationFrame(tick);
+      // 定时器负责触发，rAF 只画进度，避免掉帧把触发时间拖长
+      this._pressTimer = setTimeout(this.enterEditing, LONG_PRESS_MS);
     },
-    initPie() {
-      const el = this.$refs.pieEl;
-      if (!el) return;
-      if (this._pie) {
-        try {
-          this._pie.dispose();
-        } catch (_) {}
+    cancelPress() {
+      this.pressing = false;
+      this.pressProgress = 0;
+      if (this._pressRaf) cancelAnimationFrame(this._pressRaf);
+      this._pressRaf = null;
+      if (this._pressTimer) clearTimeout(this._pressTimer);
+      this._pressTimer = null;
+    },
+    enterEditing() {
+      this.cancelPress();
+      this.editing = true;
+    },
+    onResizeStart(event, index) {
+      event.preventDefault();
+      event.stopPropagation();
+      const card = event.currentTarget.closest('.hd-card');
+      const grid = card && card.parentElement;
+      if (!card || !grid) return;
+      const item = dashboard.layout[index];
+      this._resizing = {
+        index,
+        startX: event.clientX,
+        startY: event.clientY,
+        startSpan: item.span,
+        startHeight: card.getBoundingClientRect().height,
+        // 以拖动开始时的首页网格宽度为基准，不是屏幕宽度
+        gridWidth: grid.clientWidth,
+        minH: WIDGETS[item.id].h[0],
+        maxH: WIDGETS[item.id].h[1],
+      };
+      document.addEventListener('mousemove', this.onResizeMove);
+      document.addEventListener('mouseup', this.onResizeEnd);
+    },
+    onResizeMove(event) {
+      const r = this._resizing;
+      if (!r) return;
+      if (r.gridWidth) {
+        const span = Math.round(r.startSpan + ((event.clientX - r.startX) / r.gridWidth) * 100);
+        dashboard.layout[r.index].span = Math.max(15, Math.min(100, span));
       }
-      this.fitPieSquare();
-      this._pie = echarts.init(el);
-      this.renderPie();
-      if (window.ResizeObserver) {
-        try {
-          if (this._pieRO) this._pieRO.disconnect();
-        } catch (_) {}
-        this._pieRO = new ResizeObserver(() => this.resizePie());
-        this._pieRO.observe(el.parentElement || el);
+      const height = Math.round(r.startHeight + (event.clientY - r.startY));
+      dashboard.layout[r.index].height = Math.max(r.minH, Math.min(r.maxH, height));
+    },
+    onResizeEnd() {
+      if (!this._resizing) return;
+      this._resizing = null;
+      document.removeEventListener('mousemove', this.onResizeMove);
+      document.removeEventListener('mouseup', this.onResizeEnd);
+      this.persist();
+    },
+    removeWidget(index) {
+      const [removed] = dashboard.layout.splice(index, 1);
+      if (removed && WIDGETS[removed.id] && WIDGETS[removed.id].ssh && dashboard.cfg[removed.id]) {
+        dashboard.cfg[removed.id] = [];
+      }
+      this.persist();
+    },
+    addWidget(id) {
+      if (this.placedIds.includes(id)) return;
+      dashboard.layout.push({ id, span: WIDGETS[id].span });
+      this.persist();
+      if (WIDGETS[id].ssh && !(dashboard.cfg[id] || []).length) {
+        this.drawer = false;
+        this.openCfg(id);
       }
     },
-    /** Force a square plot box so the donut never stretches into an ellipse */
-    fitPieSquare() {
-      const el = this.$refs.pieEl;
-      if (!el) return 168;
-      const host = el.parentElement || el;
-      const availW = host.clientWidth || 200;
-      const availH = host.clientHeight || 200;
-      const size = Math.max(140, Math.min(200, Math.min(availW, availH)));
-      el.style.width = `${size}px`;
-      el.style.height = `${size}px`;
-      return size;
+    openCfg(widgetId) {
+      this.cfgWidget = widgetId;
+      this.cfgVisible = true;
     },
-    /** 图例只占两行：用量算层的行顶数出第三行起的类型，折成末尾的 +N */
-    measureChips() {
-      const el = this.$refs.measureEl;
-      if (!el || !el.children.length) return;
-      const chips = [...el.children];
-      const rows = [...new Set(chips.map((c) => c.offsetTop))].sort((a, b) => a - b);
-      if (rows.length <= CHIP_MAX_ROWS) {
-        this.chipLimit = chips.length;
+    async onCfgSave({ ids, intervalSec }) {
+      if (!dashboard.cfg[this.cfgWidget]) return;
+      dashboard.cfg[this.cfgWidget] = ids;
+      if (intervalSec) dashboard.monitorIntervalSec = intervalSec;
+      await this.persist();
+    },
+    async persist() {
+      try {
+        await saveDashboard();
+      } catch (e) {
+        this.$message.error(e.message);
+      }
+    },
+    onDragStart(event, index) {
+      if (this._resizing) {
+        event.preventDefault();
         return;
       }
-      const fitted = chips.filter((c) => c.offsetTop <= rows[CHIP_MAX_ROWS - 1]).length;
-      // 空出一颗的位置给 +N，免得它自己被挤到第三行
-      this.chipLimit = Math.max(1, fitted - 1);
+      this.dragIndex = index;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', String(index));
     },
-    renderPie() {
-      this.$nextTick(() => {
-        if (!this._pie) {
-          this.initPie();
-          return;
-        }
-        const th = this.themeTokens();
-        const assetsLabel = t('home.assets');
-        const total = this.assetCount;
-        // 0 值传 NaN 而不是删项：扇区跳过绘制，但类型顺序与配色不随数据增减跳动
-        const raw = this.typeRows.map((row) => ({
-          name: t(row.nameKey),
-          value: row.count || NaN,
-          itemStyle: { color: row.color },
-        }));
-        const pieData = total
-          ? raw
-          : [{ name: '—', value: 1, itemStyle: { color: th.track } }, ...raw];
-
-        const size = this.fitPieSquare();
-        this._pie.resize({ width: size, height: size });
-        this._pie.setOption(
-          {
-            backgroundColor: 'transparent',
-            tooltip: {
-              trigger: 'item',
-              backgroundColor: th.text === '#303133' ? '#fff' : '#1c2430',
-              borderColor: th.text === '#303133' ? '#dcdfe6' : '#2a3544',
-              textStyle: { color: th.text, fontSize: 12 },
-              formatter(p) {
-                if (!total) return '—';
-                return `${p.name}<br/>${p.value} · ${p.percent}%`;
-              },
-            },
-            series: [
-              {
-                type: 'pie',
-                radius: ['48%', '68%'],
-                center: ['50%', '50%'],
-                minAngle: 6,
-                avoidLabelOverlap: true,
-                label: {
-                  show: true,
-                  position: 'center',
-                  formatter: `{a|${total}}\n{b|${assetsLabel}}`,
-                  rich: {
-                    a: {
-                      fontSize: 18,
-                      fontWeight: 700,
-                      color: th.text,
-                      fontFamily: 'Consolas, monospace',
-                      lineHeight: 22,
-                    },
-                    b: {
-                      fontSize: 10,
-                      color: th.text3,
-                      lineHeight: 14,
-                    },
-                  },
-                },
-                labelLine: { show: false },
-                emphasis: {
-                  scale: true,
-                  scaleSize: 3,
-                  itemStyle: { shadowBlur: 8, shadowColor: 'rgba(0,0,0,0.25)' },
-                },
-                data: pieData,
-              },
-            ],
-          },
-          true,
-        );
-        this._pie.resize({ width: size, height: size });
-      });
+    onDragOver(event, index) {
+      event.preventDefault();
+      if (this.dragIndex < 0 || this.dragIndex === index) return;
+      const card = event.currentTarget;
+      const before = event.clientY < card.getBoundingClientRect().top + card.offsetHeight / 2;
+      const from = this.dragIndex;
+      const [moved] = dashboard.layout.splice(from, 1);
+      let to = index > from ? index - 1 : index;
+      if (!before) to += 1;
+      dashboard.layout.splice(to, 0, moved);
+      this.dragIndex = to;
     },
-    resizePie() {
-      const size = this.fitPieSquare();
-      if (this._pie) this._pie.resize({ width: size, height: size });
+    onDrop(event) {
+      event.preventDefault();
     },
-    /** Click the connect icon on a recent item → connect through the asset's current method config */
-    async connectRecent(row) {
-      const hit = findAsset(row.id);
-      if (!hit || !row.method) return;
-      this.busyKey = row.key;
-      try {
-        await connectAsset(hit.asset, row.method);
-      } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
-      } finally {
-        this.busyKey = null;
-      }
-    },
-    async removeRecentRecord(row) {
-      try {
-        await removeRecent(row.id, row.methodId);
-      } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
-      }
+    onDragEnd() {
+      if (this.dragIndex < 0) return;
+      this.dragIndex = -1;
+      this.persist();
     },
   },
 };
 </script>
+
+<style scoped>
+.hd-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dash-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.dash-toolbar .sp {
+  flex: 1;
+}
+
+.hd-grid {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(100, minmax(0, 1fr));
+  /* 100 列不能用 gap：99 条 14px 间隙会把列宽挤成负数，间距改由卡片 margin 提供 */
+  gap: 0;
+  margin: -7px;
+  align-items: stretch;
+}
+
+.hd-card {
+  position: relative;
+  grid-column: span var(--span, 50);
+  margin: 7px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+  min-height: var(--min-h, 240px);
+  max-height: var(--max-h, 460px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: box-shadow 0.15s;
+}
+
+.hd-card:hover {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+}
+
+:global(html.theme-light) .hd-card:hover {
+  box-shadow: 0 2px 10px rgba(31, 41, 55, 0.1);
+}
+
+.hd-grid.editing .hd-card {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+.hd-grid.editing .card-head {
+  cursor: grab;
+}
+
+.hd-grid.editing .card-head:active {
+  cursor: grabbing;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--bg-elevated);
+  flex: 0 0 auto;
+}
+
+.card-head h3 {
+  font-size: 12px;
+  color: var(--text);
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.card-head h3 .tag {
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.card-head .sp {
+  flex: 1;
+}
+
+.hd-gear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-3);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.hd-gear:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.del-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.del-btn:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.grip {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.resize-handle {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  cursor: nwse-resize;
+  z-index: 2;
+}
+
+.resize-handle:hover {
+  color: var(--accent);
+}
+
+.card-body {
+  padding: 12px 14px 14px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.w-empty {
+  grid-column: 1 / -1;
+  margin: 7px;
+  padding: 22px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.press-ring {
+  position: fixed;
+  width: 80px;
+  height: 80px;
+  z-index: 3000;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.press-ring svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.pr-bg {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 5;
+}
+
+.pr-fg {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.cat-group {
+  font-size: 11px;
+  color: var(--text-3);
+  font-weight: 600;
+  margin: 14px 0 8px;
+  letter-spacing: 0.5px;
+}
+
+.cat-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px 13px;
+  margin-bottom: 9px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.cat-item:hover {
+  border-color: var(--accent);
+}
+
+.cat-item.placed {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cat-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cat-badge {
+  font-size: 9.5px;
+  color: var(--text-3);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-weight: 400;
+}
+
+.cat-desc {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.cat-add {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.cat-item:hover .cat-add {
+  color: var(--accent);
+}
+</style>

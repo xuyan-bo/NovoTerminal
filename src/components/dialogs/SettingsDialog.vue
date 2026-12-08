@@ -808,9 +808,7 @@ export default {
       return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
     },
     openUrl(url) {
-      if (window.novoTerminal && window.novoTerminal.openExternal) {
-        window.novoTerminal.openExternal(url);
-      }
+      if (api.openExternal) api.openExternal(url).catch(() => {});
     },
     /** 手动检查必须给结果；有新版本时弹窗已由 store 打开，这里只补「没有更新」「还没有发行版」两种反馈。 */
     async checkUpdate() {

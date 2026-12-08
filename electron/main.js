@@ -23,6 +23,7 @@ const { SshSessionManager } = require('./ssh/SshSessionManager');
 const { TelnetSessionManager } = require('./telnet/TelnetSessionManager');
 const { TELNET_DEFAULTS } = require('./telnet/connection');
 const { SshMonitorManager } = require('./ssh/SshMonitorManager');
+const { HomeAssetMonitor } = require('./ssh/HomeAssetMonitor');
 const { AiManager } = require('./ai/aiManager');
 const { AiSessionStore } = require('./ai/sessionStore');
 const {
@@ -124,6 +125,8 @@ let sessions = null;
 let sshSessions = null;
 let telnetSessions = null;
 let sshMonitor = null;
+let homeMonitor = null;
+let aiSessionsStore = null;
 let aiAssistant = null;
 let vncSessions = null;
 let rdpSessions = null;
@@ -963,6 +966,34 @@ function withoutAiKeys(settings) {
   return { ...settings, ai: { ...ai, services: ai.services.map((s) => ({ ...s, apiKey: '' })) } };
 }
 
+/**
+ * 首页监控的独立 SSH 连接也要过主机密钥校验：新指纹在主窗口弹确认框（与终端连接同一套文案），
+ * 已知指纹沿用本地记录。监控没有会话发起窗口，统一挂主窗口。
+ */
+function homeHostKeyVerifier() {
+  return createHostKeyVerifier({
+    log: logger,
+    confirm: async ({ host, port, fingerprint, keyType, signal }) => {
+      if ((signal && signal.aborted) || !win || win.isDestroyed()) return false;
+      const en = store.getSettings().lang === 'en';
+      const response = await dialog.showMessageBox(win, {
+        type: 'warning',
+        title: en ? 'SSH host identity' : 'SSH 主机身份确认',
+        message: en ? 'Trust this new SSH host key?' : '是否信任此 SSH 主机的新密钥？',
+        detail:
+          `${host}:${port}\n${keyType}\nSHA256:${fingerprint}\n\n` +
+          (en ? 'Verify this fingerprint with the server administrator before accepting.' : '请先与服务器管理员核对指纹，再接受并保存。'),
+        buttons: en ? ['Cancel', 'Accept and save'] : ['取消', '接受并保存'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal,
+      });
+      return !win.isDestroyed() && !(signal && signal.aborted) && response.response === 1;
+    },
+  });
+}
+
 /** Key 只有设置页用得上，所以只交给宿主窗口；拆分窗与 SFTP 窗拿到的副本一律去掉 Key。 */
 function isMainWindow(sender) {
   return !!win && !win.isDestroyed() && BrowserWindow.fromWebContents(sender) === win;
@@ -1620,6 +1651,11 @@ function registerIpc() {
   handle('ai:send', (sender, req) => {
     ownSsh(sender, req && req.sessionId);
     return req && req.mode === 'steer' ? aiAssistant.steer(req) : aiAssistant.turn(req);
+  }, true);
+  /** 编辑提问：从这条消息回退会话与产物，渲染端随后用新文字重新提问。 */
+  handle('ai:rewrite', (sender, req) => {
+    ownSsh(sender, req && req.sessionId);
+    return aiAssistant.rewrite(req);
   }, true);
   handle('ai:approve', (sender, req) => {
     ownSsh(sender, req && req.sessionId);
@@ -2592,6 +2628,103 @@ function registerIpc() {
       })
       .then((r) => (r.canceled ? null : r.filePaths[0]));
   }, true);
+
+  // ---- 首页仪表盘 ----
+  /** 监控资产清单与采样间隔。凭证在主进程按资产库解析，无需交互的才建连接。 */
+  handle('home:monitor-set', (sender, cfg) => {
+    if (!isMainWindow(sender)) return { ok: false, code: 'SSH_OWNER' };
+    const assets = [];
+    const skipped = [];
+    for (const id of Array.isArray(cfg && cfg.assetIds) ? cfg.assetIds : []) {
+      if (typeof id !== 'string') continue;
+      const hit = store.findAsset(id);
+      if (!hit || !hit.asset.methods || !hit.asset.methods.ssh) continue;
+      const method = hit.asset.methods.ssh;
+      const auth = store.resolveAssetAuth(hit.asset, 'ssh');
+      if (auth.needsPrompt) {
+        skipped.push({ assetId: id, name: hit.asset.name || hit.asset.host });
+        continue;
+      }
+      assets.push({
+        assetId: id,
+        name: hit.asset.name || hit.asset.host,
+        host: hit.asset.host,
+        port: method.port || 22,
+        username: auth.username,
+        password: auth.password,
+        privateKey: auth.privateKey,
+        passphrase: auth.passphrase,
+        advanced: resolveAdvanced('ssh', method.advanced),
+      });
+    }
+    const states = homeMonitor.setConfig({ assets, intervalSec: cfg && cfg.intervalSec });
+    logger.info('ssh', 'home monitor config applied', {
+      assets: assets.length,
+      skipped: skipped.length,
+      intervalSec: cfg && cfg.intervalSec,
+    });
+    return { ok: true, states, skipped };
+  }, true);
+  handle('home:monitor-retry', (sender, assetId) => {
+    if (!isMainWindow(sender)) return { ok: false, code: 'SSH_OWNER' };
+    return { ok: true, states: homeMonitor.retry(String(assetId || '')) };
+  }, true);
+  let lastLocalCpu = null;
+  handle('home:local-info', () => {
+    const cpus = os.cpus();
+    const aggregate = cpus.reduce(
+      (acc, c) => {
+        acc.user += c.times.user;
+        acc.nice += c.times.nice;
+        acc.sys += c.times.sys;
+        acc.idle += c.times.idle;
+        acc.irq += c.times.irq;
+        return acc;
+      },
+      { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 }
+    );
+    let cpuPercent = null;
+    if (lastLocalCpu) {
+      const total = Object.keys(aggregate).reduce((s, k) => s + (aggregate[k] - lastLocalCpu[k]), 0);
+      const idle = aggregate.idle - lastLocalCpu.idle;
+      if (total > 0) cpuPercent = Math.round(((total - idle) / total) * 1000) / 10;
+    }
+    lastLocalCpu = aggregate;
+    return {
+      hostname: os.hostname(),
+      platform: process.platform,
+      release: os.release(),
+      arch: os.arch(),
+      cpuModel: cpus[0] ? cpus[0].model : '',
+      cores: cpus.length,
+      totalMemGB: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
+      freeMemGB: Math.round((os.freemem() / 1024 ** 3) * 10) / 10,
+      uptimeSec: Math.round(os.uptime()),
+      appVersion: app.getVersion(),
+      cpuPercent,
+      ts: Date.now(),
+    };
+  });
+  /** 首页 AI 摘要：跨资产目录收集最近的会话摘要，不做全文读取。 */
+  handle('home:ai-summary', async (sender) => {
+    if (!isMainWindow(sender)) return { ok: false, code: 'SSH_OWNER' };
+    let names;
+    try {
+      names = await fsp.readdir(aiSessionsStore.root());
+    } catch (_) {
+      return { ok: true, sessions: [] };
+    }
+    const out = [];
+    for (const name of names) {
+      const sep = name.lastIndexOf('--');
+      if (sep <= 0) continue;
+      try {
+        out.push(...(await aiSessionsStore.list(name.slice(0, sep), name.slice(sep + 2))));
+      } catch (_) {}
+    }
+    out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { ok: true, sessions: out.slice(0, 8) };
+  }, true);
 }
 
 app.whenReady().then(() => {
@@ -2621,10 +2754,12 @@ app.whenReady().then(() => {
     send: sendToOwner,
   });
   sshMonitor = new SshMonitorManager({ ssh: sshSessions, send: sendToOwner, log: logger });
+  homeMonitor = new HomeAssetMonitor({ send, log: logger, verifyHostKey: homeHostKeyVerifier() });
+  aiSessionsStore = new AiSessionStore({ store, log: logger });
   aiAssistant = new AiManager({
     ssh: sshSessions,
     store,
-    sessions: new AiSessionStore({ store, log: logger }),
+    sessions: aiSessionsStore,
     send: sendToOwner,
     log: logger,
   });
@@ -2684,6 +2819,7 @@ function quitCleanup() {
   if (rdpSessions) rdpSessions.destroyAll();
   if (sshSessions) sshSessions.destroyAll();
   if (sshMonitor) sshMonitor.destroyAll();
+  if (homeMonitor) homeMonitor.destroyAll();
   if (aiAssistant) aiAssistant.destroyAll();
   if (editManager) {
     editManager.destroyAll();

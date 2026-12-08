@@ -136,6 +136,17 @@ const api = {
     return () => ipcRenderer.removeListener('monitor:end', handler);
   },
 
+  // 首页仪表盘（仅主窗口可用）
+  homeMonitorSet: (cfg) => ipcRenderer.invoke('home:monitor-set', cfg),
+  homeMonitorRetry: (assetId) => ipcRenderer.invoke('home:monitor-retry', assetId),
+  homeLocalInfo: () => ipcRenderer.invoke('home:local-info'),
+  homeAiSummary: () => ipcRenderer.invoke('home:ai-summary'),
+  onHomeMonitor: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('home:monitor', handler);
+    return () => ipcRenderer.removeListener('home:monitor', handler);
+  },
+
   // AI assistant (always bound to one SSH terminal session)
   aiPickFiles: () => ipcRenderer.invoke('ai:pick-files'),
   aiAddAttachments: (req) => ipcRenderer.invoke('ai:add-attachments', req),
@@ -143,6 +154,7 @@ const api = {
   aiGetAttachment: (id) => ipcRenderer.invoke('ai:get-attachment', { id }),
   aiOpenAttachment: (id) => ipcRenderer.invoke('ai:open-attachment', { id }),
   aiSend: (req) => ipcRenderer.invoke('ai:send', req),
+  aiRewrite: (req) => ipcRenderer.invoke('ai:rewrite', req),
   aiApprove: (req) => ipcRenderer.invoke('ai:approve', req),
   aiCancel: (req) => ipcRenderer.invoke('ai:cancel', req),
   aiOneShot: (req) => ipcRenderer.invoke('ai:one-shot', req),

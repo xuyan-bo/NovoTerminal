@@ -18,6 +18,8 @@
 
 当前采用 Electron、Vue 3.5 Options API、Element Plus、Vite；渲染进程使用 ESM，Electron 代码使用 CommonJS。状态集中于 `reactive`，没有 Vuex、Pinia 或 vue-router。
 
+**本仓库是从 Vue 2 升级到 Vue 3 的**，历史代码里可能残留 Vue 2 写法（`$set`、事件总线、`beforeDestroy`、`.sync` 等）。新增与修改一律按 Vue 3 语义写，看到旧写法就地纠正，不得以「和周围保持一致」为由复制，细则见第 4 节。
+
 | 位置 | 职责与约束 |
 | --- | --- |
 | `src/main.js` | Vue 3 `createApp`、Element Plus、Element 图标与自有 `SvgIcon` 全局注册、全局 `$t`；组件不重复定义同名翻译方法 |
@@ -28,6 +30,7 @@
 | `src/constants.js` | OS 访问方式目录、表单默认值与高级参数 schema；不承载连接执行逻辑 |
 | `src/lib/` | 渲染端纯工具与数据模块（资产树、Markdown 渲染），无 UI 与状态 |
 | `src/components/views/` | 页面级/根容器视图（首页、资产详情、协议视图、SFTP 页、独立会话窗口）；协议视图负责各自的输入、显示、尺寸和连接状态协调 |
+| `src/components/home/` | 首页仪表盘卡片与资产选择弹窗；只由 `HomeView.vue` 按需加载，样式一律 scoped，不得写进全局 `main.css` |
 | `src/components/dialogs/` | 模态弹窗（设置、资产/分组、方法高级参数、SSH 主题与认证、日志、关闭确认、更新提示） |
 | `src/components/panels/` | 应用外壳与停靠面板（侧边栏、页签栏、AI 助手、SSH 监控） |
 | `src/components/common/` | 通用小组件（右键菜单、SVG 图标、方法配置、Markdown 展示） |
@@ -51,7 +54,7 @@
 
 - 沿用当前 JavaScript 风格：两空格缩进、单引号、分号；Vue 单文件组件按 template、script、style 排列。
 - Vue 组件文件使用 PascalCase，普通变量与函数使用 camelCase，协议 ID 使用稳定的小写字符串，常量使用 UPPER_SNAKE_CASE。
-- 不为局部需求引入 TypeScript、Vue 3 写法或新状态库。第三方依赖（现成轮子）可以引入，但必须先给出候选、实测体积与模块格式、说明取舍并获得用户批准；做技术调研时应主动优先推荐可用的轮子，而不是默认自研。
+- 不为局部需求引入 TypeScript、把既有组件改写成 Composition API/`setup`，或新状态库（Pinia/Vuex）。注意区分：**不为了风格而迁移写法**，不等于可以用 Vue 2 API——语义必须符合 Vue 3，见第 4 节。第三方依赖（现成轮子）可以引入，但必须先给出候选、实测体积与模块格式、说明取舍并获得用户批准；做技术调研时应主动优先推荐可用的轮子，而不是默认自研。
 - 简单条件赋值优先用清晰的三目表达式；复杂分支使用早返回，不堆叠多层三目或重复状态守卫。
 - 业务规则和默认值放在所属模块；纯工具的内部常量保持自包含，不为了复用新建庞大配置中心。
 - 优先普通参数、对象、props/events；不要为一次调用创建包装类或没有实际隔离价值的抽象层。
@@ -70,6 +73,14 @@
 - 一个业务状态只有一个所有者：页面持有草稿、连接和任务状态，展示组件通过 props 接收，通过事件通知修改。
 - 子组件不得直接修改 props 或嵌套对象；复用 `MethodConfig`、`SftpFilePanel`、`SftpTransferQueue` 时保持此边界。
 - Vue 3 的响应式基于 Proxy，新增对象属性直接赋值即可；替换数组项或整体对象时仍建议换新引用，不要沿用 Vue 2 的 `$set`/`$delete`。
+- **响应式对象不是普通对象**（升级后最容易反复踩的一条）：`reactive`/`ref` 解出来的对象和数组都是 Proxy。结构化克隆会**直接拒绝 Proxy**并抛 `An object could not be cloned.`，因此 IPC（一律走 `src/api.js` 的 `api`，见第 8 节）、`structuredClone`、`postMessage`、Worker、IndexedDB 都必须先转成纯数据。它也不适合当 `Map`/`Set` 的键、第三方库缓存的 key，或用于 `===` 比较；需要原始对象用 `toRaw`，需要纯数据就递归拷贝。这类失败发生在渲染端，主进程收不到调用、日志里没有 ipc 记录，错误对象也没有 `code`，只能靠这句英文认出来。
+- **解构与引用**：解构 `reactive` 对象会丢响应性（需要取字段又保留响应性用 `toRefs`）；`ref` 在模板里自动解包、在 JS 里必须 `.value`；整体替换 `reactive` 根对象会断开模板/工具函数持有的引用，改字段而不是换根。数组下标赋值与 `length` 修改在 Vue 3 里本就是响应式的，不需要 Vue 2 的变通写法。
+- **禁止的 Vue 2 写法**（出现即视为缺陷）：`this.$set` / `this.$delete`、`Vue.observable`、`Vue.prototype.*`、`Vue.use`、`new Vue(`、`beforeDestroy` / `destroyed`（用 `beforeUnmount` / `unmounted`）、`this.$children`（用 ref）、`this.$listeners` / `this.$scopedSlots`（用 `$attrs` / `$slots`）、`filters`、`v-on` 的 `.native`、`slot-scope`（用 `v-slot`）、`v-model` 的 `.sync`（用 `v-model:prop`）、把组件实例上的 `$on` / `$off` / `$emit` 当事件总线（用 props + emit 或 store）。
+- **风格仍是 Options API**：不得为了「更像 Vue 3」把既有组件改写成 `setup`；只有确实需要 `defineExpose`、显式 `emits`、组合逻辑复用或 `Teleport` 时才用对应的 Vue 3 能力，改完保持原有交互、事件语义与生命周期。Element Plus 是 Vue 3 版本（`element-plus`），不得混入 `element-ui` 的组件名与 API。
+- **提交前自查**：在仓库根执行
+  `grep -rnE '\$set|\$delete|\$children|\$listeners|\$scopedSlots|beforeDestroy|destroyed\(|filters:|\.native|slot-scope|v-model[^[:space:]>]*\.sync|Vue\.(use|prototype|observable|set|delete)|new Vue\(' src/ --include="*.vue" --include="*.js"`
+  命中即说明写回了 Vue 2（当前应为 0 条）；动了桥接层必须让 `src/api.test.js` 通过。
+- **另两条迁移坑**：① 同一标签上不能同时写 `v-for` 与 `v-if`——Vue 3 里 `v-if` 先求值，循环变量还不存在，运行时报 undefined，取子集用计算属性或 `<template v-for>` 里再套一层；② 组件上不得保留 Vue 2 的 `model: { prop, event }` 选项（Vue 3 已移除，`v-model` 固定走 `modelValue` / `update:modelValue`）。`<template v-for>` 的 `key` 必须写在 `<template>` 上；具名插槽的旧写法（`slot="x"`、`slot-scope`）已全部禁用。
 - 以下划线开头的实例字段不会从 `data` 代理到 `this`；非响应式资源、锁和计时器在 `created` 中显式初始化。
 - DOM 事件跨组件传递时保留原 event 对象、多参数顺序及同步调用语义，尤其是拖放事件的 target、默认行为和传播控制。
 - 按职责复用组件，差异通过少量明确 props、events、slots 表达；不要将协议专有行为塞进通用 UI 组件。
@@ -149,6 +160,8 @@
 
 - 保持 `contextIsolation: true`、`nodeIntegration: false`；不得为方便 UI 调用而直接开放 Node、任意 IPC channel 或任意命令执行能力。
 - IPC 使用明确的命名和 payload；新增入口在主进程校验外部参数、资源归属和必要的调用来源，而不是只依赖表单校验。
+- **渲染端只通过 `src/api.js` 导出的 `api` 调用主进程，不得直接摸 `window.novoTerminal`**：`api` 在出口统一把参数摊平成纯数据。原因见下条。
+- **桥接参数必须是纯数据**。Vue 3 的响应式是深代理（`reactive`/`ref` 解出来的对象和数组都是 Proxy），而 `ipcRenderer.invoke` 用结构化克隆序列化参数，结构化克隆明确拒绝 Proxy，会在渲染端抛 `An object could not be cloned.`，主进程完全收不到、日志里也没有 ipc 错误。Vue 2 用 `defineProperty` 改造原对象所以没有这个问题，这是升级后的新坑：把 `this.someReactiveList`、队列项、`cfg.monitor` 之类原样塞进 payload 就会必现。`api` 已在边界深拷贝，但**不要绕过它**；`src/api.test.js` 是这条约定的护栏，改动桥接层后必须让它通过。
 - 保持错误契约：主进程 `handle` 将异常封装为 `{ __error, message, code }`，渲染端需要时用 `unwrap`；业务结果 `{ ok: false }` 要单独处理。
 - 不混淆错误结果与正常数据，不丢失错误码；加载状态在 finally 恢复，取消操作与真正失败分开处理。
 - 系统进程优先用 `execFile`/`spawn` 的参数数组，禁止将用户输入拼接进 shell 命令。

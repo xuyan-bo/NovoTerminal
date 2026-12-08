@@ -215,8 +215,8 @@ export default {
       return rules;
     },
     platformKey() {
-      const p = (window.novoTerminal && window.novoTerminal.platform) || '';
-      return osKeyFromPlatform(p);
+      // 浏览器预览没有 Electron 桥，此时要留空让 osKeyFromPlatform 走 UA 推断
+      return osKeyFromPlatform(api.platform === 'browser' ? '' : api.platform || '');
     },
     clientOptions() {
       return RDP_CLIENT_CATALOG[this.platformKey] || [];

@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NovoTerminal — 会思考的运维终端</title>
+<meta name="description" content="SSH / RDP / VNC / SFTP 统一接入，内置 AI 运维助手的开源桌面终端。">
+<style>
+:root{
+  --bg:#080B12; --bg-2:#0D121D; --card:#121A29; --card-2:#161F31;
+  --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.14);
+  --tx:#EFF3FA; --tx2:#9AA6BC; --tx3:#66738C;
+  --brand:#409EFF; --brand-l:#74BDFF; --brand-d:rgba(64,158,255,.12);
+  --green:#37D39B; --purple:#A78BFA; --amber:#F5B544;
+  --r:16px; --max:1180px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{
+  background:var(--bg); color:var(--tx);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased; line-height:1.6; overflow-x:hidden;
+}
+a{color:inherit;text-decoration:none}
+svg{display:block}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 28px}
+.mono{font-family:"SF Mono",Cascadia Code,"Fira Code",Consolas,monospace}
+
+/* ===== 导航 ===== */
+.nav{
+  position:fixed;top:0;left:0;right:0;height:68px;z-index:50;
+  background:rgba(8,11,18,.82);backdrop-filter:blur(18px);
+  border-bottom:1px solid var(--line);
+}
+.nav-in{max-width:var(--max);margin:0 auto;padding:0 28px;height:100%;display:flex;align-items:center;gap:36px}
+.logo{display:flex;align-items:center;gap:11px;font-size:17px;font-weight:700;letter-spacing:-.02em}
+.logo-mark{width:32px;height:32px;border-radius:9px;background:linear-gradient(145deg,#409EFF,#2C7BE5);display:grid;place-items:center;box-shadow:0 4px 18px rgba(64,158,255,.35)}
+.logo-mark svg{width:19px;height:19px;color:#fff}
+.nav-links{display:flex;gap:30px;margin-left:auto}
+.nav-links a{font-size:14px;color:var(--tx2);transition:color .2s}
+.nav-links a:hover{color:var(--tx)}
+.nav-act{display:flex;align-items:center;gap:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:38px;padding:0 18px;border-radius:9px;font-size:14px;font-weight:600;transition:.2s;white-space:nowrap}
+.btn svg{width:16px;height:16px}
+.btn-ghost{border:1px solid var(--line-2);color:var(--tx);background:rgba(255,255,255,.03)}
+.btn-ghost:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.24)}
+.btn-primary{background:var(--brand);color:#fff;box-shadow:0 6px 22px rgba(64,158,255,.28)}
+.btn-primary:hover{background:#59ABFF;transform:translateY(-1px)}
+.btn-lg{height:48px;padding:0 26px;font-size:15px;border-radius:11px}
+.menu-toggle{display:none;background:none;border:0;color:var(--tx);cursor:pointer}
+
+/* ===== Hero ===== */
+.hero{padding:150px 0 90px;position:relative;overflow:hidden}
+.hero-bg{position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(800px 460px at 72% 22%,rgba(64,158,255,.15),transparent 68%),
+             radial-gradient(560px 360px at 12% 70%,rgba(124,92,255,.08),transparent 70%);}
+.hero-grid{position:absolute;inset:0;opacity:.16;
+  background-image:linear-gradient(rgba(255,255,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.07) 1px,transparent 1px);
+  background-size:64px 64px;mask-image:radial-gradient(ellipse 70% 60% at 50% 35%,#000,transparent);}
+.hero-in{position:relative;display:grid;grid-template-columns:1fr 1.06fr;gap:64px;align-items:center}
+.badge{display:inline-flex;align-items:center;gap:8px;border:1px solid rgba(64,158,255,.28);background:var(--brand-d);color:var(--brand-l);font-size:12px;font-weight:600;padding:6px 13px;border-radius:99px;margin-bottom:26px}
+.badge i{width:6px;height:6px;border-radius:50%;background:var(--brand);box-shadow:0 0 0 4px rgba(64,158,255,.16)}
+h1{font-size:clamp(38px,4.4vw,60px);line-height:1.14;letter-spacing:-.035em;font-weight:750}
+h1 .grad{background:linear-gradient(96deg,#fff 10%,#7DBEFF 60%,#A78BFA);-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero-sub{font-size:17px;line-height:1.8;color:var(--tx2);margin:24px 0 34px;max-width:520px}
+.hero-btns{display:flex;gap:12px;flex-wrap:wrap}
+.hero-note{display:flex;align-items:center;gap:9px;margin-top:22px;color:var(--tx3);font-size:12.5px}
+.hero-note svg{width:15px;height:15px}
+
+/* ===== 产品窗口 mock ===== */
+.hero-visual{position:relative}
+.hero-visual:before{content:"";position:absolute;inset:-40px -20px;background:radial-gradient(circle at 55% 45%,rgba(64,158,255,.18),transparent 62%);filter:blur(28px)}
+.app{position:relative;border:1px solid var(--line-2);border-radius:14px;background:var(--bg-2);box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.02) inset;overflow:hidden;font-size:11px}
+.app-bar{height:38px;background:#121826;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:14px}
+.dots{display:flex;gap:6px}.dots i{width:9px;height:9px;border-radius:50%;background:#3A4356}.dots i:nth-child(1){background:#F06A5B}.dots i:nth-child(2){background:#F5B544}.dots i:nth-child(3){background:#37D39B}
+.app-bar .ttl{margin:auto;color:#7C89A0;font-size:10.5px;letter-spacing:.02em}
+.app-tabs{height:34px;background:#0E1420;display:flex;align-items:stretch;border-bottom:1px solid var(--line)}
+.at{padding:0 14px;display:flex;align-items:center;gap:7px;color:#6E7C93;border-right:1px solid var(--line);font-size:10.5px}
+.at.on{background:#131B2A;color:var(--tx);box-shadow:inset 0 2px 0 var(--brand)}
+.pt{font-size:8px;font-weight:800;padding:2px 4px;border-radius:3px;background:rgba(64,158,255,.16);color:#69B4FF}
+.pt.sftp{background:rgba(55,211,155,.14);color:#4BD8A8}
+.app-body{display:grid;grid-template-columns:150px 1fr;height:330px}
+.side{background:#0B111B;border-right:1px solid var(--line);padding:12px 0}
+.side .g{color:#5F6C82;font-size:9px;letter-spacing:.08em;padding:4px 14px 8px;text-transform:uppercase}
+.side .it{padding:5px 14px;color:#8B98AE;display:flex;align-items:center;gap:6px}
+.side .it.on{background:rgba(64,158,255,.1);color:#8FC4FF;border-right:2px solid var(--brand)}
+.side .it.sub{padding-left:26px;color:#7A879D}
+.side .it .d{width:6px;height:6px;border-radius:50%;background:#37D39B}
+.side .it .d.y{background:#F5B544}
+.term{background:#0C121D;padding:14px 16px;display:flex;flex-direction:column;min-width:0}
+.term .ln{line-height:1.85;font-family:"SF Mono",Consolas,monospace;font-size:10.5px;color:#A9B6CB;white-space:nowrap}
+.term .ln b{color:var(--brand-l);font-weight:600}
+.term .ln .p{color:#37D39B}.term .ln .c{color:#66738C}
+.term .ln .ok{color:#37D39B}.term .ln .warn{color:#F5B544}
+.ai{position:absolute;right:14px;bottom:14px;width:214px;background:rgba(18,26,41,.97);border:1px solid rgba(64,158,255,.3);border-radius:10px;box-shadow:0 12px 34px rgba(0,0,0,.45);backdrop-filter:blur(8px)}
+.ai-h{padding:9px 12px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:7px;color:#8FC4FF;font-size:10.5px;font-weight:600}
+.ai-h i{width:7px;height:7px;border-radius:2px;background:linear-gradient(135deg,#409EFF,#A78BFA);transform:rotate(45deg)}
+.ai-b{padding:10px 12px;color:#96A3B8;font-size:10px;line-height:1.7}
+.ai-b .q{color:#C8D3E4;margin-bottom:5px}
+.ai-b .a b{color:#4BD8A8}
+.app-foot{height:26px;background:#0E1420;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 14px;color:#5F6C82;font-size:9px}
+
+/* ===== 协议条 ===== */
+.strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:rgba(255,255,255,.012)}
+.strip-in{display:flex;align-items:center;justify-content:space-between;padding:26px 28px;gap:24px;flex-wrap:wrap}
+.strip-label{font-size:11px;letter-spacing:.14em;color:var(--tx3);text-transform:uppercase;font-weight:600}
+.proto-list{display:flex;gap:38px;align-items:center;flex-wrap:wrap}
+.proto-list span{font-size:15px;font-weight:700;color:#79869C;letter-spacing:.02em;transition:color .2s}
+.proto-list span:hover{color:var(--brand-l)}
+.proto-list em{font-style:normal;font-size:10px;color:#4E5A70;border:1px solid var(--line);padding:2px 6px;border-radius:4px;margin-left:6px}
+
+/* ===== 通用 section ===== */
+section{position:relative}
+.sec{padding:110px 0}
+.sec-head{text-align:center;max-width:640px;margin:0 auto 64px}
+.eyebrow{color:var(--brand);font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin-bottom:14px}
+h2{font-size:clamp(28px,3vw,40px);letter-spacing:-.03em;line-height:1.25;font-weight:730}
+.sec-head p{color:var(--tx2);font-size:15.5px;margin-top:16px;line-height:1.8}
+
+/* ===== 功能卡片 ===== */
+.features{background:linear-gradient(180deg,transparent,rgba(255,255,255,.014),transparent)}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:30px 28px;transition:.25s;position:relative;overflow:hidden}
+.card:hover{border-color:rgba(64,158,255,.36);transform:translateY(-4px);background:var(--card-2)}
+.card:hover .ico{background:var(--brand-d);border-color:rgba(64,158,255,.3)}
+.ico{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.025);display:grid;place-items:center;margin-bottom:22px;transition:.25s}
+.ico svg{width:21px;height:21px;color:var(--brand-l)}
+.card h3{font-size:17px;font-weight:650;margin-bottom:10px;letter-spacing:-.01em}
+.card p{color:var(--tx2);font-size:13.5px;line-height:1.8}
+.tag{display:inline-block;margin-top:18px;font-size:10.5px;color:var(--brand-l);background:var(--brand-d);border:1px solid rgba(64,158,255,.2);padding:3px 9px;border-radius:5px;font-weight:600}
+
+/* ===== Showcase ===== */
+.show{display:grid;grid-template-columns:1fr 1.15fr;gap:70px;align-items:center}
+.show-rev{grid-template-columns:1.15fr 1fr}
+.show-rev .show-txt{order:2}
+.show-txt h2{margin-bottom:18px}
+.show-txt p{color:var(--tx2);font-size:15px;line-height:1.9}
+.plist{margin-top:26px;display:grid;gap:14px}
+.pli{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:#C4CEDD}
+.pli i{flex:none;width:18px;height:18px;border-radius:50%;background:rgba(55,211,155,.12);display:grid;place-items:center;margin-top:3px}
+.pli i svg{width:11px;height:11px;color:var(--green)}
+.screen{border:1px solid var(--line-2);border-radius:14px;background:var(--bg-2);overflow:hidden;box-shadow:0 26px 70px rgba(0,0,0,.5)}
+.screen-bar{height:36px;background:#121826;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:8px}
+.screen-bar span{font-size:10px;color:#6E7C93;margin-left:10px}
+.screen-body{padding:18px;display:grid;grid-template-columns:1fr 190px;gap:14px;min-height:260px}
+.meter{background:#0C121D;border:1px solid var(--line);border-radius:9px;padding:14px}
+.meter h4{font-size:11px;color:#7C89A0;font-weight:600;margin-bottom:16px}
+.mrow{margin-bottom:14px}
+.mrow .l{display:flex;justify-content:space-between;font-size:10px;color:#8492A8;margin-bottom:6px}
+.mrow .l b{color:#C4D0E2;font-weight:600}
+.track{height:5px;border-radius:3px;background:#1D2638;overflow:hidden}
+.track i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#409EFF,#74BDFF)}
+.track i.g{background:linear-gradient(90deg,#37D39B,#7AE7C0)}
+.track i.p{background:linear-gradient(90deg,#A78BFA,#C4B5FD)}
+.chart{height:74px;display:flex;align-items:flex-end;gap:3px;margin-top:6px}
+.chart i{flex:1;background:linear-gradient(180deg,rgba(64,158,255,.85),rgba(64,158,255,.08));border-radius:2px 2px 0 0}
+.ai-full{background:#0C121D;border:1px solid rgba(64,158,255,.22);border-radius:9px;padding:14px;display:flex;flex-direction:column}
+.ai-full .h{font-size:11px;color:#8FC4FF;font-weight:600;display:flex;align-items:center;gap:7px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.msg{font-size:10px;line-height:1.7;padding:9px 10px;border-radius:7px;margin-top:10px}
+.msg.u{background:#182135;color:#B9C6DA;align-self:flex-end}
+.msg.a{background:rgba(64,158,255,.09);border:1px solid rgba(64,158,255,.16);color:#A9C6E8}
+.msg.a b{color:#4BD8A8}
+.typing{margin-top:auto;padding-top:12px;display:flex;gap:5px}
+.typing i{width:5px;height:5px;border-radius:50%;background:#4A5A73;animation:blink 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes blink{0%,60%,100%{opacity:.3}30%{opacity:1}}
+
+.filegrid{display:grid;grid-template-columns:1fr;gap:0;background:#0C121D;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.fr{display:grid;grid-template-columns:1fr 90px 70px;padding:9px 14px;border-bottom:1px solid var(--line);font-size:10.5px;color:#A9B6CB;align-items:center}
+.fr:last-child{border-bottom:0}
+.fr.head{background:#111927;color:#66738C;font-size:9px;text-transform:uppercase;letter-spacing:.06em}
+.fr .nm{display:flex;align-items:center;gap:9px}
+.fi{width:14px;height:14px;border-radius:3px;display:grid;place-items:center;font-size:7px;font-weight:800;color:#fff}
+.fi.f{background:#409EFF}.fi.d{background:#F5B544}.fi.i{background:#A78BFA}
+.qbar{background:#0C121D;border:1px solid var(--line);border-radius:9px;padding:12px;margin-top:12px}
+.qbar .r{display:flex;justify-content:space-between;font-size:10px;color:#8492A8;margin-bottom:8px}
+.qbar .r b{color:#4BD8A8}
+
+/* ===== 安全 ===== */
+.sec-2{background:linear-gradient(180deg,transparent,rgba(64,158,255,.035),transparent)}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.scard{text-align:center;padding:30px 20px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.015)}
+.scard .ico{margin:0 auto 18px}
+.scard h4{font-size:15px;margin-bottom:8px}
+.scard p{font-size:12.5px;color:var(--tx2);line-height:1.75}
+
+/* ===== 下载 ===== */
+.dl{background:var(--bg-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.osgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.os{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:30px 28px;transition:.25s;position:relative}
+.os:hover{border-color:rgba(64,158,255,.34);transform:translateY(-4px)}
+.os .oico{width:46px;height:46px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--line);display:grid;place-items:center;margin-bottom:20px}
+.os .oico svg{width:23px;height:23px;color:var(--tx)}
+.os h3{font-size:19px;margin-bottom:6px}
+.os .meta{font-size:12px;color:var(--tx3);margin-bottom:22px}
+.os .btn{width:100%}
+.os .arch{font-size:10.5px;color:var(--tx3);text-align:center;margin-top:12px}
+.rec{position:absolute;top:-1px;right:22px;background:var(--brand);color:#fff;font-size:10px;font-weight:700;padding:4px 10px;border-radius:0 0 7px 7px}
+
+/* ===== 结尾 CTA ===== */
+.end{padding:100px 0;text-align:center;position:relative;overflow:hidden}
+.end:before{content:"";position:absolute;left:50%;top:50%;width:720px;height:340px;transform:translate(-50%,-50%);background:radial-gradient(ellipse,rgba(64,158,255,.16),transparent 70%);pointer-events:none}
+.end-in{position:relative}
+.end h2{font-size:clamp(30px,3.4vw,46px)}
+.end p{color:var(--tx2);font-size:16px;margin:18px auto 32px;max-width:520px}
+.end-btns{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
+.stats{display:flex;justify-content:center;gap:52px;margin-top:56px;flex-wrap:wrap}
+.stat b{display:block;font-size:26px;font-weight:700;color:var(--tx)}
+.stat span{font-size:12px;color:var(--tx3)}
+
+/* ===== footer ===== */
+footer{border-top:1px solid var(--line);padding:38px 0;background:var(--bg)}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.foot-l{display:flex;align-items:center;gap:14px}
+.foot p{font-size:12px;color:var(--tx3)}
+.foot-links{display:flex;gap:24px;font-size:12px;color:var(--tx2)}
+.foot-links a:hover{color:var(--brand-l)}
+
+/* ===== 滚动出现 ===== */
+.rv{opacity:0;transform:translateY(22px);transition:opacity .7s ease,transform .7s ease}
+.rv.in{opacity:1;transform:none}
+
+@media(max-width:980px){
+  .hero-in,.show,.show-rev{grid-template-columns:1fr;gap:48px}
+  .show-rev .show-txt{order:0}
+  .grid3,.osgrid{grid-template-columns:repeat(2,1fr)}
+  .grid4{grid-template-columns:repeat(2,1fr)}
+  .nav-links{display:none}
+  .menu-toggle{display:block;margin-left:auto}
+  .nav-act .btn-ghost{display:none}
+}
+@media(max-width:640px){
+  .wrap,.nav-in,.strip-in{padding-left:20px;padding-right:20px}
+  .hero{padding:118px 0 70px}
+  .grid3,.osgrid,.grid4{grid-template-columns:1fr}
+  .sec{padding:78px 0}
+  .app-body{height:260px;grid-template-columns:110px 1fr}
+  .ai{display:none}
+  .proto-list{gap:20px}
+  .stats{gap:30px}
+  .foot{flex-direction:column;align-items:flex-start}
+}
+</style>
+</head>
+<body>
+
+<!-- 图标定义 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="17" rx="2.5"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l1.9 5.2 5.2 1.9-5.2 1.9L12 16.7l-1.9-5.2L4.9 9.6l5.2-1.9z"/><path d="M18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l8 3v6c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10v-6z"/><path d="M9 12l2 2 4-4"/></symbol>
+<symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A2.5 2.5 0 015.5 4H10l2 2h6.5A2.5 2.5 0 0121 8.5v9a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z"/></symbol>
+<symbol id="i-tabs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="13" rx="2"/><path d="M6 7V5.5A2.5 2.5 0 018.5 3h9A2.5 2.5 0 0120 5.5V7M2.5 12h19"/></symbol>
+<symbol id="i-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8 2 2-2 2 1.5 1.5-2 2-1.5-1.5-2.5 2.5"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></symbol>
+<symbol id="i-github" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 00-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.36 1.09 2.94.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 015 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0012 2z"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 17v3h16v-3"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></symbol>
+<symbol id="i-win" viewBox="0 0 24 24" fill="currentColor"><path d="M2.5 4.8l8-1.1v7.2H2.5zm9.3-1.3L21 2v9.4h-9.2zM2.5 12.9h8v7.3l-8-1.1zm9.3 0H21V22l-9.2-1.3z"/></symbol>
+<symbol id="i-apple" viewBox="0 0 24 24" fill="currentColor"><path d="M16.7 12.5c0-2.7 2.2-4 2.3-4.1-1.2-1.8-3.2-2-3.9-2-1.6-.2-3.2 1-4 1-.8 0-2.1-1-3.5-1-1.8 0-3.5 1.1-4.4 2.7-1.9 3.2-.5 8 1.3 10.6.9 1.3 2 2.7 3.4 2.6 1.4-.1 1.9-.9 3.6-.9 1.6 0 2.1.9 3.5.9 1.5 0 2.4-1.3 3.3-2.6a11 11 0 001.5-3.1 4.8 4.8 0 01-3.1-4.4zM14.3 4.9c.8-1 1.3-2.3 1.2-3.6-1.1 0-2.5.7-3.3 1.7-.7.8-1.3 2.2-1.2 3.4 1.2.1 2.5-.6 3.3-1.5z"/></symbol>
+<symbol id="i-linux" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c-2 0-3.2 1.7-3.2 3.8 0 1.3.2 2.2-.4 3.2C7.3 10.5 6 12.4 6 15.3c0 1.1.2 2 .6 2.8-.9.8-1.4 1.7-1.4 2.7 0 1.2 1 2.2 2.6 2.2h8.4c1.6 0 2.6-1 2.6-2.2 0-1-.5-1.9-1.4-2.7.4-.8.6-1.7.6-2.8 0-2.9-1.3-4.8-2.4-6.3-.6-1-.4-1.9-.4-3.2C15.2 3.7 14 2 12 2zm-1.7 4.1a.9.9 0 110 1.8.9.9 0 010-1.8zm3.4 0a.9.9 0 110 1.8.9.9 0 010-1.8zM12 9.2c.9 0 1.7.5 2.2 1.1-.7.4-1.4.6-2.2.6s-1.5-.2-2.2-.6c.5-.6 1.3-1.1 2.2-1.1zM9.4 13a1 1 0 110 2 1 1 0 010-2zm5.2 0a1 1 0 110 2 1 1 0 010-2z"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m0 0l-6-6m6 6l-6 6"/></symbol>
+</svg>
+
+<!-- 导航 -->
+<nav class="nav">
+  <div class="nav-in">
+    <a href="#top" class="logo">
+      <span class="logo-mark"><svg><use href="#i-terminal"/></svg></span>
+      NovoTerminal
+    </a>
+    <div class="nav-links">
+      <a href="#features">功能特性</a>
+      <a href="#showcase">产品预览</a>
+      <a href="#security">安全设计</a>
+      <a href="#download">下载</a>
+      <a href="#opensource">开源</a>
+    </div>
+    <div class="nav-act">
+      <a class="btn btn-ghost" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank"><svg><use href="#i-github"/></svg> GitHub</a>
+      <a class="btn btn-primary" href="#download"><svg><use href="#i-down"/></svg> 免费下载</a>
+      <button class="menu-toggle" aria-label="菜单"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    </div>
+  </div>
+</nav>
+
+<!-- Hero -->
+<header class="hero" id="top">
+  <div class="hero-bg"></div><div class="hero-grid"></div>
+  <div class="wrap hero-in">
+    <div class="hero-copy">
+      <div class="badge"><i></i> v1.0.0 现已发布 · 开源免费</div>
+      <h1>一个终端，<br>管理你的<span class="grad">所有服务器</span></h1>
+      <p class="hero-sub">SSH、RDP、VNC、SFTP 统一接入。内置 AI 运维助手与服务器监控面板，资产与凭证本地加密管理。把与服务器有关的一切，交给 NovoTerminal。</p>
+      <div class="hero-btns">
+        <a class="btn btn-primary btn-lg" href="#download"><svg><use href="#i-down"/></svg> 下载桌面版</a>
+        <a class="btn btn-ghost btn-lg" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank"><svg><use href="#i-github"/></svg> 在 GitHub 查看</a>
+      </div>
+      <div class="hero-note">
+        <svg><use href="#i-check"/></svg>
+        Windows · macOS · Linux 　|　 支持 x64 与 arm64 　|　 Apache-2.0 开源
+      </div>
+    </div>
+    <div class="hero-visual">
+      <div class="app">
+        <div class="app-bar"><div class="dots"><i></i><i></i><i></i></div><div class="ttl">NovoTerminal</div><div style="width:52px"></div></div>
+        <div class="app-tabs">
+          <div class="at on"><span class="pt">SSH</span> prod-web-01</div>
+          <div class="at"><span class="pt sftp">SFTP</span> prod-db-02</div>
+          <div class="at">+</div>
+        </div>
+        <div class="app-body">
+          <div class="side">
+            <div class="g">个人资产</div>
+            <div class="it on">▾ 生产环境</div>
+            <div class="it sub"><span class="d"></span> prod-web-01</div>
+            <div class="it sub"><span class="d"></span> prod-db-02</div>
+            <div class="it sub"><span class="d y"></span> prod-cache</div>
+            <div class="g" style="margin-top:14px">测试环境</div>
+            <div class="it">▸ 云服务器</div>
+            <div class="it">▸ 本机</div>
+            <div class="it">▸ NAS 设备</div>
+          </div>
+          <div class="term">
+            <div class="ln"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> systemctl status nginx</div>
+            <div class="ln"><span class="ok">●</span> nginx.service — A high performance web server</div>
+            <div class="ln">　 Loaded: loaded (<span class="c">/lib/systemd/system/nginx.service</span>)</div>
+            <div class="ln">　 Active: <span class="ok">active (running)</span> since Mon 2026-12-01</div>
+            <div class="ln">　 Main PID: 2841 (nginx)</div>
+            <div class="ln">　 Tasks: 12</div>
+            <div class="ln">　 Memory: 18.4M</div>
+            <div class="ln"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> tail -f /var/log/nginx/access.log</div>
+            <div class="ln"><span class="c">192.168.1.20 — GET /api/health 200 12ms</span></div>
+            <div class="ln"><span class="c">192.168.1.31 — GET / 200 8ms</span></div>
+            <div class="ln"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> <span style="display:inline-block;width:6px;height:12px;background:#409EFF;vertical-align:-2px"></span></div>
+          </div>
+        </div>
+        <div class="app-foot"><span>SSH · prod-web-01 · 已连接 00:42:18</span><span>UTF-8 　|　 1× 　|　 深色主题</span></div>
+      </div>
+      <div class="ai">
+        <div class="ai-h"><i></i> AI 运维助手</div>
+        <div class="ai-b">
+          <div class="q">帮我检查一下 nginx 是否正常</div>
+          <div class="a">服务处于 <b>active (running)</b> 状态，内存占用 18.4M，最近请求均返回 200。未发现异常。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- 协议支持 -->
+<div class="strip">
+  <div class="wrap strip-in">
+    <div class="strip-label">一套工具 · 四种协议</div>
+    <div class="proto-list">
+      <span>SSH</span><span>RDP</span><span>VNC</span><span>SFTP</span>
+      <span style="color:#4E5A70;font-weight:500">更多协议持续加入中</span>
+    </div>
+  </div>
+</div>
+
+<!-- 功能 -->
+<section class="sec features" id="features">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <div class="eyebrow">CORE FEATURES</div>
+      <h2>服务器相关工作，一个工具搞定</h2>
+      <p>从资产连接到文件传输，从实时监控到智能运维，把散落的工具收拢到一处。</p>
+    </div>
+    <div class="grid3">
+      <div class="card rv">
+        <div class="ico"><svg><use href="#i-terminal"/></svg></div>
+        <h3>多协议统一接入</h3>
+        <p>SSH 终端、RDP 远程桌面、VNC 共享桌面与 SFTP 文件管理，共用一套资产与凭证体系，连接配置一次搞定。</p>
+        <span class="tag">SSH / RDP / VNC / SFTP</span>
+      </div>
+      <div class="card rv">
+        <div class="ico"><svg><use href="#i-spark"/></svg></div>
+        <h3>会思考的 AI 助手</h3>
+        <p>SSH 会话内置 Agent 运维助手，兼容 OpenAI 标准协议供应商，也支持 Ollama 等本地模型，问一句就能看懂服务器状态。</p>
+        <span class="tag">AI Agent · 本地模型可选</span>
+      </div>
+      <div class="card rv">
+        <div class="ico"><svg><use href="#i-chart"/></svg></div>
+        <h3>服务器监控面板</h3>
+        <p>主机资源占用、运行状态实时可视化，配合终端同屏查看，排查问题时不用在多个窗口之间来回切换。</p>
+        <span class="tag">实时指标 · 同屏协作</span>
+      </div>
+      <div class="card rv">
+        <div class="ico"><svg><use href="#i-folder"/></svg></div>
+        <h3>资产树与分组管理</h3>
+        <p>按业务自由建立多级分组，资产与分组拖拽排序，几台机器到几百台资源都能保持清晰有序。</p>
+        <span class="tag">多级分组 · 拖拽排序</span>
+      </div>
+      <div class="card rv">
+        <div class="ico"><svg><use href="#i-key"/></svg></div>
+        <h3>凭证加密管理</h3>
+        <p>账号密码与私钥集中维护，资产直接引用。查看或修改需通过系统身份认证，凭据加密落库。</p>
+        <span class="tag">系统认证 · 加密存储</span>
+      </div>
+      <div class="card rv">
+        <div class="ico"><svg><use href="#i-tabs"/></svg></div>
+        <h3>百变页签栏</h3>
+        <p>浏览器式页签管理，任意页签可拖出为独立窗口，多块屏幕协同工作时顺手得像在用浏览器。</p>
+        <span class="tag">多窗口 · 多屏协同</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 产品预览 -->
+<section class="sec" id="showcase">
+  <div class="wrap">
+    <div class="show rv">
+      <div class="show-txt">
+        <div class="eyebrow">SMART OPS</div>
+        <h2>边操作，边思考</h2>
+        <p>终端不再只是输入命令的窗口。AI 助手与监控面板就贴在会话旁边，看指标、问问题、执行操作在同一视野内完成。</p>
+        <div class="plist">
+          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>内置 Agent 助手，自然语言查询服务器状态</span></div>
+          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>CPU / 内存 / 磁盘等指标实时可视化</span></div>
+          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>兼容 OpenAI 标准供应商与 Ollama 本地模型</span></div>
+          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>自定义终端配色与多种内置字体</span></div>
+        </div>
+      </div>
+      <div class="screen">
+        <div class="screen-bar"><div class="dots"><i></i><i></i><i></i></div><span>SSH · prod-web-01 · 监控与 AI 助手</span></div>
+        <div class="screen-body">
+          <div class="meter">
+            <h4>系统资源</h4>
+            <div class="mrow"><div class="l"><span>CPU 使用率</span><b>32%</b></div><div class="track"><i style="width:32%"></i></div></div>
+            <div class="mrow"><div class="l"><span>内存</span><b>4.2 / 16 GB</b></div><div class="track"><i class="g" style="width:26%"></i></div></div>
+            <div class="mrow"><div class="l"><span>磁盘</span><b>68%</b></div><div class="track"><i class="p" style="width:68%"></i></div></div>
+            <h4 style="margin-top:24px">网络流量</h4>
+            <div class="chart">
+              <i style="height:28%"></i><i style="height:42%"></i><i style="height:35%"></i><i style="height:58%"></i><i style="height:48%"></i><i style="height:72%"></i><i style="height:55%"></i><i style="height:64%"></i><i style="height:40%"></i><i style="height:78%"></i><i style="height:60%"></i><i style="height:52%"></i><i style="height:70%"></i><i style="height:45%"></i><i style="height:62%"></i><i style="height:38%"></i>
+            </div>
+          </div>
+          <div class="ai-full">
+            <div class="h"><i style="width:7px;height:7px;border-radius:2px;background:linear-gradient(135deg,#409EFF,#A78BFA);transform:rotate(45deg)"></i> AI 运维助手</div>
+            <div class="msg u">磁盘占用怎么样？</div>
+            <div class="msg a">根分区使用率 <b>68%</b>，其中 /var/log 占 12G。建议清理 30 天前的日志，需要我给出命令吗？</div>
+            <div class="typing"><i></i><i></i><i></i></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SFTP 预览 -->
+<section class="sec" style="padding-top:20px">
+  <div class="wrap">
+    <div class="show show-rev rv">
+      <div class="show-txt">
+        <div class="eyebrow">FILE TRANSFER</div>
+        <h2>文件管理，同样顺手</h2>
+        <p>SFTP 面板支持在线编辑、文件与文件夹传输，目标服务器多页签管理。拖进去就能传，进度一目了然。</p>
+        <div class="plist">
+          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>在线编辑远端文件，改完直接保存</span></div>
+          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>文件与文件夹拖拽上传下载</span></div>
+          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>多目标服务器并行页签</span></div>
+        </div>
+      </div>
+      <div class="screen">
+        <div class="screen-bar"><div class="dots"><i></i><i></i><i></i></div><span>SFTP · prod-web-01 · 传输队列</span></div>
+        <div class="screen-body" style="grid-template-columns:1fr">
+          <div class="filegrid">
+            <div class="fr head"><span>名称</span><span>大小</span><span>修改时间</span></div>
+            <div class="fr"><span class="nm"><i class="fi d">D</i> /var/www</span><span>—</span><span>12-01</span></div>
+            <div class="fr"><span class="nm"><i class="fi i">H</i> index.html</span><span>24 KB</span><span>12-02</span></div>
+            <div class="fr"><span class="nm"><i class="fi i">JS</i> app.bundle.js</span><span>1.8 MB</span><span>12-02</span></div>
+            <div class="fr"><span class="nm"><i class="fi f">C</i> nginx.conf</span><span>3 KB</span><span>11-28</span></div>
+            <div class="fr"><span class="nm"><i class="fi i">L</i> access.log</span><span>12.4 MB</span><span>12-04</span></div>
+          </div>
+          <div class="qbar">
+            <div class="r"><span>app.bundle.js → 本地</span><b>完成 100%</b></div>
+            <div class="track"><i class="g" style="width:100%"></i></div>
+            <div class="r" style="margin:10px 0 8px"><span>access.log → 本地</span><b>传输中 62%</b></div>
+            <div class="track"><i style="width:62%"></i></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 安全 -->
+<section class="sec sec-2" id="security">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <div class="eyebrow">PRIVACY FIRST</div>
+      <h2>数据留在你自己的机器上</h2>
+      <p>资产、凭证与会话记录全部本地存储，不经过任何第三方服务器。</p>
+    </div>
+    <div class="grid4">
+      <div class="scard rv"><div class="ico"><svg><use href="#i-shield"/></svg></div><h4>凭据加密落库</h4><p>密码与私钥加密保存，查看编辑需系统级身份认证。</p></div>
+      <div class="scard rv"><div class="ico"><svg><use href="#i-key"/></svg></div><h4>日志自动脱敏</h4><p>所有操作可追溯，敏感字段绝不写入日志文件。</p></div>
+      <div class="scard rv"><div class="ico"><svg><use href="#i-globe"/></svg></div><h4>本地优先架构</h4><p>连接直连目标主机，资产数据不出本机。</p></div>
+      <div class="scard rv"><div class="ico"><svg><use href="#i-spark"/></svg></div><h4>模型由你决定</h4><p>AI 助手可接自建服务或本地模型，无需上交数据。</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- 下载 -->
+<section class="sec dl" id="download">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <div class="eyebrow">GET STARTED</div>
+      <h2>选一个平台，开始使用</h2>
+      <p>完全免费，开源可审计。下载安装包即可运行，无需额外配置。</p>
+    </div>
+    <div class="osgrid">
+      <div class="os rv">
+        <div class="oico"><svg><use href="#i-win"/></svg></div>
+        <h3>Windows</h3>
+        <div class="meta">Windows 10 及以上 · NSIS / ZIP</div>
+        <a class="btn btn-primary" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-down"/></svg> 下载 Windows 版</a>
+        <div class="arch">x64 · arm64</div>
+      </div>
+      <div class="os rv">
+        <span class="rec">推荐</span>
+        <div class="oico"><svg><use href="#i-apple"/></svg></div>
+        <h3>macOS</h3>
+        <div class="meta">macOS 11 及以上 · DMG / ZIP / PKG</div>
+        <a class="btn btn-primary" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-down"/></svg> 下载 macOS 版</a>
+        <div class="arch">Apple Silicon · Intel · Universal</div>
+      </div>
+      <div class="os rv">
+        <div class="oico"><svg><use href="#i-linux"/></svg></div>
+        <h3>Linux</h3>
+        <div class="meta">主流发行版 · DEB / RPM / AppImage</div>
+        <a class="btn btn-primary" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-down"/></svg> 下载 Linux 版</a>
+        <div class="arch">x64 · arm64</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 结尾 CTA -->
+<section class="end" id="opensource">
+  <div class="wrap end-in rv">
+    <div class="eyebrow">OPEN SOURCE</div>
+    <h2>开源、免费、持续进化</h2>
+    <p>Apache-2.0 协议开源。欢迎提 Issue、贡献代码，或者只是 star 一下。</p>
+    <div class="end-btns">
+      <a class="btn btn-primary btn-lg" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank"><svg><use href="#i-github"/></svg> 访问 GitHub 仓库</a>
+      <a class="btn btn-ghost btn-lg" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-arrow"/></svg> 查看全部版本</a>
+    </div>
+    <div class="stats">
+      <div class="stat"><b>4</b><span>访问协议</span></div>
+      <div class="stat"><b>3</b><span>支持平台</span></div>
+      <div class="stat"><b>2</b><span>界面主题</span></div>
+      <div class="stat"><b>Apache-2.0</b><span>开源协议</span></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot">
+    <div class="foot-l">
+      <a href="#top" class="logo"><span class="logo-mark"><svg><use href="#i-terminal"/></svg></span>NovoTerminal</a>
+      <p>© 2026 NovoTerminal · Apache-2.0 License</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/xuyan-bo/NovoTerminal" target="_blank">GitHub</a>
+      <a href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank">Releases</a>
+      <a href="#features">功能</a>
+      <a href="#download">下载</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+const io=new IntersectionObserver((es)=>{es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12});
+document.querySelectorAll('.rv').forEach((el,i)=>{el.style.transitionDelay=(i%3*70)+'ms';io.observe(el)});
+document.querySelector('.menu-toggle').addEventListener('click',()=>{
+  let m=document.querySelector('.mobile-menu');
+  if(!m){
+    m=document.createElement('div');m.className='mobile-menu';
+    m.style.cssText='position:fixed;top:68px;left:0;right:0;background:#0D121D;border-bottom:1px solid rgba(255,255,255,.08);padding:14px 20px;z-index:49;display:flex;flex-direction:column;gap:14px';
+    m.innerHTML='<a href="#features">功能特性</a><a href="#showcase">产品预览</a><a href="#security">安全设计</a><a href="#download">下载</a><a href="#opensource">开源</a>';
+    m.querySelectorAll('a').forEach(a=>a.style.cssText='color:#9AA6BC;font-size:14px');
+    m.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>m.remove()));
+    document.body.appendChild(m);
+  }else{m.remove()}
+});
+</script>
+</body>
+</html>

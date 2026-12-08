@@ -30,9 +30,70 @@ function mockSettings() {
   };
 }
 
-export const api = hasBridge
-  ? window.novoTerminal
-  : new Proxy({
+/**
+ * 桥接参数必须是纯数据。
+ *
+ * Vue 3 的响应式是深代理：从 store、组件状态、队列项里读出的对象和数组一律是 Proxy。
+ * `ipcRenderer.invoke` 用结构化克隆序列化参数，而结构化克隆**明确拒绝 Proxy**
+ * （抛 `An object could not be cloned.`），于是整次调用在渲染端就失败，主进程一个字节都收不到——
+ * 日志里没有 ipc 错误、错误对象没有 code，只能靠这句英文认出来。
+ *
+ * Vue 2 时代对象只是被 defineProperty 改造成存取器，本质仍是普通对象，所以这类问题
+ * 是升级到 Vue 3 之后才出现的。与其在每个调用点手动拷贝，不如在桥接边界统一深拷贝一次：
+ * 调用方写 `api.xxx(this.reactiveThing)` 也不会再坏。
+ *
+ * 只展开数组与「普通对象」（字面量 / null 原型）：File、Blob、Date、ArrayBuffer 等
+ * 结构化克隆本身支持的类型原样放行——拖拽取路径依赖 File 实例，不能被抹成空对象。
+ */
+function toPlain(value, depth = 0) {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > 12) return value;
+  if (Array.isArray(value)) return value.map((item) => toPlain(item, depth + 1));
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    // Vue 也会代理 Map/Set，这里顺手展开；裸 Proxy 拿不到内部槽，展开失败就原样放行
+    try {
+      if (value instanceof Map) return new Map(Array.from(value, ([k, v]) => [toPlain(k, depth + 1), toPlain(v, depth + 1)]));
+      if (value instanceof Set) return new Set(Array.from(value, (item) => toPlain(item, depth + 1)));
+    } catch (_) { /* 不是真正的集合实例，交给调用方 */ }
+    return value;
+  }
+  const out = {};
+  for (const key of Object.keys(value)) out[key] = toPlain(value[key], depth + 1);
+  return out;
+}
+
+/**
+ * 给桥接函数的每个参数过一遍纯数据化，返回值的形状保持不变。
+ *
+ * 不能包一层 Proxy：`contextBridge` 暴露的成员是不可写、不可配置的属性，而 Proxy 的 `get`
+ * 陷阱被规范要求对这类属性**原样返回**，返回包装函数会直接抛
+ * `'get' on proxy: property … is a read-only and non-configurable data property`。
+ * 所以这里显式拷贝成一张普通函数表。
+ */
+function guardBridge(bridge) {
+  const out = {};
+  let keys;
+  try {
+    keys = Reflect.ownKeys(bridge).filter((key) => typeof key === 'string');
+  } catch (_) {
+    keys = Object.keys(bridge);
+  }
+  for (const key of keys) {
+    let value;
+    try {
+      value = bridge[key];
+    } catch (_) {
+      continue;
+    }
+    out[key] = typeof value === 'function'
+      ? (...args) => value.apply(bridge, args.map((arg) => toPlain(arg)))
+      : value;
+  }
+  return out;
+}
+
+const mockBridge = new Proxy({
       getPathForFile(file) {
         return (file && file.path) || '';
       },
@@ -337,6 +398,9 @@ export const api = hasBridge
         return () => Promise.resolve({ __error: true, code: 'NO_BRIDGE', message: t('msg.needElectron') });
       },
     });
+
+/** 渲染端所有 IPC 调用的唯一出口：参数在这里已去掉响应式代理，不会再撞结构化克隆。 */
+export const api = hasBridge ? guardBridge(window.novoTerminal) : mockBridge;
 
 export function unwrap(res) {
   if (res && res.__error) {

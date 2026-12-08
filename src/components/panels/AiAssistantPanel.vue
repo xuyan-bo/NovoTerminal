@@ -45,7 +45,26 @@
         </div>
         <div v-for="row in items" :key="row.key" class="ai-item">
           <template v-if="row.kind === 'user'">
-            <div v-if="row.text" class="msg-user">{{ row.text }}</div>
+            <div v-if="row.editing" class="msg-edit">
+              <el-input
+                v-model="row.editText"
+                type="textarea"
+                :autosize="{ minRows: 2, maxRows: 12 }"
+                :maxlength="8000"
+                resize="none"
+                class="msg-edit-input"
+                @keydown.enter.exact.prevent="submitEdit(row)"
+                @keydown.esc.prevent="cancelEdit(row)"
+              />
+              <div class="msg-edit-foot">
+                <span class="msg-edit-note">{{ $t('ai.editHint') }}</span>
+                <el-button size="small" @click="cancelEdit(row)">{{ $t('msg.cancel') }}</el-button>
+                <el-button type="primary" size="small" :disabled="!String(row.editText || '').trim()" @click="submitEdit(row)">
+                  {{ $t('ai.editSend') }}
+                </el-button>
+              </div>
+            </div>
+            <div v-else-if="row.text" class="msg-user" :class="{ 'is-failed': row.failed }">{{ row.text }}</div>
             <div v-if="row.attachments && row.attachments.length" class="msg-atts">
               <div
                 v-for="a in row.attachments"
@@ -68,11 +87,25 @@
                 </template>
               </div>
             </div>
+            <div v-if="!row.editing && (row.id || row.at)" class="msg-tools">
+              <span v-if="row.at" class="msg-time mono">{{ fmtTime(row.at) }}</span>
+              <button type="button" class="msg-tool" :title="$t('ai.copyMsg')" @click="copyMessage(row)">
+                <el-icon><DocumentCopy /></el-icon>
+              </button>
+              <button type="button" class="msg-tool" :title="$t('ai.editMsg')" :disabled="running" @click="startEdit(row)">
+                <el-icon><EditPen /></el-icon>
+              </button>
+            </div>
           </template>
           <div v-else-if="row.kind === 'steer'" class="msg-user">
             {{ row.text }}
             <span v-if="row.state === 'queued'" class="steer-wait">{{ $t('ai.steerWait') }}</span>
             <span v-else-if="row.state === 'dropped'" class="steer-wait">{{ $t('ai.steerDropped') }}</span>
+            <div v-if="row.attachments && row.attachments.length" class="msg-atts is-steer">
+              <span v-for="a in row.attachments" :key="a.id || a.name" class="steer-att">
+                <el-icon><Paperclip /></el-icon>{{ a.name }}
+              </span>
+            </div>
           </div>
           <div v-else-if="row.kind === 'note'" class="step-note is-center">{{ row.text }}</div>
           <!-- 一次提问不再是一座卡片：思考/命令按正文打断成若干过程段，正文始终留在时间线上 -->
@@ -292,8 +325,17 @@
         <div v-for="(q, i) in queued" :key="q.id" class="ai-queue-row">
           <span class="q-no mono">{{ i + 1 }}</span>
           <span class="q-text">{{ q.text }}</span>
-          <el-icon v-if="q.attachmentIds && q.attachmentIds.length" class="q-att"><Paperclip /></el-icon>
-          <button v-if="!q.attachmentIds || !q.attachmentIds.length" type="button" class="q-btn" :title="$t('ai.queueSteer')" @click="steerQueued(q)">
+          <button
+            v-if="q.attachments && q.attachments.length"
+            type="button"
+            class="q-btn q-att-btn"
+            :title="q.attachments.map((a) => a.name).join('、')"
+            @click="showQueuedAttachments(q)"
+          >
+            <el-icon class="q-att"><Paperclip /></el-icon>
+            <span class="q-att-n mono">{{ q.attachments.length }}</span>
+          </button>
+          <button type="button" class="q-btn" :title="$t('ai.queueSteer')" @click="steerQueued(q)">
             <el-icon><Promotion /></el-icon>
           </button>
           <button type="button" class="q-btn" :title="$t('ai.queueEdit')" @click="editQueued(q)">
@@ -461,6 +503,7 @@ import AiMarkdown from '../common/AiMarkdown.vue';
 
 let seq = 0;
 const nextKey = () => 'i' + (seq += 1);
+const nextUserId = () => 'u' + Date.now().toString(36) + '-' + (seq += 1);
 const LINE_LIMIT = 120;
 const BOX_MIN_H = 88;
 const DAY_MS = 86400000;
@@ -549,8 +592,11 @@ function rowsFromRecord(record) {
     if (e.role === 'user') {
       turn = null;
       rows.push(e.steer
-        ? { key: nextKey(), kind: 'steer', text: e.text, state: 'injected', attachments: e.attachments || [] }
-        : { key: nextKey(), kind: 'user', text: e.text, attachments: e.attachments || [] });
+        ? { key: nextKey(), kind: 'steer', id: e.id || '', text: e.text, state: 'injected', attachments: e.attachments || [] }
+        : {
+          key: nextKey(), kind: 'user', text: e.text, attachments: e.attachments || [],
+          id: e.id || '', at: Number(e.at) || 0,
+        });
     } else if (e.role === 'turn') {
       if (turn) {
         turn.ms = e.ms;
@@ -745,7 +791,10 @@ export default {
       if (!this.error) return '';
       const key = 'err.' + this.error.code;
       const mapped = t(key);
-      return mapped === key ? this.error.message || t('err.AI_REQUEST') : mapped;
+      if (mapped === key) return this.error.message || t('err.AI_REQUEST');
+      // AI_REQUEST 是个大口袋：真正的原因只在 message 里，别用「请求失败」把它盖掉
+      if (this.error.code === 'AI_REQUEST' && this.error.message) return this.error.message;
+      return mapped;
     },
     errorNeedsSettings() {
       return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL', 'AI_VISION'].includes(this.error && this.error.code);
@@ -1089,6 +1138,18 @@ export default {
         this.stick();
         return;
       }
+      if (ev.type === 'rewritten') {
+        let target = ev.id ? this.items.find((row) => row.kind === 'user' && row.id === ev.id) : null;
+        if (!target && Number.isInteger(ev.ordinal)) target = this.items.filter((row) => row.kind === 'user')[ev.ordinal];
+        // 只撤发起这条回退的那一行：本地已经撤过、或已被新气泡顶替时 id 对不上，再动就会误删新提问
+        if (!target || (ev.id && target.id && target.id !== ev.id)) return;
+        const at = this.items.indexOf(target);
+        if (at >= 0) {
+          this.items.splice(at + 1);
+          this.items.splice(at, 1);
+        }
+        return;
+      }
       if (ev.type === 'approval') {
         const turn = this.turnOf(ev);
         this.endThink(turn);
@@ -1171,9 +1232,13 @@ export default {
       const hit = this.items.find((i) => i.kind === 'steer' && i.id === item.id);
       if (hit) {
         hit.state = state;
+        if (item.attachments) hit.attachments = item.attachments;
         return;
       }
-      this.items.push({ key: nextKey(), kind: 'steer', id: item.id, text: item.text || '', state });
+      this.items.push({
+        key: nextKey(), kind: 'steer', id: item.id, text: item.text || '', state,
+        attachments: item.attachments || [],
+      });
     },
 
     findNode(match) {
@@ -1427,6 +1492,7 @@ export default {
 
     dropAttachmentIds(ids) {
       if (!api.aiRemoveAttachments) return;
+      // ids 常来自队列项/气泡上的响应式数组；桥接边界会去掉代理，这里直接传即可
       api.aiRemoveAttachments(ids).catch(() => {});
     },
 
@@ -1496,8 +1562,7 @@ export default {
       this.attachments = [];
       const ids = attachments.map((a) => a.id);
       if (this.running) {
-        // 插话只走文本：带附件的消息必须等当前回合结束，否则文件还没被读走就被清理
-        if (mode === 'steer' && !ids.length) this.sendSteer(text);
+        if (mode === 'steer') this.sendSteer(text, ids, attachments);
         else this.queueText(text, ids, attachments);
         return;
       }
@@ -1510,20 +1575,41 @@ export default {
       this.scrollToEnd();
     },
 
-    async sendSteer(text) {
+    /** 渲染端自己抛的错（参数拼装、桥接缺失、克隆失败）主进程看不到，落一行日志才查得动。 */
+    logFail(scope, e, meta) {
+      if (!api.logWrite) return;
+      try {
+        Promise.resolve(api.logWrite({
+          level: 'error',
+          source: 'ai-ui',
+          message: 'ai ' + scope + ' failed',
+          meta: {
+            code: (e && e.code) || '',
+            message: String((e && e.message) || e || '').slice(0, 300),
+            ...(meta || {}),
+          },
+        })).catch(() => {});
+      } catch (_) { /* 日志失败不能影响交互 */ }
+    },
+
+    async sendSteer(text, attachmentIds, attachments) {
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.error = null;
+      this._lastSent = { attachments: attachments || [] };
       try {
-        unwrap(await api.aiSend({ sessionId: this.sessionId, text, mode: 'steer' }));
+        unwrap(await api.aiSend({
+          sessionId: this.sessionId, text, mode: 'steer', attachmentIds: attachmentIds || [],
+        }));
       } catch (e) {
-        this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        this.logFail('steer', e, { chars: text.length, attachments: (attachmentIds || []).length });
+        this.error = { code: e.code || 'AI_UI', message: e.message };
       }
     },
 
     flushQueue() {
       if (this.running || !this.queued.length || !this.available) return;
       const q = this.queued.shift();
-      this.sendText(q.text, q.attachmentIds, q.attachments);
+      this.sendText(q.text, q.attachmentIds, q.attachments, q.msgId);
     },
 
     removeQueued(item) {
@@ -1544,15 +1630,85 @@ export default {
       });
     },
 
-    steerQueued(item) {
-      this.removeQueued(item);
-      this.sendSteer(item.text);
+    showQueuedAttachments(item) {
+      const first = (item.attachments || []).find((a) => a.kind === 'image' && a.preview);
+      if (first) { this.showImageViewer(first); return; }
+      const file = (item.attachments || [])[0];
+      if (file) this.openAttachment(file);
     },
 
-    async sendText(text, attachmentIds, attachments) {
+    steerQueued(item) {
+      // 附件要跟着引导一起送，不能像 removeQueued 那样先删掉临时文件
+      const at = this.queued.findIndex((q) => q.id === item.id);
+      if (at < 0) return;
+      this.queued.splice(at, 1);
+      this.sendSteer(item.text, item.attachmentIds, item.attachments);
+    },
+
+    startEdit(item) {
+      if (this.running) return;
+      for (const row of this.items) row.editing = false;
+      item.editText = item.text || '';
+      item.editing = true;
+      this.$nextTick(() => {
+        const el = this.$refs.logEl && this.$refs.logEl.querySelector('.msg-edit textarea');
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+        this.stick();
+      });
+    },
+
+    cancelEdit(item) {
+      item.editing = false;
+    },
+
+    async copyMessage(item) {
+      if (!api.clipboardWriteText) return;
+      try {
+        await api.clipboardWriteText(item.text || '');
+        this.$message.success(t('ai.editCopied'));
+      } catch (_) {
+        this.$message.warning(t('ai.copyFailed'));
+      }
+    },
+
+    async submitEdit(item) {
+      if (!item.editing) return;
+      if (!api.aiRewrite) { this.$message.warning(t('msg.needElectron')); return; }
+      if (this.running) { this.$message.warning(t('err.AI_BUSY')); return; }
+      const text = String(item.editText || '').trim();
+      if (!text) return;
+      const attachments = item.attachments || [];
+      const attachmentIds = attachments.map((a) => a.id).filter((id) => /^[a-f0-9]{32}$/.test(id));
+      // 只数真正进了主进程记录的那几条：失败留下的气泡不能把「第几条提问」顶偏
+      const at = this.items.indexOf(item);
+      const ordinal = this.items.filter((row, i) => i < at && row.kind === 'user' && row.accepted !== false).length;
+      try {
+        unwrap(await api.aiRewrite({ sessionId: this.sessionId, id: item.id, ordinal }));
+      } catch (e) {
+        this.logFail('rewrite', e, { ordinal });
+        this.$message.warning(e.code === 'AI_BUSY' ? t('err.AI_BUSY') : (e.message || t('ai.editFailed')));
+        return;
+      }
+      // 回退事件可能先于 invoke 的回包到达，这里只补还没撤掉的部分
+      if (at >= 0) {
+        this.items.splice(at + 1);
+        this.items.splice(at, 1);
+      }
+      await this.sendText(text, attachmentIds, attachments);
+    },
+
+    async sendText(text, attachmentIds, attachments, msgId) {
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this._lastSent = { attachments: attachments || [] };
-      this.items.push({ key: nextKey(), kind: 'user', text, attachments: attachments || [] });
+      const id = msgId || nextUserId();
+      // accepted 标记这条是否真进了主进程记录：失败的消息留在面板上，但不能再参与「第几条提问」计数
+      const bubble = {
+        key: nextKey(), kind: 'user', text, attachments: attachments || [],
+        id, at: Date.now(), accepted: false,
+      };
+      this.items.push(bubble);
       const turn = this.startTurn('');
       this.error = null;
       this.running = true;
@@ -1560,19 +1716,30 @@ export default {
       this.scrollToEnd();
       try {
         unwrap(await api.aiSend({
-          sessionId: this.sessionId, text, attachmentIds: attachmentIds || [],
+          sessionId: this.sessionId, text, attachmentIds: attachmentIds || [], id,
           screen: this.screenText(), cwd: this.cwd, modelRef: this.modelRef, title: this.sessionTitle,
         }));
+        bubble.accepted = true;
       } catch (e) {
         this.running = false;
         // 主进程在校验阶段就回绝了（未启用、上一条还没结束等），不该留下空回合
         this.removeTurn(turn);
-        this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        this.logFail('send', e, { chars: text.length, attachments: (attachmentIds || []).length });
+        this.error = { code: e.code || 'AI_UI', message: e.message };
         // done 与下一轮 state 之间有个极短窗口 running 被置回 false，此时发的消息主进程仍在忙；
         // 退回队列，等当前轮结束的 state 事件统一 flush，不能就这么丢了。
-        if (e.code === 'AI_BUSY') this.queued.push({ id: 'q' + (this._queueSeq += 1), text, attachmentIds: attachmentIds || [], attachments: attachments || [] });
+        if (e.code === 'AI_BUSY') {
+          const at = this.items.indexOf(bubble);
+          if (at >= 0) this.items.splice(at, 1);
+          this.queued.push({
+            id: 'q' + (this._queueSeq += 1), text, attachmentIds: attachmentIds || [], attachments: attachments || [], msgId: id,
+          });
+        } else {
+          // 其余失败把消息留在面板上并标记失败：用户发过的话不能因为一次失败就无声消失
+          bubble.failed = true;
+        }
         // 其余校验失败主进程不会发 state，队列要在这里接手，否则后续消息永远卡住
-        else this.flushQueue();
+        if (e.code !== 'AI_BUSY') this.flushQueue();
       }
     },
 
@@ -2060,6 +2227,35 @@ export default {
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* 发送失败的消息留在原位，用描边标出来：文字不能因为一次失败就消失 */
+.msg-user.is-failed {
+  background: rgba(245, 108, 108, 0.1);
+  border-color: rgba(245, 108, 108, 0.5);
+}
+.msg-tools {
+  display: flex; align-items: center; gap: 2px; width: fit-content;
+  margin: 3px 2px 0 auto; opacity: 0; transition: opacity 0.12s ease;
+}
+.ai-item:hover .msg-tools { opacity: 1; }
+.msg-time { font-size: 10.5px; color: var(--text-3); margin-right: 3px; }
+.msg-tool {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 20px; padding: 0; border: none; border-radius: 4px;
+  background: none; color: var(--text-3); font-size: 12px; cursor: pointer;
+}
+.msg-tool:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.msg-tool:disabled { opacity: 0.4; cursor: not-allowed; }
+.msg-edit { width: fit-content; max-width: 92%; min-width: 260px; margin-left: auto; }
+.msg-edit-input { width: 100%; }
+.msg-edit-input :deep(.el-textarea__inner) {
+  background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); font-family: inherit; font-size: 12.5px; line-height: 1.7;
+  padding: 7px 10px; box-shadow: none; resize: none;
+}
+.msg-edit-input :deep(.el-textarea__inner:focus) { border-color: var(--accent); }
+.msg-edit-foot { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.msg-edit-note { flex: 1; min-width: 0; font-size: 10.5px; color: var(--text-3); line-height: 1.5; }
+.msg-edit-foot .el-button + .el-button { margin-left: 0; }
 .msg-atts {
   display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end;
   margin-left: auto; width: fit-content; max-width: 92%; margin-top: 6px;
@@ -2090,6 +2286,9 @@ export default {
 }
 .att-x:hover { background: var(--bg-hover); color: var(--text); }
 .steer-wait { display: inline-block; margin-left: 6px; font-size: 10px; color: var(--text-3); }
+.msg-atts.is-steer { display: flex; margin-top: 4px; }
+.steer-att { display: inline-flex; align-items: center; gap: 3px; max-width: 180px; font-size: 10.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steer-att .el-icon { flex: none; }
 .msg-ai-cursor {
   display: inline-block;
   width: 6px;
@@ -2173,13 +2372,13 @@ export default {
 }
 /* 正在执行的那条命令：高光扫过它的标题，扫读时先被眼睛抓住。
    标题用 background-clip:text 上色，渐变两端与基色同色且必须平铺——一旦背景滚出盒子，
-   就没有像素可裁，color:transparent 会让那段标题直接消失（no-repeat + 位移过大时会踩到）。 */
+   就没有像素可裁，color:transparent 会让那段标题直接消失（no-repeat + 位移过大时会踩到）。
+   色标只用主题变量：Electron 的 Chromium 108 不支持 color-mix()，整条 background-image
+   会判为无效，标题随之在执行期间整段消失。 */
 .act.is-live .a-title.mono {
   background-image: linear-gradient(100deg,
     var(--text) 40%,
-    color-mix(in srgb, var(--accent) 80%, var(--text)) 48%,
-    color-mix(in srgb, var(--accent) 20%, #fff) 50%,
-    color-mix(in srgb, var(--accent) 80%, var(--text)) 52%,
+    var(--accent) 50%,
     var(--text) 60%);
   background-repeat: repeat;
   background-size: 240% 100%;
@@ -2187,16 +2386,6 @@ export default {
   background-clip: text;
   color: transparent;
   animation: ai-title-sheen 2s linear infinite;
-}
-/* 浅色主题下白底 + 浅蓝会糊掉，峰值退回饱和蓝，靠色相而不是亮度提神 */
-html.theme-light .act.is-live .a-title.mono,
-#app.theme-light .act.is-live .a-title.mono {
-  background-image: linear-gradient(100deg,
-    var(--text) 40%,
-    color-mix(in srgb, var(--accent) 90%, var(--text)) 48%,
-    var(--accent) 50%,
-    color-mix(in srgb, var(--accent) 90%, var(--text)) 52%,
-    var(--text) 60%);
 }
 @keyframes ai-title-sheen {
   from { background-position: 100% 0; }
@@ -2321,6 +2510,8 @@ html.theme-light .act.is-live .a-title.mono,
 }
 .q-btn:hover { background: var(--bg-hover); color: var(--text); }
 .q-att { flex: none; font-size: 11px; color: var(--text-3); }
+.q-att-btn { display: inline-flex; align-items: center; gap: 2px; width: auto; padding: 0 4px; }
+.q-att-n { font-size: 10px; }
 .ai-box {
   border: 1px solid var(--border);
   border-radius: 10px;

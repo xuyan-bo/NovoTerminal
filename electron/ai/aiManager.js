@@ -22,6 +22,7 @@ const {
 
 const SCREEN_TIMEOUT_MS = 3000;
 const TITLE_CHARS = 40;
+const USER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 /** 会话内部接续的私有标记：Symbol 键无法经 IPC 传入，外部请求伪造不出这个放行位。 */
 const INTERNAL_TURN = Symbol('internal-turn');
 /** 思考增量攒够这个长度才开播，避免把网关的收尾噪声显示成一次思考。 */
@@ -165,6 +166,15 @@ class AiManager {
     conv.record.push(entry);
   }
 
+  /** 老记录没有消息 id/时间：回放时补齐，面板才能对每条提问显示时间与提供编辑入口。 */
+  _ensureUserMeta(entries) {
+    for (const entry of entries) {
+      if (entry.role !== 'user' || entry.steer) continue;
+      if (!USER_ID_RE.test(entry.id || '')) entry.id = 'u-' + crypto.randomUUID();
+      if (!Number.isFinite(entry.at)) entry.at = 0;
+    }
+  }
+
   emit(sessionId, payload) {
     const target = this.ssh.execTarget(sessionId);
     this.send('ai:event', { ...payload, sessionId }, target ? target.ownerId : undefined);
@@ -195,19 +205,30 @@ class AiManager {
       throw aiError('AI_REQUEST', 'invalid sessionId');
     }
     const text = typeof req.text === 'string' ? req.text.trim().slice(0, 8000) : '';
-    if (!text) throw aiError('AI_REQUEST', 'empty message');
+    const attachmentIds = Array.isArray(req.attachmentIds) ? req.attachmentIds.slice(0, 6) : [];
+    let attachments = [];
+    if (attachmentIds.length) {
+      try {
+        attachments = readAttachments(attachmentIds, this.store.dataDir());
+      } catch (error) {
+        this.log && this.log.error('ai', 'ai steer attachments read failed', { sessionId, code: error.code, message: error.message });
+        throw error;
+      }
+    }
+    if (!text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
     const conv = this._meta(sessionId);
-    const item = { id: 'st-' + crypto.randomUUID(), text };
+    const meta = attachments.map(attachmentMeta);
+    const item = { id: 'st-' + crypto.randomUUID(), text, attachments };
     // 没在跑时没有「等待注入」这回事，按普通提问直接起一轮，不留悬挂的插话；
     // 但要把气泡补上，否则用户看不到自己发出的这条，且 record 里也记成引导，回放才一致。
     if (!conv.running) {
-      this.emitTurn(conv, { type: 'steer', state: 'queued', id: item.id, text });
-      this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text });
-      return this.turn({ ...req, steer: true });
+      this.emitTurn(conv, { type: 'steer', state: 'queued', id: item.id, text, attachments: meta });
+      this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text, attachments: meta });
+      return this.turn({ ...req, steer: true, id: '' });
     }
     conv.steering.push(item);
-    this.emitTurn(conv, { type: 'steer', state: 'queued', id: item.id, text });
-    this.log && this.log.info('ai', 'ai steer queued', { sessionId, host: conv.meta ? conv.meta.host : '', chars: text.length });
+    this.emitTurn(conv, { type: 'steer', state: 'queued', id: item.id, text, attachments: meta });
+    this.log && this.log.info('ai', 'ai steer queued', { sessionId, host: conv.meta ? conv.meta.host : '', chars: text.length, attachments: attachments.length });
     return { ok: true, id: item.id };
   }
 
@@ -374,6 +395,7 @@ class AiManager {
     this._archive(conv, conv.title);
     const rec = this.sessions.read(conv.meta.assetId, conv.meta.protocol, req.id);
     if (!rec) throw aiError('AI_SESSION_GONE', '会话记录不存在');
+    this._ensureUserMeta(rec.messages);
     conv.record = rec.messages.slice();
     conv.recordId = rec.id;
     conv.title = rec.title;
@@ -472,6 +494,56 @@ class AiManager {
   }
 
   /**
+   * 从一条用户提问处回退：这条之后的所有展示记录（回答、思考、命令、产物）与模型上下文一起丢掉，
+   * 再由渲染端用改后的文字重新发起一轮；新提问落盘时会话文件同步更新。
+   */
+  rewrite(req) {
+    const sessionId = req && req.sessionId;
+    const conv = this._meta(sessionId);
+    if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
+    const id = req && req.id;
+    const ordinal = Number.isInteger(req && req.ordinal) ? req.ordinal : -1;
+    this._ensureUserMeta(conv.record);
+    const users = conv.record.map((m, i) => (m.role === 'user' && !m.steer ? i : -1)).filter((i) => i >= 0);
+    let at = USER_ID_RE.test(id || '') ? conv.record.findIndex((m) => m.role === 'user' && !m.steer && m.id === id) : -1;
+    let via = 'id';
+    // 老消息由旧版本发出时，气泡 id 没进过主进程记录；按「第几条提问」兜底，避免编辑一律失败
+    if (at < 0 && ordinal >= 0 && ordinal < users.length) {
+      at = users[ordinal];
+      via = 'ordinal';
+    }
+    // 编辑的是本轮最后一问、且它还没落进 record（发送失败的孤儿气泡）：没有可回退的内容，直接放行
+    if (at < 0 && ordinal >= 0 && ordinal >= users.length) {
+      this.log && this.log.warn('ai', 'ai conversation rewrite skipped: message not recorded', {
+        sessionId, host: conv.meta ? conv.meta.host : '', ordinal, users: users.length, requested: id,
+      });
+      this.emitTurn(conv, { type: 'rewritten', id, ordinal });
+      return { ok: true };
+    }
+    if (at < 0) {
+      this.log && this.log.warn('ai', 'ai conversation rewrite missed', {
+        sessionId, host: conv.meta ? conv.meta.host : '', ordinal, users: users.length, requested: id,
+      });
+      throw aiError('AI_REQUEST', 'message not found');
+    }
+    if (via === 'ordinal') {
+      this.log && this.log.warn('ai', 'ai conversation rewrite matched by ordinal', {
+        sessionId, ordinal, requested: id, matched: conv.record[at] && conv.record[at].id,
+      });
+    }
+    conv.record.length = at;
+    conv.messages = this._restoreMessages(conv.record);
+    conv.context = null;
+    conv.compressTurn = 0;
+    // 落盘留给随后的 turn()：新提问没发出去时不能先把文件里的旧对话抹掉
+    this.emitTurn(conv, { type: 'rewritten', id, ordinal });
+    this.log && this.log.info('ai', 'ai conversation rewritten', {
+      sessionId, host: conv.meta ? conv.meta.host : '', recordId: conv.recordId, kept: at,
+    });
+    return { ok: true };
+  }
+
+  /**
    * 面板打开、载入历史或切换模型时读一次：展示记录给回放，水位给圆环。
    * 窗口按这次请求里的模型现算，所以刚换模型、还没提问，分母就已经是新模型的。
    */
@@ -486,6 +558,7 @@ class AiManager {
     } catch (_) { /* 还没配好服务就没有窗口可报，圆环不显示 */ }
     const ctx = conv && conv.context;
     const used = ctx ? ctx.used : 0;
+    if (conv) this._ensureUserMeta(conv.record);
     return {
       ok: true,
       running: !!(conv && conv.running),
@@ -499,7 +572,9 @@ class AiManager {
       pending: conv
         ? [...conv.approvals.entries()].map(([requestId, p]) => ({ requestId, kind: p.kind, askedAt: p.askedAt, ...p.info }))
         : [],
-      steering: conv ? conv.steering.slice() : [],
+      steering: conv ? conv.steering.map((s) => ({
+        id: s.id, text: s.text, attachments: (s.attachments || []).map(attachmentMeta),
+      })) : [],
       context: window
         ? { window, used, pct: Math.min(100, Math.round((used / window) * 100)), parts: ctx ? ctx.parts : null, reserve: ctx ? ctx.reserve : 0 }
         : null,
@@ -805,7 +880,11 @@ class AiManager {
     conv.turnId = 't' + (conv.turnSeq += 1);
     const userMessage = { role: 'user', content: userContent(text, attachments) };
     conv.messages.push(userMessage);
-    this._record(conv, { role: 'user', text, steer: !!req.steer, attachments: attachments.map(attachmentMeta) });
+    const userId = !req.steer && USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID();
+    this._record(conv, {
+      role: 'user', text, steer: !!req.steer, attachments: attachments.map(attachmentMeta),
+      id: userId, at: req.steer ? 0 : Date.now(),
+    });
     if (attachmentIds.length) {
       this.log && this.log.info('ai', 'ai attachments included', { sessionId, host: target.host, count: attachmentIds.length });
     }
@@ -867,9 +946,10 @@ class AiManager {
           // 渲染端在 injected 时收掉旧块，引导气泡之后从新块继续。
           conv.turnId = 't' + (conv.turnSeq += 1);
           for (const item of arrived) {
-            conv.messages.push({ role: 'user', content: item.text });
-            this._record(conv, { role: 'user', text: item.text, steer: true });
-            this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text });
+            const atts = item.attachments || [];
+            conv.messages.push({ role: 'user', content: userContent(item.text, atts) });
+            this._record(conv, { role: 'user', text: item.text, steer: true, attachments: atts.map(attachmentMeta) });
+            this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text, attachments: atts.map(attachmentMeta) });
           }
           this.log && this.log.info('ai', 'ai steer injected', { sessionId, host: target.host, count: arrived.length });
         }
@@ -1098,11 +1178,17 @@ class AiManager {
       if (leftover.length && !abort.signal.aborted && this.conversations.get(sessionId) === conv) {
         carried = true;
         conv.running = true;
-        for (const item of leftover) this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text });
+        for (const item of leftover) {
+          this.emitTurn(conv, {
+            type: 'steer', state: 'injected', id: item.id, text: item.text,
+            attachments: (item.attachments || []).map(attachmentMeta),
+          });
+        }
         this.log && this.log.info('ai', 'ai steer carried to next turn', { sessionId, host: target.host, count: leftover.length });
         const nextAbort = new AbortController();
         conv.abort = nextAbort;
-        const nextReq = { ...req, text: leftover.map((item) => item.text).join('\n'), attachmentIds: [], steer: true, abort: nextAbort };
+        const carriedIds = leftover.flatMap((item) => (item.attachments || []).map((a) => a.id));
+        const nextReq = { ...req, text: leftover.map((item) => item.text).join('\n'), attachmentIds: carriedIds, steer: true, id: '', abort: nextAbort };
         nextReq[INTERNAL_TURN] = true;
         setImmediate(() => { this.turn(nextReq).catch(() => {}); });
       }

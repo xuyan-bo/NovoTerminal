@@ -1,0 +1,247 @@
+<template>
+  <div class="hw-recent">
+    <div v-if="recentRows.length" class="recent-wrap">
+      <el-scrollbar class="recent-scroll-wrap">
+        <div class="recent-list">
+          <div v-for="row in recentRows" :key="row.key" class="recent-item">
+            <el-icon v-if="iconGlyph(row.icon)" class="os-icon"><component :is="iconGlyph(row.icon)" /></el-icon>
+            <span v-else class="os-icon" :class="'os-' + row.icon" v-html="iconSvg(row.icon)"></span>
+            <div class="ri-main">
+              <div class="ri-name">{{ row.name }}</div>
+              <div class="ri-sub">{{ row.host }}:{{ row.port }} · {{ row.protoText }}</div>
+            </div>
+            <span class="ri-time" :title="row.timeFull">{{ row.timeText }}</span>
+            <el-tooltip :content="$t('detail.connect')" placement="top">
+              <button
+                type="button"
+                class="recent-connect-btn"
+                :disabled="busyKey === row.key || !row.method"
+                @click="connectRecent(row)"
+              >
+                <svg-icon name="link" />
+              </button>
+            </el-tooltip>
+            <el-tooltip :content="$t('home.removeRecent')" placement="top">
+              <button type="button" class="recent-delete-btn" @click="removeRecentRecord(row)">
+                <el-icon><Delete /></el-icon>
+              </button>
+            </el-tooltip>
+          </div>
+        </div>
+        <div class="recent-foot">{{ $t('home.recentLimit', { n: recentLimit }) }}</div>
+      </el-scrollbar>
+    </div>
+    <div v-else class="empty-tip">{{ $t('home.recentEmpty') }}</div>
+  </div>
+</template>
+
+<script>
+import { store, findAsset, enabledMethods, connectAsset, connectionErrorMessage, removeRecent } from '../../store';
+import { protocolLabel } from '../../protocols';
+import { assetIcon, assetIconGlyph, RECENT_LIMIT_DEFAULT, RECENT_LIMIT_MAX } from '../../constants';
+import { formatTime } from '../../i18n';
+
+export default {
+  name: 'HomeRecentWidget',
+  data() {
+    return { nowMs: Date.now(), busyKey: null };
+  },
+  computed: {
+    groups() {
+      return store.snapshot.groups || [];
+    },
+    recent() {
+      return store.snapshot.recent || [];
+    },
+    recentLimit() {
+      const n = Number((store.snapshot.settings || {}).recentLimit);
+      return n > 0 ? Math.min(RECENT_LIMIT_MAX, Math.floor(n)) : RECENT_LIMIT_DEFAULT;
+    },
+    /** 名称、主机、端口都取资产现值，连接当时存下的快照会随改名、改端口一起过期 */
+    recentRows() {
+      const index = new Map();
+      this.groups.forEach((g) => g.nodes.forEach((n) => index.set(n.id, n)));
+      return this.recent.map((r) => {
+        const asset = index.get(r.id);
+        const method = asset ? enabledMethods(asset).find((m) => m.id === r.method) : null;
+        return {
+          key: r.id + '-' + (r.method || ''),
+          id: r.id,
+          methodId: r.method,
+          method,
+          name: (asset && asset.name) || r.name,
+          icon: (asset && asset.icon) || r.icon,
+          host: (asset && asset.host) || r.host,
+          port: (method && method.port) || r.port,
+          protoText: protocolLabel(r.method),
+          timeText: formatTime(r.time, this.nowMs),
+          timeFull: r.time ? new Date(r.time).toLocaleString() : '',
+        };
+      });
+    },
+  },
+  mounted() {
+    // 相对时间只到分钟粒度，不自己走就会一直停在渲染那一刻
+    this._timeTimer = setInterval(() => {
+      this.nowMs = Date.now();
+    }, 60000);
+  },
+  beforeUnmount() {
+    clearInterval(this._timeTimer);
+  },
+  methods: {
+    iconSvg(icon) {
+      return assetIcon(icon);
+    },
+    iconGlyph(icon) {
+      return assetIconGlyph(icon);
+    },
+    async connectRecent(row) {
+      const hit = findAsset(row.id);
+      if (!hit || !row.method) return;
+      this.busyKey = row.key;
+      try {
+        await connectAsset(hit.asset, row.method);
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.busyKey = null;
+      }
+    },
+    async removeRecentRecord(row) {
+      try {
+        await removeRecent(row.id, row.methodId);
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      }
+    },
+  },
+};
+</script>
+
+<style scoped>
+.hw-recent {
+  height: 100%;
+  min-height: 0;
+}
+
+.recent-wrap {
+  height: 100%;
+  min-height: 0;
+}
+
+.recent-scroll-wrap {
+  height: 100%;
+}
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.recent-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.recent-item:hover {
+  background: var(--bg-hover);
+}
+
+.os-icon {
+  display: inline-flex;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--text-2);
+}
+
+.os-icon :deep(svg) {
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+}
+
+.ri-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ri-name {
+  font-size: 11.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ri-sub {
+  font-size: 10px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ri-time {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.recent-connect-btn,
+.recent-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.recent-connect-btn:hover:not(:disabled),
+.recent-delete-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.recent-connect-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.recent-connect-btn :deep(svg),
+.recent-delete-btn :deep(svg) {
+  width: 14px;
+  height: 14px;
+}
+
+.recent-foot {
+  padding: 8px 0 2px;
+  font-size: 10px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.empty-tip {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  font-size: 12px;
+}
+</style>

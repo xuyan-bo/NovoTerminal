@@ -303,6 +303,12 @@ function normalizeMessage(m) {
     const atts = m.role === 'user' ? normalizeRecordAttachments(m.attachments) : [];
     if (!text && !atts.length) return null;
     const out = { role: m.role, text };
+    // 用户提问的 id/at 必须跟着落盘：编辑回退靠它定位，丢了就得按序号猜，重启后序号也会漂
+    if (m.role === 'user') {
+      const id = str(m.id, 64);
+      if (/^[a-zA-Z0-9_-]{1,64}$/.test(id)) out.id = id;
+      if (Number.isFinite(m.at)) out.at = m.at;
+    }
     if (atts.length) out.attachments = atts;
     return out;
   }

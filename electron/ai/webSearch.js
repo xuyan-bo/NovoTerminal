@@ -19,14 +19,61 @@ const MCP_PROTOCOL_VERSION = '2025-06-18';
 // Node 全局 fetch 不认系统代理，开了代理的用户访问 Brave 这类被墙端点仍会失败。
 let cachedFetch = null;
 function httpFetch() {
-  if (!cachedFetch) {
+  if (cachedFetch === null) {
+    let fn = null;
     try {
-      cachedFetch = require('electron').net.fetch;
-    } catch (_) {
-      cachedFetch = fetch; // 纯 Node 环境（单测/脚本）回落全局 fetch
-    }
+      const electron = require('electron');
+      if (electron && electron.net) {
+        // Electron 22 没有 net.fetch（25 才加入），读属性不会抛错，必须判断类型
+        fn = typeof electron.net.fetch === 'function' ? electron.net.fetch : electronRequestFetch;
+      }
+    } catch (_) { /* 非 Electron 环境 */ }
+    if (!fn && typeof fetch === 'function') fn = fetch; // 纯 Node 环境（单测/脚本）
+    cachedFetch = fn;
   }
+  if (typeof cachedFetch !== 'function') throw searchError('AI_SEARCH_NETWORK', 'no fetch implementation available');
   return cachedFetch;
+}
+
+/** Electron 22 没有 net.fetch / 全局 fetch：用 net.request 补齐最小 fetch 接口，仍走系统代理。 */
+function electronRequestFetch(url, init = {}) {
+  const net = require('electron').net;
+  return new Promise((resolve, reject) => {
+    const headers = {};
+    if (init.headers && typeof init.headers.forEach === 'function') init.headers.forEach((v, k) => { headers[k] = v; });
+    else Object.assign(headers, init.headers || {});
+    if (init.body != null && headers['Content-Length'] == null && headers['content-length'] == null) {
+      headers['Content-Length'] = String(Buffer.byteLength(String(init.body)));
+    }
+    const req = net.request({ url: String(url), method: init.method || 'GET', headers });
+    if (init.signal) {
+      if (init.signal.aborted) req.abort();
+      else init.signal.addEventListener('abort', () => req.abort(), { once: true });
+    }
+    req.on('response', (res) => {
+      const status = res.statusCode || 0;
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          headers: { get: (name) => { const v = res.headers[String(name).toLowerCase()]; return Array.isArray(v) ? v[0] : (v == null ? null : String(v)); } },
+          json: async () => JSON.parse(body),
+          text: async () => body,
+        });
+      });
+      res.on('error', (error) => reject(searchError('AI_SEARCH_NETWORK', 'search response failed: ' + String((error && error.message) || error).slice(0, 200))));
+    });
+    req.on('error', (error) => {
+      const reason = init.signal && init.signal.reason;
+      if (init.signal && init.signal.aborted) reject(reason && reason.code ? reason : searchError('AI_SEARCH_CANCELED', 'search canceled'));
+      else reject(searchError('AI_SEARCH_NETWORK', 'search request failed: ' + String((error && error.message) || error).slice(0, 200)));
+    });
+    if (init.body != null) req.write(init.body);
+    req.end();
+  });
 }
 
 const str = (v) => String(v == null ? '' : v).trim().slice(0, 300);
