@@ -1,447 +1,598 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NovoTerminal — 会思考的运维终端</title>
-<meta name="description" content="SSH / RDP / VNC / SFTP 统一接入，内置 AI 运维助手的开源桌面终端。">
+<meta name="description" content="SSH / RDP / VNC / SFTP 统一接入，内置 AI 运维助手与服务器监控面板的开源桌面终端。">
 <style>
 :root{
-  --bg:#080B12; --bg-2:#0D121D; --card:#121A29; --card-2:#161F31;
-  --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.14);
-  --tx:#EFF3FA; --tx2:#9AA6BC; --tx3:#66738C;
-  --brand:#409EFF; --brand-l:#74BDFF; --brand-d:rgba(64,158,255,.12);
-  --green:#37D39B; --purple:#A78BFA; --amber:#F5B544;
-  --r:16px; --max:1180px;
+  --bg-app:#0f1419; --bg-panel:#151b23; --bg-elevated:#1c2430; --bg-hover:#243041;
+  --border:#2a3544; --text:#e6edf3; --text-2:#8b9bb0; --text-3:#5c6b80;
+  --accent:#409eff; --accent-l:#74bdff; --accent-soft:rgba(64,158,255,.14);
+  --success:#67c23a; --warning:#e6a23c; --danger:#f56c6c;
+  --think:#b48af0; --think-soft:rgba(180,138,240,.12);
+  --nav-bg:rgba(15,20,25,.86); --shadow:0 28px 80px rgba(0,0,0,.42);
+  --max:1180px; --radius:16px;
+}
+html[data-theme="light"]{
+  --bg-app:#f5f7fa; --bg-panel:#ffffff; --bg-elevated:#f0f3f8; --bg-hover:#e8eef6;
+  --border:#dcdfe6; --text:#303133; --text-2:#606266; --text-3:#909399;
+  --accent-l:#337ecc; --accent-soft:rgba(64,158,255,.12);
+  --think:#7b5aa6; --think-soft:rgba(123,90,166,.10);
+  --nav-bg:rgba(245,247,250,.88); --shadow:0 24px 70px rgba(31,45,61,.14);
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html{scroll-behavior:smooth}
 body{
-  background:var(--bg); color:var(--tx);
+  background:var(--bg-app); color:var(--text); line-height:1.65;
   font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-  -webkit-font-smoothing:antialiased; line-height:1.6; overflow-x:hidden;
+  -webkit-font-smoothing:antialiased; overflow-x:hidden;
+  transition:background .25s ease,color .25s ease;
 }
 a{color:inherit;text-decoration:none}
+button{font-family:inherit}
 svg{display:block}
+.icon-defs{position:absolute;width:0;height:0;overflow:hidden}
+.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.icon.solid{fill:currentColor;stroke:none}
 .wrap{max-width:var(--max);margin:0 auto;padding:0 28px}
 .mono{font-family:"SF Mono",Cascadia Code,"Fira Code",Consolas,monospace}
 
 /* ===== 导航 ===== */
 .nav{
-  position:fixed;top:0;left:0;right:0;height:68px;z-index:50;
-  background:rgba(8,11,18,.82);backdrop-filter:blur(18px);
-  border-bottom:1px solid var(--line);
+  position:fixed;top:0;left:0;right:0;height:64px;z-index:80;
+  background:var(--nav-bg);backdrop-filter:blur(18px);border-bottom:1px solid var(--border);
+  transition:background .25s,border-color .25s;
 }
-.nav-in{max-width:var(--max);margin:0 auto;padding:0 28px;height:100%;display:flex;align-items:center;gap:36px}
-.logo{display:flex;align-items:center;gap:11px;font-size:17px;font-weight:700;letter-spacing:-.02em}
-.logo-mark{width:32px;height:32px;border-radius:9px;background:linear-gradient(145deg,#409EFF,#2C7BE5);display:grid;place-items:center;box-shadow:0 4px 18px rgba(64,158,255,.35)}
-.logo-mark svg{width:19px;height:19px;color:#fff}
-.nav-links{display:flex;gap:30px;margin-left:auto}
-.nav-links a{font-size:14px;color:var(--tx2);transition:color .2s}
-.nav-links a:hover{color:var(--tx)}
-.nav-act{display:flex;align-items:center;gap:10px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:38px;padding:0 18px;border-radius:9px;font-size:14px;font-weight:600;transition:.2s;white-space:nowrap}
-.btn svg{width:16px;height:16px}
-.btn-ghost{border:1px solid var(--line-2);color:var(--tx);background:rgba(255,255,255,.03)}
-.btn-ghost:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.24)}
-.btn-primary{background:var(--brand);color:#fff;box-shadow:0 6px 22px rgba(64,158,255,.28)}
-.btn-primary:hover{background:#59ABFF;transform:translateY(-1px)}
-.btn-lg{height:48px;padding:0 26px;font-size:15px;border-radius:11px}
-.menu-toggle{display:none;background:none;border:0;color:var(--tx);cursor:pointer}
+.nav-in{max-width:var(--max);margin:0 auto;padding:0 28px;height:100%;display:flex;align-items:center;gap:30px}
+.brand{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700;letter-spacing:-.01em;white-space:nowrap}
+.brand-mark{
+  width:31px;height:31px;border-radius:9px;display:grid;place-items:center;
+  background:var(--accent-soft);border:1px solid rgba(64,158,255,.34);color:var(--accent);
+}
+.brand-mark .icon{width:19px;height:19px}
+.nav-links{display:flex;gap:23px;margin-left:18px}
+.nav-links a{font-size:13.5px;color:var(--text-2);transition:color .2s}
+.nav-links a:hover{color:var(--accent)}
+.nav-actions{margin-left:auto;display:flex;align-items:center;gap:8px}
+.nav-act{
+  height:36px;padding:0 11px;border-radius:9px;border:1px solid var(--border);
+  background:var(--bg-panel);color:var(--text-2);display:inline-flex;align-items:center;gap:6px;
+  font-size:12.5px;cursor:pointer;transition:.2s;white-space:nowrap;
+}
+.nav-act:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);transform:translateY(-1px)}
+.nav-act .icon{width:16px;height:16px}
+.nav-act.icon-only{width:36px;padding:0;justify-content:center}
+.theme-btn .icon-moon{display:none}
+html[data-theme="light"] .theme-btn .icon-sun{display:none}
+html[data-theme="light"] .theme-btn .icon-moon{display:block}
+
+/* ===== 更新日志抽屉 ===== */
+.drawer-mask{
+  position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.46);
+  opacity:0;pointer-events:none;transition:opacity .25s;
+}
+.drawer-mask.show{opacity:1;pointer-events:auto}
+.changelog{
+  position:fixed;top:0;right:0;bottom:0;width:min(450px,94vw);z-index:100;
+  background:var(--bg-panel);border-left:1px solid var(--border);
+  transform:translateX(102%);transition:transform .32s cubic-bezier(.2,.8,.2,1);
+  display:flex;flex-direction:column;box-shadow:-24px 0 70px rgba(0,0,0,.3);
+}
+.changelog.show{transform:none}
+.drawer-head{padding:22px 24px;border-bottom:1px solid var(--border);display:flex;align-items:flex-start;gap:12px}
+.drawer-head h3{font-size:18px;font-weight:700;display:flex;align-items:center;gap:9px}
+.drawer-head h3 .icon{color:var(--accent)}
+.drawer-head p{font-size:11.5px;color:var(--text-3);margin-top:5px}
+.drawer-close{margin-left:auto;width:32px;height:32px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text-2);display:grid;place-items:center;cursor:pointer;transition:.2s}
+.drawer-close:hover{color:var(--danger);border-color:var(--danger)}
+.release-list{flex:1;overflow:auto;padding:20px 24px 28px}
+.release{border:1px solid var(--border);border-radius:12px;background:var(--bg-elevated);padding:16px;margin-bottom:12px}
+.release-top{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.release-tag{font-size:13px;font-weight:700;color:var(--accent)}
+.release-date{font-size:11px;color:var(--text-3);font-family:Consolas,monospace}
+.release-new{font-size:10px;font-weight:700;color:var(--success);border:1px solid rgba(103,194,58,.4);border-radius:5px;padding:1px 6px}
+.release-body{font-size:12px;line-height:1.75;color:var(--text-2);white-space:pre-wrap;margin-top:10px;max-height:190px;overflow:auto}
+.release-foot{margin-top:12px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:11.5px}
+.release-foot a{color:var(--accent);display:inline-flex;align-items:center;gap:5px}
+.release-foot a:hover{text-decoration:underline}
+.release-foot .icon{width:13px;height:13px}
+.release-note{font-size:11px;color:var(--text-3);margin-bottom:14px;line-height:1.6}
+.skeleton{height:13px;border-radius:6px;background:linear-gradient(90deg,var(--bg-elevated),var(--bg-hover),var(--bg-elevated));background-size:200% 100%;animation:shimmer 1.3s infinite;margin:10px 0}
+@keyframes shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
 
 /* ===== Hero ===== */
-.hero{padding:150px 0 90px;position:relative;overflow:hidden}
-.hero-bg{position:absolute;inset:0;pointer-events:none;
-  background:radial-gradient(800px 460px at 72% 22%,rgba(64,158,255,.15),transparent 68%),
-             radial-gradient(560px 360px at 12% 70%,rgba(124,92,255,.08),transparent 70%);}
-.hero-grid{position:absolute;inset:0;opacity:.16;
-  background-image:linear-gradient(rgba(255,255,255,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.07) 1px,transparent 1px);
-  background-size:64px 64px;mask-image:radial-gradient(ellipse 70% 60% at 50% 35%,#000,transparent);}
-.hero-in{position:relative;display:grid;grid-template-columns:1fr 1.06fr;gap:64px;align-items:center}
-.badge{display:inline-flex;align-items:center;gap:8px;border:1px solid rgba(64,158,255,.28);background:var(--brand-d);color:var(--brand-l);font-size:12px;font-weight:600;padding:6px 13px;border-radius:99px;margin-bottom:26px}
-.badge i{width:6px;height:6px;border-radius:50%;background:var(--brand);box-shadow:0 0 0 4px rgba(64,158,255,.16)}
-h1{font-size:clamp(38px,4.4vw,60px);line-height:1.14;letter-spacing:-.035em;font-weight:750}
-h1 .grad{background:linear-gradient(96deg,#fff 10%,#7DBEFF 60%,#A78BFA);-webkit-background-clip:text;background-clip:text;color:transparent}
-.hero-sub{font-size:17px;line-height:1.8;color:var(--tx2);margin:24px 0 34px;max-width:520px}
-.hero-btns{display:flex;gap:12px;flex-wrap:wrap}
-.hero-note{display:flex;align-items:center;gap:9px;margin-top:22px;color:var(--tx3);font-size:12.5px}
-.hero-note svg{width:15px;height:15px}
+.hero{padding:136px 0 84px;position:relative;overflow:hidden}
+.hero:before{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(720px 430px at 78% 22%,var(--accent-soft),transparent 68%),
+             radial-gradient(540px 360px at 8% 72%,var(--think-soft),transparent 70%);
+}
+.hero-grid{
+  position:absolute;inset:0;pointer-events:none;opacity:.3;
+  background-image:linear-gradient(var(--border) 1px,transparent 1px),linear-gradient(90deg,var(--border) 1px,transparent 1px);
+  background-size:62px 62px;mask-image:radial-gradient(ellipse 70% 60% at 50% 34%,#000,transparent);
+}
+.hero-in{position:relative;display:grid;grid-template-columns:.96fr 1.04fr;gap:56px;align-items:center}
+.badge{
+  display:inline-flex;align-items:center;gap:8px;padding:5px 12px;border-radius:99px;
+  border:1px solid rgba(64,158,255,.3);background:var(--accent-soft);color:var(--accent-l);
+  font-size:11.5px;font-weight:700;letter-spacing:.02em;
+}
+.badge i{width:6px;height:6px;border-radius:50%;background:var(--success);box-shadow:0 0 0 4px rgba(103,194,58,.14)}
+h1{font-size:clamp(38px,4.5vw,61px);line-height:1.14;letter-spacing:-.04em;font-weight:760;margin-top:20px}
+h1 em{font-style:normal;background:linear-gradient(96deg,var(--accent),var(--think));-webkit-background-clip:text;background-clip:text;color:transparent}
+.hero-sub{font-size:16px;line-height:1.85;color:var(--text-2);margin:20px 0 22px;max-width:540px}
+.brand-note{
+  display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border-radius:14px;
+  background:var(--bg-panel);border:1px solid var(--border);margin-bottom:24px;
+}
+.brand-logo{
+  width:48px;height:48px;flex:none;border-radius:12px;background:var(--accent-soft);
+  border:1px solid rgba(64,158,255,.32);color:var(--accent);display:grid;place-items:center;
+}
+.brand-logo .icon{width:28px;height:28px}
+.brand-note h3{font-size:13.5px;font-weight:700;margin-bottom:3px}
+.brand-note p{font-size:11.5px;color:var(--text-2);line-height:1.6}
+.proto-mini{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+.proto-mini span{
+  display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:700;
+  color:var(--text-2);background:var(--bg-elevated);border:1px solid var(--border);
+  border-radius:6px;padding:2px 7px;cursor:help;
+}
+.proto-mini span:hover{color:var(--accent);border-color:var(--accent)}
+.proto-mini .icon{width:12px;height:12px}
+.download-row{display:flex;gap:10px;flex-wrap:wrap}
+.os-btn{
+  height:43px;padding:0 16px;border-radius:10px;border:1px solid var(--border);
+  background:var(--bg-panel);color:var(--text);display:inline-flex;align-items:center;gap:8px;
+  font-size:13px;font-weight:650;transition:.2s;
+}
+.os-btn .icon{width:16px;height:16px}
+.os-btn:hover{transform:translateY(-2px);border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.os-btn.main{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 8px 24px rgba(64,158,255,.25)}
+.os-btn.main:hover{background:var(--accent-l);color:#fff}
+.hero-hint{margin-top:14px;font-size:11.5px;color:var(--text-3);display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.hero-hint .icon{width:14px;height:14px;color:var(--success)}
 
-/* ===== 产品窗口 mock ===== */
-.hero-visual{position:relative}
-.hero-visual:before{content:"";position:absolute;inset:-40px -20px;background:radial-gradient(circle at 55% 45%,rgba(64,158,255,.18),transparent 62%);filter:blur(28px)}
-.app{position:relative;border:1px solid var(--line-2);border-radius:14px;background:var(--bg-2);box-shadow:0 30px 80px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.02) inset;overflow:hidden;font-size:11px}
-.app-bar{height:38px;background:#121826;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:14px}
-.dots{display:flex;gap:6px}.dots i{width:9px;height:9px;border-radius:50%;background:#3A4356}.dots i:nth-child(1){background:#F06A5B}.dots i:nth-child(2){background:#F5B544}.dots i:nth-child(3){background:#37D39B}
-.app-bar .ttl{margin:auto;color:#7C89A0;font-size:10.5px;letter-spacing:.02em}
-.app-tabs{height:34px;background:#0E1420;display:flex;align-items:stretch;border-bottom:1px solid var(--line)}
-.at{padding:0 14px;display:flex;align-items:center;gap:7px;color:#6E7C93;border-right:1px solid var(--line);font-size:10.5px}
-.at.on{background:#131B2A;color:var(--tx);box-shadow:inset 0 2px 0 var(--brand)}
-.pt{font-size:8px;font-weight:800;padding:2px 4px;border-radius:3px;background:rgba(64,158,255,.16);color:#69B4FF}
-.pt.sftp{background:rgba(55,211,155,.14);color:#4BD8A8}
-.app-body{display:grid;grid-template-columns:150px 1fr;height:330px}
-.side{background:#0B111B;border-right:1px solid var(--line);padding:12px 0}
-.side .g{color:#5F6C82;font-size:9px;letter-spacing:.08em;padding:4px 14px 8px;text-transform:uppercase}
-.side .it{padding:5px 14px;color:#8B98AE;display:flex;align-items:center;gap:6px}
-.side .it.on{background:rgba(64,158,255,.1);color:#8FC4FF;border-right:2px solid var(--brand)}
-.side .it.sub{padding-left:26px;color:#7A879D}
-.side .it .d{width:6px;height:6px;border-radius:50%;background:#37D39B}
-.side .it .d.y{background:#F5B544}
-.term{background:#0C121D;padding:14px 16px;display:flex;flex-direction:column;min-width:0}
-.term .ln{line-height:1.85;font-family:"SF Mono",Consolas,monospace;font-size:10.5px;color:#A9B6CB;white-space:nowrap}
-.term .ln b{color:var(--brand-l);font-weight:600}
-.term .ln .p{color:#37D39B}.term .ln .c{color:#66738C}
-.term .ln .ok{color:#37D39B}.term .ln .warn{color:#F5B544}
-.ai{position:absolute;right:14px;bottom:14px;width:214px;background:rgba(18,26,41,.97);border:1px solid rgba(64,158,255,.3);border-radius:10px;box-shadow:0 12px 34px rgba(0,0,0,.45);backdrop-filter:blur(8px)}
-.ai-h{padding:9px 12px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:7px;color:#8FC4FF;font-size:10.5px;font-weight:600}
-.ai-h i{width:7px;height:7px;border-radius:2px;background:linear-gradient(135deg,#409EFF,#A78BFA);transform:rotate(45deg)}
-.ai-b{padding:10px 12px;color:#96A3B8;font-size:10px;line-height:1.7}
-.ai-b .q{color:#C8D3E4;margin-bottom:5px}
-.ai-b .a b{color:#4BD8A8}
-.app-foot{height:26px;background:#0E1420;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 14px;color:#5F6C82;font-size:9px}
+/* ===== Hero 产品窗口 ===== */
+.hero-visual{position:relative;min-width:0}
+.hero-visual:after{
+  content:"";position:absolute;inset:-28px -18px;pointer-events:none;z-index:-1;
+  background:radial-gradient(circle at var(--mx,52%) var(--my,46%),var(--accent-soft),transparent 62%);
+  filter:blur(18px);transition:background .2s;
+}
+.app-window{border:1px solid var(--border);border-radius:14px;background:var(--bg-panel);box-shadow:var(--shadow);overflow:hidden;position:relative}
+.app-bar{height:36px;background:var(--bg-elevated);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 14px;gap:12px}
+.dots{display:flex;gap:6px}.dots i{width:9px;height:9px;border-radius:50%;background:var(--border)}
+.dots i:nth-child(1){background:var(--danger)}.dots i:nth-child(2){background:var(--warning)}.dots i:nth-child(3){background:var(--success)}
+.app-bar .title{margin:auto;font-size:10.5px;color:var(--text-3);font-family:Consolas,monospace}
+.proto-tabs{display:flex;align-items:stretch;height:36px;background:var(--bg-panel);border-bottom:1px solid var(--border);overflow-x:auto}
+.proto-tab{
+  border:0;border-right:1px solid var(--border);background:transparent;color:var(--text-3);
+  padding:0 14px;display:inline-flex;align-items:center;gap:6px;font-size:10.5px;cursor:pointer;white-space:nowrap;transition:.2s;
+}
+.proto-tab:hover{color:var(--text);background:var(--bg-hover)}
+.proto-tab.active{color:var(--accent);background:var(--accent-soft);box-shadow:inset 0 2px 0 var(--accent)}
+.proto-tab .icon{width:12px;height:12px}
+.app-body{display:grid;grid-template-columns:158px 1fr;height:316px}
+.app-side{background:var(--bg-app);border-right:1px solid var(--border);padding:12px 0;font-size:10.5px}
+.app-side .group{color:var(--text-3);font-size:9px;letter-spacing:.08em;padding:4px 14px 7px;text-transform:uppercase}
+.app-side .item{padding:5px 14px;color:var(--text-2);display:flex;align-items:center;gap:6px}
+.app-side .item.on{background:var(--accent-soft);color:var(--accent-l);border-right:2px solid var(--accent)}
+.app-side .item.sub{padding-left:26px}
+.app-side .dot{width:6px;height:6px;border-radius:50%;background:var(--success)}
+.app-side .dot.warn{background:var(--warning)}
+.app-main{position:relative;background:var(--bg-app);min-width:0;overflow:hidden}
+.pane{display:none;height:100%;padding:15px 16px;flex-direction:column}
+.pane.active{display:flex;animation:paneIn .35s ease}
+@keyframes paneIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.term-line{font-family:Consolas,"SF Mono",monospace;font-size:10.5px;line-height:1.8;color:var(--text-2);white-space:nowrap;opacity:0;animation:lineIn .4s forwards}
+@keyframes lineIn{to{opacity:1}}
+.term-line b{color:var(--accent-l);font-weight:600}
+.term-line .p,.term-line .ok{color:var(--success)}.term-line .c{color:var(--text-3)}.term-line .w{color:var(--warning)}
+.cursor{display:inline-block;width:6px;height:12px;background:var(--accent);vertical-align:-2px;animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.desktop-mock{flex:1;border:1px solid var(--border);border-radius:9px;background:linear-gradient(145deg,var(--bg-elevated),var(--bg-panel));padding:18px;display:flex;flex-direction:column;gap:10px;position:relative;overflow:hidden}
+.desktop-mock:before{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 35%,var(--accent-soft),transparent 65%);transform:translateX(-100%);animation:sweep 4.5s ease-in-out infinite}
+@keyframes sweep{0%{transform:translateX(-100%)}55%,100%{transform:translateX(100%)}}
+.win-tile{border:1px solid var(--border);border-radius:7px;background:var(--bg-app);padding:9px 11px;font-size:10px;color:var(--text-2);position:relative}
+.win-tile b{color:var(--text);font-weight:600}
+.win-tile span{float:right;color:var(--accent);font-family:Consolas,monospace}
+.file-line{display:grid;grid-template-columns:1fr 62px 52px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);font-size:10px;color:var(--text-2)}
+.file-line.head{color:var(--text-3);font-size:9px;text-transform:uppercase;letter-spacing:.05em}
+.file-line .nm{display:flex;align-items:center;gap:7px}
+.fi{width:15px;height:15px;border-radius:4px;display:grid;place-items:center;font-size:7px;font-weight:800;color:#fff}
+.fi.d{background:var(--warning)}.fi.f{background:var(--accent)}.fi.i{background:var(--think)}
+.q-progress{margin-top:auto;padding-top:10px;font-size:9.5px;color:var(--text-3)}
+.q-progress .track{height:5px;border-radius:3px;background:var(--bg-hover);overflow:hidden;margin-top:5px}
+.q-progress .track i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--think));animation:transfer 3.2s ease-in-out infinite}
+@keyframes transfer{0%{width:18%}60%,100%{width:88%}}
+.ai-float{
+  position:absolute;right:14px;bottom:13px;width:228px;border-radius:10px;overflow:hidden;
+  background:color-mix(in srgb,var(--bg-panel) 94%,transparent);backdrop-filter:blur(10px);
+  border:1px solid rgba(64,158,255,.35);box-shadow:0 14px 38px rgba(0,0,0,.28);
+}
+.ai-float .h{padding:8px 11px;border-bottom:1px solid var(--border);font-size:10px;font-weight:700;color:var(--accent);display:flex;align-items:center;gap:7px}
+.ai-float .h i{width:7px;height:7px;border-radius:2px;background:linear-gradient(135deg,var(--accent),var(--think));transform:rotate(45deg)}
+.ai-float .b{padding:9px 11px;font-size:9.5px;line-height:1.65;color:var(--text-2)}
+.ai-float .b b{color:var(--success)}
+.typing{display:flex;gap:4px;margin-top:8px}
+.typing i{width:4px;height:4px;border-radius:50%;background:var(--text-3);animation:typing 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.18s}.typing i:nth-child(3){animation-delay:.36s}
+@keyframes typing{0%,60%,100%{opacity:.25}30%{opacity:1}}
 
 /* ===== 协议条 ===== */
-.strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:rgba(255,255,255,.012)}
-.strip-in{display:flex;align-items:center;justify-content:space-between;padding:26px 28px;gap:24px;flex-wrap:wrap}
-.strip-label{font-size:11px;letter-spacing:.14em;color:var(--tx3);text-transform:uppercase;font-weight:600}
-.proto-list{display:flex;gap:38px;align-items:center;flex-wrap:wrap}
-.proto-list span{font-size:15px;font-weight:700;color:#79869C;letter-spacing:.02em;transition:color .2s}
-.proto-list span:hover{color:var(--brand-l)}
-.proto-list em{font-style:normal;font-size:10px;color:#4E5A70;border:1px solid var(--line);padding:2px 6px;border-radius:4px;margin-left:6px}
+.strip{background:var(--bg-panel);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.strip-in{display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;padding:22px 0}
+.strip-label{font-size:10.5px;letter-spacing:.16em;color:var(--text-3);font-weight:700;text-transform:uppercase}
+.proto-items{display:flex;gap:28px;flex-wrap:wrap;align-items:center}
+.proto-item{display:flex;align-items:center;gap:7px;font-size:13.5px;font-weight:700;color:var(--text-2);transition:color .2s}
+.proto-item:hover{color:var(--accent)}
+.proto-item .icon{color:var(--accent);width:16px;height:16px}
+.proto-item small{font-size:10px;font-weight:500;color:var(--text-3)}
 
-/* ===== 通用 section ===== */
-section{position:relative}
-.sec{padding:110px 0}
-.sec-head{text-align:center;max-width:640px;margin:0 auto 64px}
-.eyebrow{color:var(--brand);font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;margin-bottom:14px}
-h2{font-size:clamp(28px,3vw,40px);letter-spacing:-.03em;line-height:1.25;font-weight:730}
-.sec-head p{color:var(--tx2);font-size:15.5px;margin-top:16px;line-height:1.8}
+/* ===== 通用区块 ===== */
+.section{padding:104px 0}
+.section-alt{background:var(--bg-panel);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.sec-head{text-align:center;max-width:680px;margin:0 auto 52px}
+.eyebrow{color:var(--accent);font-size:11px;font-weight:800;letter-spacing:.17em;text-transform:uppercase;margin-bottom:12px}
+h2{font-size:clamp(28px,3vw,40px);line-height:1.28;letter-spacing:-.03em;font-weight:750}
+.sec-head p{color:var(--text-2);font-size:15px;margin-top:14px;line-height:1.85}
+.feature-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.feature-card{
+  background:var(--bg-panel);border:1px solid var(--border);border-radius:var(--radius);
+  padding:26px;transition:.25s;position:relative;overflow:hidden;
+}
+.section-alt .feature-card{background:var(--bg-elevated)}
+.feature-card:before{content:"";position:absolute;inset:auto -40% -60% auto;width:180px;height:180px;border-radius:50%;background:var(--accent-soft);filter:blur(34px);opacity:0;transition:.3s}
+.feature-card:hover{transform:translateY(-5px);border-color:var(--accent);box-shadow:0 18px 44px rgba(0,0,0,.16)}
+.feature-card:hover:before{opacity:1}
+.feature-card .ficon{width:42px;height:42px;border-radius:11px;background:var(--accent-soft);border:1px solid rgba(64,158,255,.28);color:var(--accent);display:grid;place-items:center;margin-bottom:18px}
+.feature-card .ficon .icon{width:20px;height:20px}
+.feature-card:nth-child(3n+2) .ficon{background:var(--think-soft);border-color:rgba(180,138,240,.3);color:var(--think)}
+.feature-card h3{font-size:16.5px;font-weight:700;margin-bottom:9px}
+.feature-card p{font-size:12.8px;line-height:1.8;color:var(--text-2)}
+.feature-card .tag{display:inline-block;margin-top:16px;font-size:10.5px;color:var(--accent);background:var(--accent-soft);border:1px solid rgba(64,158,255,.22);border-radius:6px;padding:3px 8px;font-weight:700}
 
-/* ===== 功能卡片 ===== */
-.features{background:linear-gradient(180deg,transparent,rgba(255,255,255,.014),transparent)}
-.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:30px 28px;transition:.25s;position:relative;overflow:hidden}
-.card:hover{border-color:rgba(64,158,255,.36);transform:translateY(-4px);background:var(--card-2)}
-.card:hover .ico{background:var(--brand-d);border-color:rgba(64,158,255,.3)}
-.ico{width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.025);display:grid;place-items:center;margin-bottom:22px;transition:.25s}
-.ico svg{width:21px;height:21px;color:var(--brand-l)}
-.card h3{font-size:17px;font-weight:650;margin-bottom:10px;letter-spacing:-.01em}
-.card p{color:var(--tx2);font-size:13.5px;line-height:1.8}
-.tag{display:inline-block;margin-top:18px;font-size:10.5px;color:var(--brand-l);background:var(--brand-d);border:1px solid rgba(64,158,255,.2);padding:3px 9px;border-radius:5px;font-weight:600}
-
-/* ===== Showcase ===== */
-.show{display:grid;grid-template-columns:1fr 1.15fr;gap:70px;align-items:center}
-.show-rev{grid-template-columns:1.15fr 1fr}
-.show-rev .show-txt{order:2}
-.show-txt h2{margin-bottom:18px}
-.show-txt p{color:var(--tx2);font-size:15px;line-height:1.9}
-.plist{margin-top:26px;display:grid;gap:14px}
-.pli{display:flex;gap:12px;align-items:flex-start;font-size:14px;color:#C4CEDD}
-.pli i{flex:none;width:18px;height:18px;border-radius:50%;background:rgba(55,211,155,.12);display:grid;place-items:center;margin-top:3px}
-.pli i svg{width:11px;height:11px;color:var(--green)}
-.screen{border:1px solid var(--line-2);border-radius:14px;background:var(--bg-2);overflow:hidden;box-shadow:0 26px 70px rgba(0,0,0,.5)}
-.screen-bar{height:36px;background:#121826;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:8px}
-.screen-bar span{font-size:10px;color:#6E7C93;margin-left:10px}
-.screen-body{padding:18px;display:grid;grid-template-columns:1fr 190px;gap:14px;min-height:260px}
-.meter{background:#0C121D;border:1px solid var(--line);border-radius:9px;padding:14px}
-.meter h4{font-size:11px;color:#7C89A0;font-weight:600;margin-bottom:16px}
-.mrow{margin-bottom:14px}
-.mrow .l{display:flex;justify-content:space-between;font-size:10px;color:#8492A8;margin-bottom:6px}
-.mrow .l b{color:#C4D0E2;font-weight:600}
-.track{height:5px;border-radius:3px;background:#1D2638;overflow:hidden}
-.track i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#409EFF,#74BDFF)}
-.track i.g{background:linear-gradient(90deg,#37D39B,#7AE7C0)}
-.track i.p{background:linear-gradient(90deg,#A78BFA,#C4B5FD)}
-.chart{height:74px;display:flex;align-items:flex-end;gap:3px;margin-top:6px}
-.chart i{flex:1;background:linear-gradient(180deg,rgba(64,158,255,.85),rgba(64,158,255,.08));border-radius:2px 2px 0 0}
-.ai-full{background:#0C121D;border:1px solid rgba(64,158,255,.22);border-radius:9px;padding:14px;display:flex;flex-direction:column}
-.ai-full .h{font-size:11px;color:#8FC4FF;font-weight:600;display:flex;align-items:center;gap:7px;padding-bottom:12px;border-bottom:1px solid var(--line)}
-.msg{font-size:10px;line-height:1.7;padding:9px 10px;border-radius:7px;margin-top:10px}
-.msg.u{background:#182135;color:#B9C6DA;align-self:flex-end}
-.msg.a{background:rgba(64,158,255,.09);border:1px solid rgba(64,158,255,.16);color:#A9C6E8}
-.msg.a b{color:#4BD8A8}
-.typing{margin-top:auto;padding-top:12px;display:flex;gap:5px}
-.typing i{width:5px;height:5px;border-radius:50%;background:#4A5A73;animation:blink 1.2s infinite}
-.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
-@keyframes blink{0%,60%,100%{opacity:.3}30%{opacity:1}}
-
-.filegrid{display:grid;grid-template-columns:1fr;gap:0;background:#0C121D;border:1px solid var(--line);border-radius:9px;overflow:hidden}
-.fr{display:grid;grid-template-columns:1fr 90px 70px;padding:9px 14px;border-bottom:1px solid var(--line);font-size:10.5px;color:#A9B6CB;align-items:center}
-.fr:last-child{border-bottom:0}
-.fr.head{background:#111927;color:#66738C;font-size:9px;text-transform:uppercase;letter-spacing:.06em}
-.fr .nm{display:flex;align-items:center;gap:9px}
-.fi{width:14px;height:14px;border-radius:3px;display:grid;place-items:center;font-size:7px;font-weight:800;color:#fff}
-.fi.f{background:#409EFF}.fi.d{background:#F5B544}.fi.i{background:#A78BFA}
-.qbar{background:#0C121D;border:1px solid var(--line);border-radius:9px;padding:12px;margin-top:12px}
-.qbar .r{display:flex;justify-content:space-between;font-size:10px;color:#8492A8;margin-bottom:8px}
-.qbar .r b{color:#4BD8A8}
+/* ===== 功能探索器 ===== */
+.explorer{display:grid;grid-template-columns:252px 1fr;gap:20px;align-items:start}
+.explorer-nav{position:sticky;top:84px;display:flex;flex-direction:column;gap:5px}
+.explorer-tab{
+  border:1px solid transparent;background:transparent;color:var(--text-2);border-radius:10px;
+  padding:11px 13px;display:flex;align-items:center;gap:10px;cursor:pointer;text-align:left;
+  font-size:13px;transition:.2s;
+}
+.explorer-tab:hover{background:var(--bg-hover);color:var(--text)}
+.explorer-tab.active{background:var(--accent-soft);border-color:rgba(64,158,255,.34);color:var(--text)}
+.explorer-tab .idx{font-family:Consolas,monospace;font-size:10.5px;color:var(--accent);font-weight:700}
+.explorer-tab .icon{width:16px;height:16px;color:var(--text-3)}
+.explorer-tab.active .icon{color:var(--accent)}
+.explorer-panel{background:var(--bg-panel);border:1px solid var(--border);border-radius:18px;padding:26px;min-height:520px}
+.panel-head h3{font-size:23px;letter-spacing:-.02em}
+.panel-head p{color:var(--text-2);font-size:13.5px;line-height:1.8;margin-top:8px;max-width:720px}
+.panel-bullets{display:grid;grid-template-columns:repeat(2,1fr);gap:9px 22px;margin:20px 0 22px;padding:0}
+.panel-bullets li{list-style:none;display:flex;gap:9px;font-size:12.5px;color:var(--text-2);line-height:1.65}
+.panel-bullets li .icon{width:15px;height:15px;color:var(--success);margin-top:3px}
+.media-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:11px}
+.media-tab{
+  height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--border);
+  background:transparent;color:var(--text-2);font-size:11.5px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:.2s;
+}
+.media-tab .icon{width:13px;height:13px}
+.media-tab:hover{color:var(--text);border-color:var(--text-3)}
+.media-tab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.media-note{margin-left:auto;font-size:10.5px;color:var(--text-3)}
+.media-frame{position:relative;border:1px solid var(--border);border-radius:12px;background:var(--bg-app);overflow:hidden;height:320px}
+.media-frame img{width:100%;height:100%;object-fit:contain;display:block}
+.gif-stage{display:none;height:100%;place-items:center;text-align:center;padding:24px;position:relative;overflow:hidden;background:radial-gradient(circle at 50% 45%,var(--accent-soft),transparent 62%),var(--bg-app)}
+.gif-stage.show{display:grid}
+.gif-stage img{display:none;width:100%;height:100%;object-fit:contain}
+.orbit{width:74px;height:74px;border-radius:50%;border:1px dashed var(--accent);position:relative;animation:spin 7s linear infinite;margin:0 auto 14px}
+.orbit:before,.orbit:after{content:"";position:absolute;border-radius:50%;background:var(--accent)}
+.orbit:before{width:8px;height:8px;top:-4px;left:33px}
+.orbit:after{width:5px;height:5px;bottom:7px;right:8px;background:var(--think)}
+.orbit i{position:absolute;inset:17px;border-radius:50%;border:1px solid var(--think);opacity:.65}
+@keyframes spin{to{transform:rotate(360deg)}}
+.gif-fallback h4{font-size:13px;margin-bottom:5px}
+.gif-fallback p{font-size:11px;color:var(--text-3);max-width:360px}
+.gif-fallback code{font-family:Consolas,monospace;color:var(--accent);font-size:10.5px}
 
 /* ===== 安全 ===== */
-.sec-2{background:linear-gradient(180deg,transparent,rgba(64,158,255,.035),transparent)}
-.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
-.scard{text-align:center;padding:30px 20px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.015)}
-.scard .ico{margin:0 auto 18px}
-.scard h4{font-size:15px;margin-bottom:8px}
-.scard p{font-size:12.5px;color:var(--tx2);line-height:1.75}
+.sec-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.sec-card{border:1px solid var(--border);border-radius:14px;background:var(--bg-panel);padding:24px 20px;text-align:center;transition:.25s}
+.sec-card:hover{transform:translateY(-4px);border-color:var(--accent)}
+.sec-card .ico{width:42px;height:42px;border-radius:11px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;margin:0 auto 15px}
+.sec-card .ico .icon{width:20px;height:20px}
+.sec-card h4{font-size:14px;margin-bottom:7px}
+.sec-card p{font-size:11.8px;color:var(--text-2);line-height:1.75}
 
 /* ===== 下载 ===== */
-.dl{background:var(--bg-2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
-.osgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
-.os{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:30px 28px;transition:.25s;position:relative}
-.os:hover{border-color:rgba(64,158,255,.34);transform:translateY(-4px)}
-.os .oico{width:46px;height:46px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--line);display:grid;place-items:center;margin-bottom:20px}
-.os .oico svg{width:23px;height:23px;color:var(--tx)}
-.os h3{font-size:19px;margin-bottom:6px}
-.os .meta{font-size:12px;color:var(--tx3);margin-bottom:22px}
-.os .btn{width:100%}
-.os .arch{font-size:10.5px;color:var(--tx3);text-align:center;margin-top:12px}
-.rec{position:absolute;top:-1px;right:22px;background:var(--brand);color:#fff;font-size:10px;font-weight:700;padding:4px 10px;border-radius:0 0 7px 7px}
+.download{background:var(--bg-panel);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+.os-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.os-card{border:1px solid var(--border);border-radius:var(--radius);background:var(--bg-elevated);padding:26px;position:relative;transition:.25s}
+.os-card:hover{transform:translateY(-4px);border-color:var(--accent)}
+.os-card .oico{width:46px;height:46px;border-radius:12px;border:1px solid var(--border);background:var(--bg-panel);display:grid;place-items:center;margin-bottom:18px}
+.os-card .oico .icon{width:23px;height:23px}
+.os-card h3{font-size:18px;margin-bottom:5px}
+.os-card .meta{font-size:11.5px;color:var(--text-3);min-height:38px}
+.os-card .os-btn{width:100%;margin-top:12px}
+.os-card .arch{font-size:10.5px;color:var(--text-3);text-align:center;margin-top:10px;font-family:Consolas,monospace}
+.rec{position:absolute;top:-1px;right:20px;background:var(--accent);color:#fff;font-size:10px;font-weight:700;padding:3px 9px;border-radius:0 0 7px 7px}
 
-/* ===== 结尾 CTA ===== */
-.end{padding:100px 0;text-align:center;position:relative;overflow:hidden}
-.end:before{content:"";position:absolute;left:50%;top:50%;width:720px;height:340px;transform:translate(-50%,-50%);background:radial-gradient(ellipse,rgba(64,158,255,.16),transparent 70%);pointer-events:none}
-.end-in{position:relative}
-.end h2{font-size:clamp(30px,3.4vw,46px)}
-.end p{color:var(--tx2);font-size:16px;margin:18px auto 32px;max-width:520px}
-.end-btns{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
-.stats{display:flex;justify-content:center;gap:52px;margin-top:56px;flex-wrap:wrap}
-.stat b{display:block;font-size:26px;font-weight:700;color:var(--tx)}
-.stat span{font-size:12px;color:var(--tx3)}
+/* ===== 结尾 ===== */
+.cta{padding:96px 0;text-align:center;position:relative;overflow:hidden}
+.cta:before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:720px;height:300px;border-radius:50%;background:radial-gradient(ellipse,var(--accent-soft),transparent 70%);pointer-events:none}
+.cta-in{position:relative}
+.cta h2{font-size:clamp(29px,3.4vw,44px)}
+.cta p{color:var(--text-2);font-size:15px;margin:16px auto 28px;max-width:520px}
+.cta-btns{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
+.stats{display:flex;justify-content:center;gap:48px;margin-top:50px;flex-wrap:wrap}
+.stat b{display:block;font-size:24px;font-weight:750;color:var(--text)}
+.stat span{font-size:11.5px;color:var(--text-3)}
+footer{border-top:1px solid var(--border);padding:34px 0;background:var(--bg-app)}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap}
+.foot .brand{font-size:14px}
+.foot .brand-mark{width:26px;height:26px;border-radius:7px}
+.foot .brand-mark .icon{width:16px;height:16px}
+.foot p{font-size:11.5px;color:var(--text-3)}
+.foot-links{display:flex;gap:22px;font-size:11.5px;color:var(--text-2)}
+.foot-links a:hover{color:var(--accent)}
 
-/* ===== footer ===== */
-footer{border-top:1px solid var(--line);padding:38px 0;background:var(--bg)}
-.foot{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
-.foot-l{display:flex;align-items:center;gap:14px}
-.foot p{font-size:12px;color:var(--tx3)}
-.foot-links{display:flex;gap:24px;font-size:12px;color:var(--tx2)}
-.foot-links a:hover{color:var(--brand-l)}
-
-/* ===== 滚动出现 ===== */
-.rv{opacity:0;transform:translateY(22px);transition:opacity .7s ease,transform .7s ease}
+/* ===== 动效与响应式 ===== */
+.rv{opacity:0;transform:translateY(20px);transition:opacity .65s ease,transform .65s ease}
 .rv.in{opacity:1;transform:none}
-
 @media(max-width:980px){
-  .hero-in,.show,.show-rev{grid-template-columns:1fr;gap:48px}
-  .show-rev .show-txt{order:0}
-  .grid3,.osgrid{grid-template-columns:repeat(2,1fr)}
-  .grid4{grid-template-columns:repeat(2,1fr)}
   .nav-links{display:none}
-  .menu-toggle{display:block;margin-left:auto}
-  .nav-act .btn-ghost{display:none}
+  .hero-in{grid-template-columns:1fr;gap:42px}
+  .hero-visual{max-width:680px;width:100%}
+  .feature-grid{grid-template-columns:repeat(2,1fr)}
+  .explorer{grid-template-columns:1fr}
+  .explorer-nav{position:static;flex-direction:row;overflow:auto;padding-bottom:4px}
+  .explorer-tab{white-space:nowrap}
+  .explorer-tab .idx{display:none}
+  .panel-bullets{grid-template-columns:1fr}
+  .sec-grid{grid-template-columns:repeat(2,1fr)}
+  .os-grid{grid-template-columns:repeat(2,1fr)}
 }
 @media(max-width:640px){
-  .wrap,.nav-in,.strip-in{padding-left:20px;padding-right:20px}
-  .hero{padding:118px 0 70px}
-  .grid3,.osgrid,.grid4{grid-template-columns:1fr}
-  .sec{padding:78px 0}
-  .app-body{height:260px;grid-template-columns:110px 1fr}
-  .ai{display:none}
-  .proto-list{gap:20px}
-  .stats{gap:30px}
+  .wrap,.nav-in{padding-left:18px;padding-right:18px}
+  .nav{gap:0}
+  .nav-act .label{display:none}
+  .nav-act{width:36px;padding:0;justify-content:center}
+  .nav-actions{gap:6px}
+  .hero{padding:112px 0 66px}
+  h1{font-size:37px}
+  .hero-sub{font-size:14.5px}
+  .brand-note{padding:12px}
+  .download-row{gap:8px}
+  .os-btn{flex:1 1 auto;justify-content:center;padding:0 10px;font-size:12px}
+  .app-body{grid-template-columns:1fr;height:274px}
+  .app-side{display:none}
+  .ai-float{display:none}
+  .section{padding:74px 0}
+  .feature-grid,.sec-grid,.os-grid{grid-template-columns:1fr}
+  .explorer-panel{padding:18px}
+  .panel-head h3{font-size:20px}
+  .media-frame{height:250px}
+  .media-note{margin-left:0;width:100%}
+  .stats{gap:26px}
   .foot{flex-direction:column;align-items:flex-start}
 }
 </style>
 </head>
 <body>
 
-<!-- 图标定义 -->
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-<symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="17" rx="2.5"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
-<symbol id="i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l1.9 5.2 5.2 1.9-5.2 1.9L12 16.7l-1.9-5.2L4.9 9.6l5.2-1.9z"/><path d="M18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
-<symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l8 3v6c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10v-6z"/><path d="M9 12l2 2 4-4"/></symbol>
-<symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></symbol>
-<symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A2.5 2.5 0 015.5 4H10l2 2h6.5A2.5 2.5 0 0121 8.5v9a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5z"/></symbol>
-<symbol id="i-tabs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="13" rx="2"/><path d="M6 7V5.5A2.5 2.5 0 018.5 3h9A2.5 2.5 0 0120 5.5V7M2.5 12h19"/></symbol>
-<symbol id="i-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8 2 2-2 2 1.5 1.5-2 2-1.5-1.5-2.5 2.5"/></symbol>
-<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></symbol>
-<symbol id="i-github" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 00-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.36 1.09 2.94.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 015 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0012 2z"/></symbol>
-<symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 17v3h16v-3"/></symbol>
-<symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></symbol>
-<symbol id="i-win" viewBox="0 0 24 24" fill="currentColor"><path d="M2.5 4.8l8-1.1v7.2H2.5zm9.3-1.3L21 2v9.4h-9.2zM2.5 12.9h8v7.3l-8-1.1zm9.3 0H21V22l-9.2-1.3z"/></symbol>
-<symbol id="i-apple" viewBox="0 0 24 24" fill="currentColor"><path d="M16.7 12.5c0-2.7 2.2-4 2.3-4.1-1.2-1.8-3.2-2-3.9-2-1.6-.2-3.2 1-4 1-.8 0-2.1-1-3.5-1-1.8 0-3.5 1.1-4.4 2.7-1.9 3.2-.5 8 1.3 10.6.9 1.3 2 2.7 3.4 2.6 1.4-.1 1.9-.9 3.6-.9 1.6 0 2.1.9 3.5.9 1.5 0 2.4-1.3 3.3-2.6a11 11 0 001.5-3.1 4.8 4.8 0 01-3.1-4.4zM14.3 4.9c.8-1 1.3-2.3 1.2-3.6-1.1 0-2.5.7-3.3 1.7-.7.8-1.3 2.2-1.2 3.4 1.2.1 2.5-.6 3.3-1.5z"/></symbol>
-<symbol id="i-linux" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c-2 0-3.2 1.7-3.2 3.8 0 1.3.2 2.2-.4 3.2C7.3 10.5 6 12.4 6 15.3c0 1.1.2 2 .6 2.8-.9.8-1.4 1.7-1.4 2.7 0 1.2 1 2.2 2.6 2.2h8.4c1.6 0 2.6-1 2.6-2.2 0-1-.5-1.9-1.4-2.7.4-.8.6-1.7.6-2.8 0-2.9-1.3-4.8-2.4-6.3-.6-1-.4-1.9-.4-3.2C15.2 3.7 14 2 12 2zm-1.7 4.1a.9.9 0 110 1.8.9.9 0 010-1.8zm3.4 0a.9.9 0 110 1.8.9.9 0 010-1.8zM12 9.2c.9 0 1.7.5 2.2 1.1-.7.4-1.4.6-2.2.6s-1.5-.2-2.2-.6c.5-.6 1.3-1.1 2.2-1.1zM9.4 13a1 1 0 110 2 1 1 0 010-2zm5.2 0a1 1 0 110 2 1 1 0 010-2z"/></symbol>
-<symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m0 0l-6-6m6 6l-6 6"/></symbol>
+<svg class="icon-defs" aria-hidden="true">
+  <symbol id="i-logo" viewBox="0 0 1024 1024"><path fill="currentColor" d="M929.6 389.12H94.4a24.576 24.576 0 0 0-24.576 24.576v442.24c0 27.072 22.016 49.088 49.152 49.088h786.176a49.088 49.088 0 0 0 49.088-49.152v-442.24a24.576 24.576 0 0 0-24.576-24.512zM368.512 640l-121.6 121.6a24.704 24.704 0 0 1-34.88-34.944l103.424-104.128-103.424-104.192a24.64 24.64 0 1 1 34.88-34.88l121.6 121.6a24.576 24.576 0 0 1 0 34.88z m241.728 142.208H462.848a24.576 24.576 0 1 1 0-49.152h147.392a24.576 24.576 0 0 1 0 49.152z m294.848-663.36H118.912a49.088 49.088 0 0 0-49.152 49.152v147.392c0 13.568 11.008 24.576 24.576 24.576h835.2a24.576 24.576 0 0 0 24.576-24.576V168a49.088 49.088 0 0 0-49.088-49.152zM204.928 266.24a36.864 36.864 0 1 1 0-73.728 36.864 36.864 0 0 1 0 73.728z m98.24 0a36.864 36.864 0 1 1 0-73.728 36.864 36.864 0 0 1 0 73.728z m98.24 0a36.864 36.864 0 1 1 0-73.728 36.864 36.864 0 0 1 0 73.728z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-display" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-vnc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3M7 9h4M7 12h7"/></symbol>
+  <symbol id="i-transfer" viewBox="0 0 24 24"><path d="M7 7h11l-3-3M17 17H6l3 3"/><path d="M18 7v4M6 17v-4"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2.5l1.9 5.2 5.2 1.9-5.2 1.9L12 16.7l-1.9-5.2L4.9 9.6l5.2-1.9z"/><path d="M18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2h6.5A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8 2 2-2 2 1.5 1.5-2 2-1.5-1.5-2.5 2.5"/></symbol>
+  <symbol id="i-tabs" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="13" rx="2"/><path d="M6 7V5.5A2.5 2.5 0 0 1 8.5 3h9A2.5 2.5 0 0 1 20 5.5V7M2.5 12h19"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.5l8 3v6c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10v-6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="i-github" class="solid" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.36 1.09 2.94.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 4v4h4M12 7v5l3 2"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15.5A8.5 8.5 0 0 1 8.5 4a8.5 8.5 0 1 0 11.5 11.5z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 17v3h16v-3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m0 0l-6-6m6 6l-6 6"/></symbol>
+  <symbol id="i-win" viewBox="0 0 24 24"><path fill="currentColor" d="M2.5 4.8l8-1.1v7.2H2.5zm9.3-1.3L21 2v9.4h-9.2zM2.5 12.9h8v7.3l-8-1.1zm9.3 0H21V22l-9.2-1.3z"/></symbol>
+  <symbol id="i-apple" viewBox="0 0 24 24"><path fill="currentColor" d="M16.7 12.5c0-2.7 2.2-4 2.3-4.1-1.2-1.8-3.2-2-3.9-2-1.6-.2-3.2 1-4 1-.8 0-2.1-1-3.5-1-1.8 0-3.5 1.1-4.4 2.7-1.9 3.2-.5 8 1.3 10.6.9 1.3 2 2.7 3.4 2.6 1.4-.1 1.9-.9 3.6-.9 1.6 0 2.1.9 3.5.9 1.5 0 2.4-1.3 3.3-2.6a11 11 0 0 0 1.5-3.1 4.8 4.8 0 0 1-3.1-4.4zM14.3 4.9c.8-1 1.3-2.3 1.2-3.6-1.1 0-2.5.7-3.3 1.7-.7.8-1.3 2.2-1.2 3.4 1.2.1 2.5-.6 3.3-1.5z"/></symbol>
+  <symbol id="i-linux" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2c-2 0-3.2 1.7-3.2 3.8 0 1.3.2 2.2-.4 3.2C7.3 10.5 6 12.4 6 15.3c0 1.1.2 2 .6 2.8-.9.8-1.4 1.7-1.4 2.7 0 1.2 1 2.2 2.6 2.2h8.4c1.6 0 2.6-1 2.6-2.2 0-1-.5-1.9-1.4-2.7.4-.8.6-1.7.6-2.8 0-2.9-1.3-4.8-2.4-6.3-.6-1-.4-1.9-.4-3.2C15.2 3.7 14 2 12 2zm-1.7 4.1a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zm3.4 0a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8zM12 9.2c.9 0 1.7.5 2.2 1.1-.7.4-1.4.6-2.2.6s-1.5-.2-2.2-.6c.5-.6 1.3-1.1 2.2-1.1zM9.4 13a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm5.2 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 17l5-5 4 4 3-3 4 4"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
-<!-- 导航 -->
 <nav class="nav">
   <div class="nav-in">
-    <a href="#top" class="logo">
-      <span class="logo-mark"><svg><use href="#i-terminal"/></svg></span>
-      NovoTerminal
-    </a>
+    <a href="#top" class="brand"><span class="brand-mark"><svg class="icon"><use href="#i-logo"/></svg></span>NovoTerminal</a>
     <div class="nav-links">
-      <a href="#features">功能特性</a>
-      <a href="#showcase">产品预览</a>
-      <a href="#security">安全设计</a>
-      <a href="#download">下载</a>
-      <a href="#opensource">开源</a>
+      <a href="#features">功能特性</a><a href="#demo">功能演示</a><a href="#security">安全设计</a><a href="#download">下载</a>
     </div>
-    <div class="nav-act">
-      <a class="btn btn-ghost" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank"><svg><use href="#i-github"/></svg> GitHub</a>
-      <a class="btn btn-primary" href="#download"><svg><use href="#i-down"/></svg> 免费下载</a>
-      <button class="menu-toggle" aria-label="菜单"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <div class="nav-actions">
+      <button class="nav-act" id="changelogBtn" title="读取 GitHub Releases"><svg class="icon"><use href="#i-history"/></svg><span class="label">更新日志</span></button>
+      <a class="nav-act icon-only" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank" rel="noopener" title="GitHub 仓库" aria-label="GitHub 仓库"><svg class="icon solid"><use href="#i-github"/></svg></a>
+      <a class="nav-act" href="https://github.com/xuyan-bo/NovoTerminal#readme" target="_blank" rel="noopener" title="使用文档（README）"><svg class="icon"><use href="#i-doc"/></svg><span class="label">文档</span></a>
+      <button class="nav-act icon-only theme-btn" id="themeBtn" title="切换明暗主题" aria-label="切换明暗主题"><svg class="icon icon-sun"><use href="#i-sun"/></svg><svg class="icon icon-moon"><use href="#i-moon"/></svg></button>
     </div>
   </div>
 </nav>
 
-<!-- Hero -->
+<div class="drawer-mask" id="drawerMask"></div>
+<aside class="changelog" id="changelogDrawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div>
+      <h3><svg class="icon"><use href="#i-history"/></svg>更新日志</h3>
+      <p>实时读取 GitHub Releases · xuyan-bo/NovoTerminal</p>
+    </div>
+    <button class="drawer-close" id="drawerClose" aria-label="关闭更新日志"><svg class="icon"><use href="#i-close"/></svg></button>
+  </div>
+  <div class="release-list" id="releaseList"></div>
+</aside>
+
 <header class="hero" id="top">
-  <div class="hero-bg"></div><div class="hero-grid"></div>
+  <div class="hero-grid"></div>
   <div class="wrap hero-in">
     <div class="hero-copy">
-      <div class="badge"><i></i> v1.0.0 现已发布 · 开源免费</div>
-      <h1>一个终端，<br>管理你的<span class="grad">所有服务器</span></h1>
+      <span class="badge"><i></i> v1.0.0 已发布 · Apache-2.0 开源</span>
+      <h1>一个终端，<br>管理你的<em>所有服务器</em></h1>
       <p class="hero-sub">SSH、RDP、VNC、SFTP 统一接入。内置 AI 运维助手与服务器监控面板，资产与凭证本地加密管理。把与服务器有关的一切，交给 NovoTerminal。</p>
-      <div class="hero-btns">
-        <a class="btn btn-primary btn-lg" href="#download"><svg><use href="#i-down"/></svg> 下载桌面版</a>
-        <a class="btn btn-ghost btn-lg" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank"><svg><use href="#i-github"/></svg> 在 GitHub 查看</a>
+
+      <div class="brand-note">
+        <div class="brand-logo"><svg class="icon"><use href="#i-logo"/></svg></div>
+        <div>
+          <h3>产品图标说明</h3>
+          <p>蓝色终端窗口是统一入口，<span class="mono">&gt;_</span> 提示符代表可编程的运维能力；四个图标对应四种连接方式，悬停可查看说明。</p>
+          <div class="proto-mini">
+            <span title="SSH：加密终端会话，支持自定义配色与跳板机"><svg class="icon"><use href="#i-terminal"/></svg>SSH</span>
+            <span title="RDP：Windows 远程桌面，内置与外部引擎可选"><svg class="icon"><use href="#i-display"/></svg>RDP</span>
+            <span title="VNC：Linux 共享桌面，基于 noVNC"><svg class="icon"><use href="#i-vnc"/></svg>VNC</span>
+            <span title="SFTP：文件传输、在线编辑与多服务器页签"><svg class="icon"><use href="#i-transfer"/></svg>SFTP</span>
+          </div>
+        </div>
       </div>
-      <div class="hero-note">
-        <svg><use href="#i-check"/></svg>
-        Windows · macOS · Linux 　|　 支持 x64 与 arm64 　|　 Apache-2.0 开源
+
+      <div class="download-row">
+        <a class="os-btn main" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener"><svg class="icon solid"><use href="#i-win"/></svg>Windows</a>
+        <a class="os-btn" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener"><svg class="icon solid"><use href="#i-apple"/></svg>macOS</a>
+        <a class="os-btn" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener"><svg class="icon solid"><use href="#i-linux"/></svg>Linux</a>
       </div>
+      <div class="hero-hint"><svg class="icon"><use href="#i-check"/></svg> x64 / arm64 全平台 · 免费下载 · 无需额外配置</div>
     </div>
-    <div class="hero-visual">
-      <div class="app">
-        <div class="app-bar"><div class="dots"><i></i><i></i><i></i></div><div class="ttl">NovoTerminal</div><div style="width:52px"></div></div>
-        <div class="app-tabs">
-          <div class="at on"><span class="pt">SSH</span> prod-web-01</div>
-          <div class="at"><span class="pt sftp">SFTP</span> prod-db-02</div>
-          <div class="at">+</div>
+
+    <div class="hero-visual" id="heroVisual">
+      <div class="app-window">
+        <div class="app-bar"><div class="dots"><i></i><i></i><i></i></div><div class="title">NovoTerminal — prod-web-01</div></div>
+        <div class="proto-tabs">
+          <button class="proto-tab active" data-pane="ssh"><svg class="icon"><use href="#i-terminal"/></svg>SSH</button>
+          <button class="proto-tab" data-pane="rdp"><svg class="icon"><use href="#i-display"/></svg>RDP</button>
+          <button class="proto-tab" data-pane="vnc"><svg class="icon"><use href="#i-vnc"/></svg>VNC</button>
+          <button class="proto-tab" data-pane="sftp"><svg class="icon"><use href="#i-transfer"/></svg>SFTP</button>
         </div>
         <div class="app-body">
-          <div class="side">
-            <div class="g">个人资产</div>
-            <div class="it on">▾ 生产环境</div>
-            <div class="it sub"><span class="d"></span> prod-web-01</div>
-            <div class="it sub"><span class="d"></span> prod-db-02</div>
-            <div class="it sub"><span class="d y"></span> prod-cache</div>
-            <div class="g" style="margin-top:14px">测试环境</div>
-            <div class="it">▸ 云服务器</div>
-            <div class="it">▸ 本机</div>
-            <div class="it">▸ NAS 设备</div>
+          <div class="app-side">
+            <div class="group">个人资产</div>
+            <div class="item on">▾ 生产环境</div>
+            <div class="item sub"><span class="dot"></span>prod-web-01</div>
+            <div class="item sub"><span class="dot"></span>prod-db-02</div>
+            <div class="item sub"><span class="dot warn"></span>prod-cache</div>
+            <div class="group" style="margin-top:14px">测试环境</div>
+            <div class="item">▸ 云服务器</div>
+            <div class="item">▸ 本机</div>
+            <div class="item">▸ NAS 设备</div>
           </div>
-          <div class="term">
-            <div class="ln"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> systemctl status nginx</div>
-            <div class="ln"><span class="ok">●</span> nginx.service — A high performance web server</div>
-            <div class="ln">　 Loaded: loaded (<span class="c">/lib/systemd/system/nginx.service</span>)</div>
-            <div class="ln">　 Active: <span class="ok">active (running)</span> since Mon 2026-12-01</div>
-            <div class="ln">　 Main PID: 2841 (nginx)</div>
-            <div class="ln">　 Tasks: 12</div>
-            <div class="ln">　 Memory: 18.4M</div>
-            <div class="ln"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> tail -f /var/log/nginx/access.log</div>
-            <div class="ln"><span class="c">192.168.1.20 — GET /api/health 200 12ms</span></div>
-            <div class="ln"><span class="c">192.168.1.31 — GET / 200 8ms</span></div>
-            <div class="ln"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> <span style="display:inline-block;width:6px;height:12px;background:#409EFF;vertical-align:-2px"></span></div>
+          <div class="app-main">
+            <div class="pane active" data-pane="ssh">
+              <div class="term-line" style="animation-delay:.05s"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> systemctl status nginx</div>
+              <div class="term-line" style="animation-delay:.18s"><span class="ok">●</span> nginx.service — A high performance web server</div>
+              <div class="term-line" style="animation-delay:.31s">　 Loaded: loaded (<span class="c">/lib/systemd/system/nginx.service</span>)</div>
+              <div class="term-line" style="animation-delay:.44s">　 Active: <span class="p">active (running)</span> since Mon 2026-12-01</div>
+              <div class="term-line" style="animation-delay:.57s">　 Main PID: 2841 (nginx)</div>
+              <div class="term-line" style="animation-delay:.70s">　 Memory: 18.4M</div>
+              <div class="term-line" style="animation-delay:.83s"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> tail -f /var/log/nginx/access.log</div>
+              <div class="term-line" style="animation-delay:.96s"><span class="c">192.168.1.20 — GET /api/health 200 12ms</span></div>
+              <div class="term-line" style="animation-delay:1.09s"><span class="p">➜</span> <b>prod-web-01</b> <span class="c">~</span> <span class="cursor"></span></div>
+            </div>
+            <div class="pane" data-pane="rdp">
+              <div class="desktop-mock">
+                <div class="win-tile"><b>IronRDP 内置引擎</b><span>WASM</span></div>
+                <div class="win-tile"><b>prod-win-01</b><span>192.168.1.30</span></div>
+                <div class="win-tile"><b>分辨率自适应</b><span>1920 × 1080</span></div>
+                <div class="win-tile"><b>外部客户端</b><span>mstsc / wfreerdp</span></div>
+              </div>
+            </div>
+            <div class="pane" data-pane="vnc">
+              <div class="desktop-mock">
+                <div class="win-tile"><b>noVNC 共享桌面</b><span>Live</span></div>
+                <div class="win-tile"><b>ubuntu-dev-02</b><span>5900</span></div>
+                <div class="win-tile"><b>高级参数</b><span>可配置</span></div>
+                <div class="win-tile"><b>剪贴板与输入</b><span>已同步</span></div>
+              </div>
+            </div>
+            <div class="pane" data-pane="sftp">
+              <div class="file-line head"><span>名称</span><span>大小</span><span>时间</span></div>
+              <div class="file-line"><span class="nm"><i class="fi d">D</i>/var/www</span><span>—</span><span>12-01</span></div>
+              <div class="file-line"><span class="nm"><i class="fi i">JS</i>app.bundle.js</span><span>1.8 MB</span><span>12-02</span></div>
+              <div class="file-line"><span class="nm"><i class="fi f">C</i>nginx.conf</span><span>3 KB</span><span>11-28</span></div>
+              <div class="file-line"><span class="nm"><i class="fi i">L</i>access.log</span><span>12.4 MB</span><span>12-04</span></div>
+              <div class="q-progress">access.log → 本地<div class="track"><i></i></div></div>
+            </div>
           </div>
         </div>
-        <div class="app-foot"><span>SSH · prod-web-01 · 已连接 00:42:18</span><span>UTF-8 　|　 1× 　|　 深色主题</span></div>
       </div>
-      <div class="ai">
-        <div class="ai-h"><i></i> AI 运维助手</div>
-        <div class="ai-b">
-          <div class="q">帮我检查一下 nginx 是否正常</div>
-          <div class="a">服务处于 <b>active (running)</b> 状态，内存占用 18.4M，最近请求均返回 200。未发现异常。</div>
-        </div>
+      <div class="ai-float">
+        <div class="h"><i></i> AI 运维助手</div>
+        <div class="b">帮我检查一下 nginx 是否正常<div>服务处于 <b>active (running)</b>，内存 18.4M，最近请求均返回 200，未发现异常。</div><div class="typing"><i></i><i></i><i></i></div></div>
       </div>
     </div>
   </div>
 </header>
 
-<!-- 协议支持 -->
 <div class="strip">
   <div class="wrap strip-in">
     <div class="strip-label">一套工具 · 四种协议</div>
-    <div class="proto-list">
-      <span>SSH</span><span>RDP</span><span>VNC</span><span>SFTP</span>
-      <span style="color:#4E5A70;font-weight:500">更多协议持续加入中</span>
+    <div class="proto-items">
+      <div class="proto-item"><svg class="icon"><use href="#i-terminal"/></svg>SSH <small>终端 / 跳板机</small></div>
+      <div class="proto-item"><svg class="icon"><use href="#i-display"/></svg>RDP <small>远程桌面</small></div>
+      <div class="proto-item"><svg class="icon"><use href="#i-vnc"/></svg>VNC <small>共享桌面</small></div>
+      <div class="proto-item"><svg class="icon"><use href="#i-transfer"/></svg>SFTP <small>文件管理</small></div>
     </div>
   </div>
 </div>
 
-<!-- 功能 -->
-<section class="sec features" id="features">
+<section class="section" id="features">
   <div class="wrap">
     <div class="sec-head rv">
       <div class="eyebrow">CORE FEATURES</div>
       <h2>服务器相关工作，一个工具搞定</h2>
       <p>从资产连接到文件传输，从实时监控到智能运维，把散落的工具收拢到一处。</p>
     </div>
-    <div class="grid3">
-      <div class="card rv">
-        <div class="ico"><svg><use href="#i-terminal"/></svg></div>
-        <h3>多协议统一接入</h3>
-        <p>SSH 终端、RDP 远程桌面、VNC 共享桌面与 SFTP 文件管理，共用一套资产与凭证体系，连接配置一次搞定。</p>
-        <span class="tag">SSH / RDP / VNC / SFTP</span>
-      </div>
-      <div class="card rv">
-        <div class="ico"><svg><use href="#i-spark"/></svg></div>
-        <h3>会思考的 AI 助手</h3>
-        <p>SSH 会话内置 Agent 运维助手，兼容 OpenAI 标准协议供应商，也支持 Ollama 等本地模型，问一句就能看懂服务器状态。</p>
-        <span class="tag">AI Agent · 本地模型可选</span>
-      </div>
-      <div class="card rv">
-        <div class="ico"><svg><use href="#i-chart"/></svg></div>
-        <h3>服务器监控面板</h3>
-        <p>主机资源占用、运行状态实时可视化，配合终端同屏查看，排查问题时不用在多个窗口之间来回切换。</p>
-        <span class="tag">实时指标 · 同屏协作</span>
-      </div>
-      <div class="card rv">
-        <div class="ico"><svg><use href="#i-folder"/></svg></div>
-        <h3>资产树与分组管理</h3>
-        <p>按业务自由建立多级分组，资产与分组拖拽排序，几台机器到几百台资源都能保持清晰有序。</p>
-        <span class="tag">多级分组 · 拖拽排序</span>
-      </div>
-      <div class="card rv">
-        <div class="ico"><svg><use href="#i-key"/></svg></div>
-        <h3>凭证加密管理</h3>
-        <p>账号密码与私钥集中维护，资产直接引用。查看或修改需通过系统身份认证，凭据加密落库。</p>
-        <span class="tag">系统认证 · 加密存储</span>
-      </div>
-      <div class="card rv">
-        <div class="ico"><svg><use href="#i-tabs"/></svg></div>
-        <h3>百变页签栏</h3>
-        <p>浏览器式页签管理，任意页签可拖出为独立窗口，多块屏幕协同工作时顺手得像在用浏览器。</p>
-        <span class="tag">多窗口 · 多屏协同</span>
-      </div>
+    <div class="feature-grid">
+      <div class="feature-card rv"><div class="ficon"><svg class="icon"><use href="#i-terminal"/></svg></div><h3>多协议统一接入</h3><p>SSH、RDP、VNC、SFTP 共用一套资产与凭证体系，连接参数按访问方式独立配置，一次维护，随时重连。</p><span class="tag">SSH / RDP / VNC / SFTP</span></div>
+      <div class="feature-card rv"><div class="ficon"><svg class="icon"><use href="#i-spark"/></svg></div><h3>会思考的 AI 助手</h3><p>SSH 会话内置 Agent 运维助手，兼容 OpenAI 标准协议供应商，也支持 Ollama 等本地模型，自然语言即可查询服务器状态。</p><span class="tag">AI Agent · 本地模型可选</span></div>
+      <div class="feature-card rv"><div class="ficon"><svg class="icon"><use href="#i-chart"/></svg></div><h3>服务器监控面板</h3><p>CPU、内存、磁盘与网络指标实时可视化，与终端同屏展示，排查问题时无需在多个窗口之间来回切换。</p><span class="tag">实时指标 · 同屏协作</span></div>
+      <div class="feature-card rv"><div class="ficon"><svg class="icon"><use href="#i-folder"/></svg></div><h3>资产树与分组管理</h3><p>按业务自由建立多级分组，资产与分组均可拖拽排序。首页提供资产统计与最近连接，一键回到常用主机。</p><span class="tag">多级分组 · 拖拽排序</span></div>
+      <div class="feature-card rv"><div class="ficon"><svg class="icon"><use href="#i-key"/></svg></div><h3>凭证加密管理</h3><p>账号密码与私钥集中维护，资产直接引用。查看或修改需通过系统身份认证，凭据加密落库，不落明文。</p><span class="tag">系统认证 · 加密存储</span></div>
+      <div class="feature-card rv"><div class="ficon"><svg class="icon"><use href="#i-tabs"/></svg></div><h3>百变页签栏</h3><p>浏览器式页签管理，任意会话页签可拖出为独立窗口，支持跨窗口搬运、复制与合并，多屏协作顺手自然。</p><span class="tag">多窗口 · 多屏协同</span></div>
     </div>
   </div>
 </section>
 
-<!-- 产品预览 -->
-<section class="sec" id="showcase">
+<section class="section section-alt" id="demo">
   <div class="wrap">
-    <div class="show rv">
-      <div class="show-txt">
-        <div class="eyebrow">SMART OPS</div>
-        <h2>边操作，边思考</h2>
-        <p>终端不再只是输入命令的窗口。AI 助手与监控面板就贴在会话旁边，看指标、问问题、执行操作在同一视野内完成。</p>
-        <div class="plist">
-          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>内置 Agent 助手，自然语言查询服务器状态</span></div>
-          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>CPU / 内存 / 磁盘等指标实时可视化</span></div>
-          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>兼容 OpenAI 标准供应商与 Ollama 本地模型</span></div>
-          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>自定义终端配色与多种内置字体</span></div>
+    <div class="sec-head rv">
+      <div class="eyebrow">INTERACTIVE TOUR</div>
+      <h2>逐个功能，看清楚再下载</h2>
+      <p>点击左侧功能切换讲解；演示区支持真实截图与 GIF 动图两种素材，方便后续替换为产品录屏。</p>
+    </div>
+    <div class="explorer">
+      <div class="explorer-nav" id="explorerNav"></div>
+      <div class="explorer-panel">
+        <div class="panel-head"><h3 id="panelTitle"></h3><p id="panelLead"></p></div>
+        <ul class="panel-bullets" id="panelBullets"></ul>
+        <div class="media-toolbar">
+          <button class="media-tab active" data-media="image"><svg class="icon"><use href="#i-image"/></svg>截图演示</button>
+          <button class="media-tab" data-media="gif"><svg class="icon"><use href="#i-play"/></svg>GIF 动图</button>
+          <span class="media-note" id="mediaNote"></span>
         </div>
-      </div>
-      <div class="screen">
-        <div class="screen-bar"><div class="dots"><i></i><i></i><i></i></div><span>SSH · prod-web-01 · 监控与 AI 助手</span></div>
-        <div class="screen-body">
-          <div class="meter">
-            <h4>系统资源</h4>
-            <div class="mrow"><div class="l"><span>CPU 使用率</span><b>32%</b></div><div class="track"><i style="width:32%"></i></div></div>
-            <div class="mrow"><div class="l"><span>内存</span><b>4.2 / 16 GB</b></div><div class="track"><i class="g" style="width:26%"></i></div></div>
-            <div class="mrow"><div class="l"><span>磁盘</span><b>68%</b></div><div class="track"><i class="p" style="width:68%"></i></div></div>
-            <h4 style="margin-top:24px">网络流量</h4>
-            <div class="chart">
-              <i style="height:28%"></i><i style="height:42%"></i><i style="height:35%"></i><i style="height:58%"></i><i style="height:48%"></i><i style="height:72%"></i><i style="height:55%"></i><i style="height:64%"></i><i style="height:40%"></i><i style="height:78%"></i><i style="height:60%"></i><i style="height:52%"></i><i style="height:70%"></i><i style="height:45%"></i><i style="height:62%"></i><i style="height:38%"></i>
+        <div class="media-frame">
+          <img id="mediaImage" src="../screenshots/ssh-1.png" alt="功能截图">
+          <div class="gif-stage" id="gifStage">
+            <div class="gif-fallback">
+              <div class="orbit"><i></i></div>
+              <h4>GIF 动图演示位</h4>
+              <p>将录屏导出为 <code id="gifPath">assets/demo-ssh.gif</code> 放入原型目录后，切换「GIF 动图」即可自动播放。</p>
             </div>
-          </div>
-          <div class="ai-full">
-            <div class="h"><i style="width:7px;height:7px;border-radius:2px;background:linear-gradient(135deg,#409EFF,#A78BFA);transform:rotate(45deg)"></i> AI 运维助手</div>
-            <div class="msg u">磁盘占用怎么样？</div>
-            <div class="msg a">根分区使用率 <b>68%</b>，其中 /var/log 占 12G。建议清理 30 天前的日志，需要我给出命令吗？</div>
-            <div class="typing"><i></i><i></i><i></i></div>
+            <img id="mediaGif" alt="GIF 功能演示">
           </div>
         </div>
       </div>
@@ -449,104 +600,61 @@ footer{border-top:1px solid var(--line);padding:38px 0;background:var(--bg)}
   </div>
 </section>
 
-<!-- SFTP 预览 -->
-<section class="sec" style="padding-top:20px">
-  <div class="wrap">
-    <div class="show show-rev rv">
-      <div class="show-txt">
-        <div class="eyebrow">FILE TRANSFER</div>
-        <h2>文件管理，同样顺手</h2>
-        <p>SFTP 面板支持在线编辑、文件与文件夹传输，目标服务器多页签管理。拖进去就能传，进度一目了然。</p>
-        <div class="plist">
-          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>在线编辑远端文件，改完直接保存</span></div>
-          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>文件与文件夹拖拽上传下载</span></div>
-          <div class="pli"><i><svg><use href="#i-check"/></svg></i><span>多目标服务器并行页签</span></div>
-        </div>
-      </div>
-      <div class="screen">
-        <div class="screen-bar"><div class="dots"><i></i><i></i><i></i></div><span>SFTP · prod-web-01 · 传输队列</span></div>
-        <div class="screen-body" style="grid-template-columns:1fr">
-          <div class="filegrid">
-            <div class="fr head"><span>名称</span><span>大小</span><span>修改时间</span></div>
-            <div class="fr"><span class="nm"><i class="fi d">D</i> /var/www</span><span>—</span><span>12-01</span></div>
-            <div class="fr"><span class="nm"><i class="fi i">H</i> index.html</span><span>24 KB</span><span>12-02</span></div>
-            <div class="fr"><span class="nm"><i class="fi i">JS</i> app.bundle.js</span><span>1.8 MB</span><span>12-02</span></div>
-            <div class="fr"><span class="nm"><i class="fi f">C</i> nginx.conf</span><span>3 KB</span><span>11-28</span></div>
-            <div class="fr"><span class="nm"><i class="fi i">L</i> access.log</span><span>12.4 MB</span><span>12-04</span></div>
-          </div>
-          <div class="qbar">
-            <div class="r"><span>app.bundle.js → 本地</span><b>完成 100%</b></div>
-            <div class="track"><i class="g" style="width:100%"></i></div>
-            <div class="r" style="margin:10px 0 8px"><span>access.log → 本地</span><b>传输中 62%</b></div>
-            <div class="track"><i style="width:62%"></i></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- 安全 -->
-<section class="sec sec-2" id="security">
+<section class="section" id="security">
   <div class="wrap">
     <div class="sec-head rv">
       <div class="eyebrow">PRIVACY FIRST</div>
       <h2>数据留在你自己的机器上</h2>
-      <p>资产、凭证与会话记录全部本地存储，不经过任何第三方服务器。</p>
+      <p>资产、凭证与会话记录全部本地存储，连接直连目标主机，不经过第三方中转。</p>
     </div>
-    <div class="grid4">
-      <div class="scard rv"><div class="ico"><svg><use href="#i-shield"/></svg></div><h4>凭据加密落库</h4><p>密码与私钥加密保存，查看编辑需系统级身份认证。</p></div>
-      <div class="scard rv"><div class="ico"><svg><use href="#i-key"/></svg></div><h4>日志自动脱敏</h4><p>所有操作可追溯，敏感字段绝不写入日志文件。</p></div>
-      <div class="scard rv"><div class="ico"><svg><use href="#i-globe"/></svg></div><h4>本地优先架构</h4><p>连接直连目标主机，资产数据不出本机。</p></div>
-      <div class="scard rv"><div class="ico"><svg><use href="#i-spark"/></svg></div><h4>模型由你决定</h4><p>AI 助手可接自建服务或本地模型，无需上交数据。</p></div>
+    <div class="sec-grid">
+      <div class="sec-card rv"><div class="ico"><svg class="icon"><use href="#i-key"/></svg></div><h4>凭据加密落库</h4><p>密码与私钥加密保存，查看编辑需系统级身份认证。</p></div>
+      <div class="sec-card rv"><div class="ico"><svg class="icon"><use href="#i-shield"/></svg></div><h4>日志自动脱敏</h4><p>连接、IPC 与传输全程可追溯，敏感字段不写入日志。</p></div>
+      <div class="sec-card rv"><div class="ico"><svg class="icon"><use href="#i-terminal"/></svg></div><h4>本地优先架构</h4><p>连接直连目标主机，资产数据不出本机。</p></div>
+      <div class="sec-card rv"><div class="ico"><svg class="icon"><use href="#i-spark"/></svg></div><h4>模型由你决定</h4><p>AI 助手可接自建服务或本地模型，无需上交数据。</p></div>
     </div>
   </div>
 </section>
 
-<!-- 下载 -->
-<section class="sec dl" id="download">
+<section class="section download" id="download">
   <div class="wrap">
     <div class="sec-head rv">
       <div class="eyebrow">GET STARTED</div>
       <h2>选一个平台，开始使用</h2>
-      <p>完全免费，开源可审计。下载安装包即可运行，无需额外配置。</p>
+      <p>完全免费，开源可审计。下载安装包即可运行，三平台均提供多种架构与格式。</p>
     </div>
-    <div class="osgrid">
-      <div class="os rv">
-        <div class="oico"><svg><use href="#i-win"/></svg></div>
-        <h3>Windows</h3>
-        <div class="meta">Windows 10 及以上 · NSIS / ZIP</div>
-        <a class="btn btn-primary" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-down"/></svg> 下载 Windows 版</a>
+    <div class="os-grid">
+      <div class="os-card rv">
+        <div class="oico"><svg class="icon solid"><use href="#i-win"/></svg></div>
+        <h3>Windows</h3><div class="meta">Windows 10 及以上 · NSIS / ZIP</div>
+        <a class="os-btn main" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener"><svg class="icon"><use href="#i-download"/></svg>下载 Windows 版</a>
         <div class="arch">x64 · arm64</div>
       </div>
-      <div class="os rv">
+      <div class="os-card rv">
         <span class="rec">推荐</span>
-        <div class="oico"><svg><use href="#i-apple"/></svg></div>
-        <h3>macOS</h3>
-        <div class="meta">macOS 11 及以上 · DMG / ZIP / PKG</div>
-        <a class="btn btn-primary" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-down"/></svg> 下载 macOS 版</a>
+        <div class="oico"><svg class="icon solid"><use href="#i-apple"/></svg></div>
+        <h3>macOS</h3><div class="meta">macOS 11 及以上 · DMG / ZIP / PKG</div>
+        <a class="os-btn main" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener"><svg class="icon"><use href="#i-download"/></svg>下载 macOS 版</a>
         <div class="arch">Apple Silicon · Intel · Universal</div>
       </div>
-      <div class="os rv">
-        <div class="oico"><svg><use href="#i-linux"/></svg></div>
-        <h3>Linux</h3>
-        <div class="meta">主流发行版 · DEB / RPM / AppImage</div>
-        <a class="btn btn-primary" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-down"/></svg> 下载 Linux 版</a>
+      <div class="os-card rv">
+        <div class="oico"><svg class="icon solid"><use href="#i-linux"/></svg></div>
+        <h3>Linux</h3><div class="meta">主流发行版 · DEB / RPM / AppImage / tar.xz</div>
+        <a class="os-btn main" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener"><svg class="icon"><use href="#i-download"/></svg>下载 Linux 版</a>
         <div class="arch">x64 · arm64</div>
       </div>
     </div>
   </div>
 </section>
 
-<!-- 结尾 CTA -->
-<section class="end" id="opensource">
-  <div class="wrap end-in rv">
+<section class="cta" id="opensource">
+  <div class="wrap cta-in rv">
     <div class="eyebrow">OPEN SOURCE</div>
     <h2>开源、免费、持续进化</h2>
     <p>Apache-2.0 协议开源。欢迎提 Issue、贡献代码，或者只是 star 一下。</p>
-    <div class="end-btns">
-      <a class="btn btn-primary btn-lg" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank"><svg><use href="#i-github"/></svg> 访问 GitHub 仓库</a>
-      <a class="btn btn-ghost btn-lg" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank"><svg><use href="#i-arrow"/></svg> 查看全部版本</a>
+    <div class="cta-btns">
+      <a class="os-btn main" href="https://github.com/xuyan-bo/NovoTerminal" target="_blank" rel="noopener"><svg class="icon solid"><use href="#i-github"/></svg>访问 GitHub 仓库</a>
+      <a class="os-btn" href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener"><svg class="icon"><use href="#i-history"/></svg>查看全部版本</a>
     </div>
     <div class="stats">
       <div class="stat"><b>4</b><span>访问协议</span></div>
@@ -559,32 +667,285 @@ footer{border-top:1px solid var(--line);padding:38px 0;background:var(--bg)}
 
 <footer>
   <div class="wrap foot">
-    <div class="foot-l">
-      <a href="#top" class="logo"><span class="logo-mark"><svg><use href="#i-terminal"/></svg></span>NovoTerminal</a>
+    <div>
+      <a href="#top" class="brand"><span class="brand-mark"><svg class="icon"><use href="#i-logo"/></svg></span>NovoTerminal</a>
       <p>© 2026 NovoTerminal · Apache-2.0 License</p>
     </div>
     <div class="foot-links">
-      <a href="https://github.com/xuyan-bo/NovoTerminal" target="_blank">GitHub</a>
-      <a href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank">Releases</a>
-      <a href="#features">功能</a>
+      <a href="https://github.com/xuyan-bo/NovoTerminal" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/xuyan-bo/NovoTerminal/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/xuyan-bo/NovoTerminal#readme" target="_blank" rel="noopener">文档</a>
       <a href="#download">下载</a>
     </div>
   </div>
 </footer>
 
 <script>
-const io=new IntersectionObserver((es)=>{es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12});
-document.querySelectorAll('.rv').forEach((el,i)=>{el.style.transitionDelay=(i%3*70)+'ms';io.observe(el)});
-document.querySelector('.menu-toggle').addEventListener('click',()=>{
-  let m=document.querySelector('.mobile-menu');
-  if(!m){
-    m=document.createElement('div');m.className='mobile-menu';
-    m.style.cssText='position:fixed;top:68px;left:0;right:0;background:#0D121D;border-bottom:1px solid rgba(255,255,255,.08);padding:14px 20px;z-index:49;display:flex;flex-direction:column;gap:14px';
-    m.innerHTML='<a href="#features">功能特性</a><a href="#showcase">产品预览</a><a href="#security">安全设计</a><a href="#download">下载</a><a href="#opensource">开源</a>';
-    m.querySelectorAll('a').forEach(a=>a.style.cssText='color:#9AA6BC;font-size:14px');
-    m.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>m.remove()));
-    document.body.appendChild(m);
-  }else{m.remove()}
+const REPO = 'xuyan-bo/NovoTerminal';
+const RELEASES_URL = 'https://github.com/' + REPO + '/releases';
+
+const fallbackReleases = [{
+  tag_name: 'v1.0.0',
+  name: 'v1.0.0',
+  html_url: RELEASES_URL + '/tag/v1.0.0',
+  published_at: '2026-11-05T00:00:00Z',
+  body: '访问协议\r\n- SSH：xterm.js 终端，自定义配色、监控面板、Agent 运维助手、ProxyJump\r\n- RDP：内置 IronRDP（WASM）与 mstsc / wfreerdp 外部客户端\r\n- VNC：noVNC 共享桌面，支持高级参数\r\n- SFTP：双栏文件面板、传输队列、在线编辑与多服务器页签\r\n\r\n资产与凭证\r\n- 多级分组与资产树，支持拖拽排序\r\n- 账号密码与私钥两类凭证，引用即用，加密落库\r\n\r\n界面与个性化\r\n- 明暗双主题、中英文双语、多种内置字体\r\n- 浏览器式页签栏，会话可拖出为独立窗口\r\n\r\n安全与可运维\r\n- 系统身份认证、日志脱敏、备份导出与导入\r\n\r\nAI 助手\r\n- 兼容 OpenAI 标准供应商，支持 Ollama 等本地模型'
+}];
+
+const demos = [
+  {
+    id: 'ssh', icon: 'i-terminal', title: 'SSH 终端 · 把命令和上下文放在一屏',
+    lead: '基于 xterm.js 与 ssh2，支持自定义终端配色、字体、查找与右键操作面板，ProxyJump 跳板机可直接写入访问方式。',
+    bullets: ['自定义调色盘与多种内置字体', '终端查找、右键菜单与全屏支持', 'ProxyJump 跳板机配置', 'Telnet 复用同一套终端体验'],
+    image: '../screenshots/ssh-1.png', gif: 'assets/demo-ssh.gif'
+  },
+  {
+    id: 'monitor', icon: 'i-chart', title: '监控面板 · 指标与会话同屏',
+    lead: 'SSH 会话侧边可展开服务器监控面板，CPU、内存、磁盘和网络变化实时可视化，与终端操作共享同一视野。',
+    bullets: ['CPU / 内存 / 磁盘实时指标', '网络流量趋势图', '与终端、AI 助手同屏协作', '无需切换到额外监控工具'],
+    image: '../screenshots/ssh-2.png', gif: 'assets/demo-monitor.gif'
+  },
+  {
+    id: 'ai', icon: 'i-spark', title: 'AI 运维助手 · 用自然语言问服务器',
+    lead: 'Agent 助手可读取当前会话上下文，给出诊断建议；兼容 OpenAI 标准协议供应商，也支持 Ollama 等本地模型。',
+    bullets: ['自然语言查询服务器状态', '审批式文件读写工具', 'API Key 仅经加密存储与宿主窗口', '本地模型可选，数据不外流'],
+    image: '../screenshots/ssh-3.png', gif: 'assets/demo-ai.gif'
+  },
+  {
+    id: 'rdp', icon: 'i-display', title: 'RDP 远程桌面 · 内置与外部引擎自选',
+    lead: '内置 IronRDP（WASM）引擎，无需额外客户端；也可按平台选择 mstsc、wfreerdp 或 wfreerdp 外部程序。',
+    bullets: ['内置 IronRDP 引擎', 'mstsc / wfreerdp 外部客户端', '分辨率与高级参数按资产配置', 'Windows 桌面会话与 SSH 共用资产管理'],
+    image: '../screenshots/rdp-1.png', gif: 'assets/demo-rdp.gif'
+  },
+  {
+    id: 'vnc', icon: 'i-vnc', title: 'VNC 共享桌面 · Linux 图形界面直达',
+    lead: '基于 noVNC 连接 Linux 共享桌面，支持高级参数配置，适合图形化安装、桌面演示与远程协助场景。',
+    bullets: ['noVNC 浏览器内核', '高级参数独立配置', '剪贴板与输入同步', '连接生命周期按窗口归属回收'],
+    image: '../screenshots/vnc-1.png', gif: 'assets/demo-vnc.gif'
+  },
+  {
+    id: 'sftp', icon: 'i-transfer', title: 'SFTP 文件管理 · 上传下载与在线编辑',
+    lead: '本机与远端双栏面板，支持列排序、多选框选、文件与文件夹传输、进度暂停取消与覆盖策略，并可在线查看编辑远端文件。',
+    bullets: ['双栏文件面板与拖拽传输', '传输队列：进度 / 暂停 / 取消 / 覆盖', '在线查看与编辑远端文件', '多目标服务器页签并行管理'],
+    image: '../screenshots/sftp.png', gif: 'assets/demo-sftp.gif'
+  },
+  {
+    id: 'assets', icon: 'i-folder', title: '资产与凭证 · 从一台到几百台都清楚',
+    lead: '多级自定义分组与资产树支持拖拽排序；凭证分账号密码与私钥两类，查看编辑需要系统认证，加密后落库。',
+    bullets: ['多级分组与资产树拖拽排序', '访问方式按协议分别配置', '密码与私钥两类凭证，引用即用', '首页资产统计与最近连接'],
+    image: '../screenshots/asset-tree.png', gif: 'assets/demo-assets.gif'
+  },
+  {
+    id: 'tabs', icon: 'i-tabs', title: '页签与日志 · 多屏协作且可追溯',
+    lead: '浏览器式页签栏允许拖出任意会话、跨窗口搬运复制合并；运行日志持久化记录连接、IPC 与传输起止，敏感字段自动脱敏。',
+    bullets: ['页签拖出独立窗口', '跨窗口搬运 / 复制 / 合并', '运行日志全链路记录', '密码、私钥与口令绝不入日志'],
+    image: '../screenshots/tabs.png', gif: 'assets/demo-tabs.gif'
+  }
+];
+
+/* 主题切换 */
+const root = document.documentElement;
+const themeBtn = document.getElementById('themeBtn');
+const savedTheme = localStorage.getItem('novoterminal-site-theme');
+root.dataset.theme = savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'dark';
+themeBtn.setAttribute('aria-label', root.dataset.theme === 'light' ? '切换到深色主题' : '切换到浅色主题');
+themeBtn.addEventListener('click', function () {
+  const next = root.dataset.theme === 'light' ? 'dark' : 'light';
+  root.dataset.theme = next;
+  localStorage.setItem('novoterminal-site-theme', next);
+  themeBtn.setAttribute('aria-label', next === 'light' ? '切换到深色主题' : '切换到浅色主题');
+});
+
+/* 更新日志抽屉 */
+const drawer = document.getElementById('changelogDrawer');
+const mask = document.getElementById('drawerMask');
+const releaseList = document.getElementById('releaseList');
+function openDrawer() {
+  drawer.classList.add('show');
+  mask.classList.add('show');
+  drawer.setAttribute('aria-hidden', 'false');
+  loadReleases();
+}
+function closeDrawer() {
+  drawer.classList.remove('show');
+  mask.classList.remove('show');
+  drawer.setAttribute('aria-hidden', 'true');
+}
+document.getElementById('changelogBtn').addEventListener('click', openDrawer);
+document.getElementById('drawerClose').addEventListener('click', closeDrawer);
+mask.addEventListener('click', closeDrawer);
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
+
+function cleanMarkdown(text) {
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .trim();
+}
+function renderReleases(list, offline) {
+  releaseList.innerHTML = '';
+  const note = document.createElement('div');
+  note.className = 'release-note';
+  note.textContent = offline
+    ? '当前无法访问 GitHub API，已显示本地示例数据。联网后重新打开即可读取真实 Releases。'
+    : '数据来自 GitHub Releases API · 共 ' + list.length + ' 条';
+  releaseList.appendChild(note);
+  list.forEach(function (release, index) {
+    const card = document.createElement('article');
+    card.className = 'release';
+    const top = document.createElement('div');
+    top.className = 'release-top';
+    const tag = document.createElement('span');
+    tag.className = 'release-tag';
+    tag.textContent = release.tag_name || release.name || '未命名版本';
+    top.appendChild(tag);
+    if (index === 0 && !offline) {
+      const latest = document.createElement('span');
+      latest.className = 'release-new';
+      latest.textContent = 'LATEST';
+      top.appendChild(latest);
+    }
+    const date = document.createElement('span');
+    date.className = 'release-date';
+    const published = new Date(release.published_at);
+    date.textContent = isNaN(published.getTime()) ? '' : published.toLocaleDateString('zh-CN');
+    top.appendChild(date);
+    card.appendChild(top);
+    const body = document.createElement('div');
+    body.className = 'release-body';
+    const text = cleanMarkdown(release.body);
+    body.textContent = text.length > 720 ? text.slice(0, 720) + '\n…（完整内容请查看 GitHub）' : (text || '暂无更新说明。');
+    card.appendChild(body);
+    const foot = document.createElement('div');
+    foot.className = 'release-foot';
+    const link = document.createElement('a');
+    link.href = release.html_url || RELEASES_URL;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.innerHTML = '在 GitHub 查看 <svg class="icon"><use href="#i-arrow"/></svg>';
+    foot.appendChild(link);
+    card.appendChild(foot);
+    releaseList.appendChild(card);
+  });
+}
+async function loadReleases() {
+  releaseList.innerHTML = '<div class="release"><div class="skeleton" style="width:45%"></div><div class="skeleton" style="width:88%"></div><div class="skeleton" style="width:76%"></div><div class="skeleton" style="width:82%"></div></div>';
+  try {
+    const response = await fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=8');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    if (!Array.isArray(data) || !data.length) throw new Error('empty releases');
+    renderReleases(data, false);
+  } catch (error) {
+    renderReleases(fallbackReleases, true);
+  }
+}
+
+/* Hero 协议切换 */
+const protoTabs = document.querySelectorAll('.proto-tab');
+const panes = document.querySelectorAll('.pane');
+protoTabs.forEach(function (tab) {
+  tab.addEventListener('click', function () {
+    const target = tab.dataset.pane;
+    protoTabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
+    panes.forEach(function (p) { p.classList.toggle('active', p.dataset.pane === target); });
+  });
+});
+const heroVisual = document.getElementById('heroVisual');
+heroVisual.addEventListener('pointermove', function (e) {
+  const rect = heroVisual.getBoundingClientRect();
+  heroVisual.style.setProperty('--mx', (((e.clientX - rect.left) / rect.width) * 100).toFixed(1) + '%');
+  heroVisual.style.setProperty('--my', (((e.clientY - rect.top) / rect.height) * 100).toFixed(1) + '%');
+});
+
+/* 功能探索器 */
+const explorerNav = document.getElementById('explorerNav');
+const panelTitle = document.getElementById('panelTitle');
+const panelLead = document.getElementById('panelLead');
+const panelBullets = document.getElementById('panelBullets');
+const mediaImage = document.getElementById('mediaImage');
+const mediaGif = document.getElementById('mediaGif');
+const gifStage = document.getElementById('gifStage');
+const gifPath = document.getElementById('gifPath');
+const mediaNote = document.getElementById('mediaNote');
+let currentDemo = demos[0];
+let currentMedia = 'image';
+
+demos.forEach(function (demo, index) {
+  const btn = document.createElement('button');
+  btn.className = 'explorer-tab' + (index === 0 ? ' active' : '');
+  btn.dataset.id = demo.id;
+  btn.innerHTML = '<span class="idx">' + String(index + 1).padStart(2, '0') + '</span><svg class="icon"><use href="#' + demo.icon + '"/></svg>' + demo.title.split(' · ')[0];
+  btn.addEventListener('click', function () { selectDemo(demo); });
+  explorerNav.appendChild(btn);
+});
+
+function selectDemo(demo) {
+  currentDemo = demo;
+  panelTitle.textContent = demo.title;
+  panelLead.textContent = demo.lead;
+  panelBullets.innerHTML = '';
+  demo.bullets.forEach(function (text) {
+    const li = document.createElement('li');
+    li.innerHTML = '<svg class="icon"><use href="#i-check"/></svg><span>' + text + '</span>';
+    panelBullets.appendChild(li);
+  });
+  document.querySelectorAll('.explorer-tab').forEach(function (tab) {
+    tab.classList.toggle('active', tab.dataset.id === demo.id);
+  });
+  mediaImage.src = demo.image;
+  mediaGif.removeAttribute('src');
+  gifPath.textContent = demo.gif;
+  mediaNote.textContent = demo.image.split('/').pop();
+  setMedia(currentMedia);
+}
+function setMedia(type) {
+  currentMedia = type;
+  document.querySelectorAll('.media-tab').forEach(function (btn) {
+    btn.classList.toggle('active', btn.dataset.media === type);
+  });
+  if (type === 'image') {
+    mediaImage.style.display = 'block';
+    gifStage.classList.remove('show');
+    mediaGif.style.display = 'none';
+  } else {
+    mediaImage.style.display = 'none';
+    gifStage.classList.add('show');
+    mediaGif.style.display = 'none';
+    const fallback = gifStage.querySelector('.gif-fallback');
+    fallback.style.display = 'block';
+    mediaGif.onerror = function () {
+      mediaGif.style.display = 'none';
+      fallback.style.display = 'block';
+      mediaNote.textContent = 'GIF 位：' + currentDemo.gif.replace('assets/', '') + '（未放置，当前显示动画占位）';
+    };
+    mediaGif.onload = function () {
+      mediaGif.style.display = 'block';
+      fallback.style.display = 'none';
+      mediaNote.textContent = 'GIF 动图 · ' + currentDemo.gif.split('/').pop();
+    };
+    mediaGif.src = currentDemo.gif;
+  }
+}
+document.querySelectorAll('.media-tab').forEach(function (btn) {
+  btn.addEventListener('click', function () { setMedia(btn.dataset.media); });
+});
+selectDemo(demos[0]);
+
+/* 滚动出现 */
+const observer = new IntersectionObserver(function (entries) {
+  entries.forEach(function (entry) {
+    if (entry.isIntersecting) {
+      entry.target.classList.add('in');
+      observer.unobserve(entry.target);
+    }
+  });
+}, { threshold: 0.1 });
+document.querySelectorAll('.rv').forEach(function (el, index) {
+  el.style.transitionDelay = (index % 3 * 65) + 'ms';
+  observer.observe(el);
 });
 </script>
 </body>
