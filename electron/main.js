@@ -2705,25 +2705,15 @@ function registerIpc() {
       ts: Date.now(),
     };
   });
-  /** 首页 AI 摘要：跨资产目录收集最近的会话摘要，不做全文读取。 */
-  handle('home:ai-summary', async (sender) => {
+  /** 首页 AI 用量统计：按模型聚合整轮 usage，时间窗口由渲染端传入（sinceMs=0 表示全部）。 */
+  handle('home:ai-usage', async (sender, payload) => {
     if (!isMainWindow(sender)) return { ok: false, code: 'SSH_OWNER' };
-    let names;
+    const sinceMs = payload && Number.isFinite(payload.sinceMs) ? payload.sinceMs : 0;
     try {
-      names = await fsp.readdir(aiSessionsStore.root());
-    } catch (_) {
-      return { ok: true, sessions: [] };
+      return { ok: true, ...(await aiSessionsStore.usageStats({ sinceMs })) };
+    } catch (error) {
+      return { ok: false, code: error.code || 'AI_USAGE', message: error.message };
     }
-    const out = [];
-    for (const name of names) {
-      const sep = name.lastIndexOf('--');
-      if (sep <= 0) continue;
-      try {
-        out.push(...(await aiSessionsStore.list(name.slice(0, sep), name.slice(sep + 2))));
-      } catch (_) {}
-    }
-    out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    return { ok: true, sessions: out.slice(0, 8) };
   }, true);
 }
 

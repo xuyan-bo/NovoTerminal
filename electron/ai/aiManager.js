@@ -169,9 +169,10 @@ class AiManager {
   /** 老记录没有消息 id/时间：回放时补齐，面板才能对每条提问显示时间与提供编辑入口。 */
   _ensureUserMeta(entries) {
     for (const entry of entries) {
-      if (entry.role !== 'user' || entry.steer) continue;
+      if (entry.role !== 'user') continue;
       if (!USER_ID_RE.test(entry.id || '')) entry.id = 'u-' + crypto.randomUUID();
-      if (!Number.isFinite(entry.at)) entry.at = 0;
+      // 插话没有独立的提问时间，气泡上不显示时间，但同样要能被编辑回退定位到
+      if (!entry.steer && !Number.isFinite(entry.at)) entry.at = 0;
     }
   }
 
@@ -224,7 +225,7 @@ class AiManager {
     if (!conv.running) {
       this.emitTurn(conv, { type: 'steer', state: 'queued', id: item.id, text, attachments: meta });
       this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text, attachments: meta });
-      return this.turn({ ...req, steer: true, id: '' });
+      return this.turn({ ...req, steer: true, id: item.id });
     }
     conv.steering.push(item);
     this.emitTurn(conv, { type: 'steer', state: 'queued', id: item.id, text, attachments: meta });
@@ -494,8 +495,9 @@ class AiManager {
   }
 
   /**
-   * 从一条用户提问处回退：这条之后的所有展示记录（回答、思考、命令、产物）与模型上下文一起丢掉，
+   * 从一条用户消息处回退：这条之后的所有展示记录（回答、思考、命令、产物）与模型上下文一起丢掉，
    * 再由渲染端用改后的文字重新发起一轮；新提问落盘时会话文件同步更新。
+   * 插话也是用户消息，同样按 id 回退——改完的插话就是一条新的普通提问。
    */
   rewrite(req) {
     const sessionId = req && req.sessionId;
@@ -504,8 +506,9 @@ class AiManager {
     const id = req && req.id;
     const ordinal = Number.isInteger(req && req.ordinal) ? req.ordinal : -1;
     this._ensureUserMeta(conv.record);
+    // 序号兜底只数正式提问（老气泡没有 id 时用）；插话自带 id，只走 id 匹配那条路
     const users = conv.record.map((m, i) => (m.role === 'user' && !m.steer ? i : -1)).filter((i) => i >= 0);
-    let at = USER_ID_RE.test(id || '') ? conv.record.findIndex((m) => m.role === 'user' && !m.steer && m.id === id) : -1;
+    let at = USER_ID_RE.test(id || '') ? conv.record.findIndex((m) => m.role === 'user' && m.id === id) : -1;
     let via = 'id';
     // 老消息由旧版本发出时，气泡 id 没进过主进程记录；按「第几条提问」兜底，避免编辑一律失败
     if (at < 0 && ordinal >= 0 && ordinal < users.length) {
@@ -880,7 +883,8 @@ class AiManager {
     conv.turnId = 't' + (conv.turnSeq += 1);
     const userMessage = { role: 'user', content: userContent(text, attachments) };
     conv.messages.push(userMessage);
-    const userId = !req.steer && USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID();
+    // 插话沿用它自己的气泡 id 落盘，面板编辑这条时才能按 id 找回同一行记录
+    const userId = USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID();
     this._record(conv, {
       role: 'user', text, steer: !!req.steer, attachments: attachments.map(attachmentMeta),
       id: userId, at: req.steer ? 0 : Date.now(),
@@ -932,7 +936,8 @@ class AiManager {
     /** 整轮统计要落盘，历史回放才有耗时与用量可显示；异常收场同样记一条。 */
     const closeTurn = () => {
       const ms = Date.now() - started;
-      this._record(conv, { role: 'turn', ms, promptTokens: tokenIn, completionTokens: tokenOut, truncated, clipped });
+      // model 随整轮落盘：一次提问内模型不会变（中途新请求会被 AI_BUSY 挡掉），用量统计按它归属
+      this._record(conv, { role: 'turn', ms, promptTokens: tokenIn, completionTokens: tokenOut, truncated, clipped, model: model.model });
       return ms;
     };
     try {
@@ -948,7 +953,7 @@ class AiManager {
           for (const item of arrived) {
             const atts = item.attachments || [];
             conv.messages.push({ role: 'user', content: userContent(item.text, atts) });
-            this._record(conv, { role: 'user', text: item.text, steer: true, attachments: atts.map(attachmentMeta) });
+            this._record(conv, { role: 'user', text: item.text, steer: true, id: item.id, attachments: atts.map(attachmentMeta) });
             this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text, attachments: atts.map(attachmentMeta) });
           }
           this.log && this.log.info('ai', 'ai steer injected', { sessionId, host: target.host, count: arrived.length });

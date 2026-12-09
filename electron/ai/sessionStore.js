@@ -227,6 +227,103 @@ class AiSessionStore {
     return { ok: true };
   }
 
+  /**
+   * 首页用量统计：按模型聚合整轮 usage（turn 记录）。
+   * 文件级先用摘要 updatedAt 粗筛（轮次只会追加，文件改动时间不会早于窗口内任何一轮），
+   * 轮级再用段首提问的 at 精筛，长会话里更早的轮次不会算进窗口。
+   * days 按本地日历日聚合、只保留最近 60 天，供组件画趋势。旧版会话的 turn 没有模型字段，归入 unknown。
+   */
+  async usageStats({ sinceMs = 0 } = {}) {
+    const DAY = 86400000;
+    const oldest = Date.now() - 60 * DAY;
+    const buckets = new Map();
+    const days = new Map();
+    let sessions = 0;
+    // 旧版 turn 记录没有 model 字段，聚成「其他」桶，tokens/工具照常计入总量
+    const unknown = { turns: 0, promptTokens: 0, completionTokens: 0, tools: 0, ms: 0 };
+    let names;
+    try {
+      names = await fsp.readdir(this.root());
+    } catch (_) {
+      return { sessions: 0, unknown: { turns: 0, promptTokens: 0, completionTokens: 0, tools: 0, ms: 0 }, models: [], days: [] };
+    }
+    for (const name of names) {
+      const sep = name.lastIndexOf('--');
+      if (sep <= 0) continue;
+      const assetId = name.slice(0, sep);
+      const protocol = name.slice(sep + 2);
+      let summaries;
+      try {
+        summaries = await this.list(assetId, protocol);
+      } catch (_) {
+        continue;
+      }
+      for (const sum of summaries) {
+        if (sinceMs && (sum.updatedAt || 0) < sinceMs) continue;
+        let rec;
+        try {
+          rec = await this._readFileAsync(this.fileOf(assetId, protocol, sum.id), true);
+        } catch (_) {
+          continue;
+        }
+        if (!rec || !Array.isArray(rec.messages)) continue;
+        let hit = false;
+        let tools = 0;
+        let at = 0;
+        const emitTurn = (turn, turnTools, turnAt) => {
+          if (sinceMs && turnAt && turnAt < sinceMs) return;
+          const key = turn.model || '';
+          const b = buckets.get(key) || { model: key, turns: 0, promptTokens: 0, completionTokens: 0, tools: 0, ms: 0 };
+          b.turns += 1;
+          b.promptTokens += turn.promptTokens || 0;
+          b.completionTokens += turn.completionTokens || 0;
+          b.tools += turnTools;
+          b.ms += turn.ms || 0;
+          buckets.set(key, b);
+          if (!key) {
+            unknown.turns += 1;
+            unknown.promptTokens += turn.promptTokens || 0;
+            unknown.completionTokens += turn.completionTokens || 0;
+            unknown.tools += turnTools;
+            unknown.ms += turn.ms || 0;
+          }
+          hit = true;
+          const ts = turnAt || rec.updatedAt || 0;
+          if (ts >= oldest) {
+            const d = new Date(ts);
+            const day = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            const dm = days.get(day) || {};
+            const cur = dm[key] || { tin: 0, tout: 0 };
+            cur.tin += turn.promptTokens || 0;
+            cur.tout += turn.completionTokens || 0;
+            dm[key] = cur;
+            days.set(day, dm);
+          }
+        };
+        for (const m of rec.messages) {
+          if (m.role === 'user') {
+            // 插话没有 at，不覆盖段首提问时间；一段提问到下一个 turn 标记之间共用一个时间戳
+            if (m.at > 0 && !at) at = m.at;
+          } else if (m.role === 'step') {
+            tools += 1;
+          } else if (m.role === 'turn') {
+            emitTurn(m, tools, at);
+            tools = 0;
+            at = 0;
+          }
+        }
+        if (hit) sessions += 1;
+      }
+    }
+    const models = [...buckets.values()]
+      .filter((b) => b.model)
+      .sort((a, b) => b.promptTokens + b.completionTokens - (a.promptTokens + a.completionTokens));
+    const dayList = [...days.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([d, modelsOfDay]) => ({ d, models: modelsOfDay }));
+    return { sessions, unknown, models, days: dayList };
+  }
+
   /** 读取目录摘要缓存；缺失、损坏或版本不符一律返回 null，交调用方整目录重建。 */
   _readIndex(dir) {
     try {
@@ -308,6 +405,8 @@ function normalizeMessage(m) {
       const id = str(m.id, 64);
       if (/^[a-zA-Z0-9_-]{1,64}$/.test(id)) out.id = id;
       if (Number.isFinite(m.at)) out.at = m.at;
+      // 插话标记也要落盘：丢了这条回放出来就成了普通提问，标题自动命名与气泡排版都会跟着变
+      if (m.steer) out.steer = true;
     }
     if (atts.length) out.attachments = atts;
     return out;
@@ -349,6 +448,8 @@ function normalizeMessage(m) {
     if (m.completionTokens) out.completionTokens = numOrNull(m.completionTokens);
     if (m.truncated) out.truncated = true;
     if (m.clipped) out.clipped = true;
+    const model = str(m.model, 120);
+    if (model) out.model = model;
     return out;
   }
   if (m.role === 'compress') {

@@ -140,7 +140,7 @@ const api = {
   homeMonitorSet: (cfg) => ipcRenderer.invoke('home:monitor-set', cfg),
   homeMonitorRetry: (assetId) => ipcRenderer.invoke('home:monitor-retry', assetId),
   homeLocalInfo: () => ipcRenderer.invoke('home:local-info'),
-  homeAiSummary: () => ipcRenderer.invoke('home:ai-summary'),
+  homeAiUsage: (payload) => ipcRenderer.invoke('home:ai-usage', payload),
   onHomeMonitor: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('home:monitor', handler);

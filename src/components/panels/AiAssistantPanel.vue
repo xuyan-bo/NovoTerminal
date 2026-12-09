@@ -44,7 +44,7 @@
           </p>
         </div>
         <div v-for="row in items" :key="row.key" class="ai-item">
-          <template v-if="row.kind === 'user'">
+          <template v-if="row.kind === 'user' || row.kind === 'steer'">
             <div v-if="row.editing" class="msg-edit">
               <el-input
                 v-model="row.editText"
@@ -64,49 +64,51 @@
                 </el-button>
               </div>
             </div>
-            <div v-else-if="row.text" class="msg-user" :class="{ 'is-failed': row.failed }">{{ row.text }}</div>
-            <div v-if="row.attachments && row.attachments.length" class="msg-atts">
-              <div
-                v-for="a in row.attachments"
-                :key="a.id || a.name"
-                class="att-chip"
-                :class="{ 'is-image': a.kind === 'image' }"
-                :title="a.kind === 'image' ? $t('ai.attPreview') : $t('ai.attOpen')"
-                @click="a.kind !== 'image' && openAttachment(a)"
-              >
-                <el-image
-                  v-if="a.kind === 'image'"
-                  class="att-thumb"
-                  :src="a.preview"
-                  fit="cover"
-                  @click.stop="showImageViewer(a)"
-                />
-                <template v-else>
-                  <el-icon class="att-file"><Document /></el-icon>
-                  <span class="att-name">{{ a.name }}</span>
-                </template>
+            <!-- 插话也是用户消息：气泡、复制与编辑入口和普通提问保持一致，只多一行排队说明 -->
+            <template v-else-if="row.kind === 'steer'">
+              <div class="msg-user">{{ row.text }}<span v-if="steerNote(row)" class="steer-wait">{{ steerNote(row) }}</span>
+                <div v-if="row.attachments && row.attachments.length" class="msg-atts is-steer">
+                  <span v-for="a in row.attachments" :key="a.id || a.name" class="steer-att">
+                    <el-icon><Paperclip /></el-icon>{{ a.name }}
+                  </span>
+                </div>
               </div>
-            </div>
+            </template>
+            <template v-else>
+              <div v-if="row.text" class="msg-user" :class="{ 'is-failed': row.failed }">{{ row.text }}</div>
+              <div v-if="row.attachments && row.attachments.length" class="msg-atts">
+                <div
+                  v-for="a in row.attachments"
+                  :key="a.id || a.name"
+                  class="att-chip"
+                  :class="{ 'is-image': a.kind === 'image' }"
+                  :title="a.kind === 'image' ? $t('ai.attPreview') : $t('ai.attOpen')"
+                  @click="a.kind !== 'image' && openAttachment(a)"
+                >
+                  <el-image
+                    v-if="a.kind === 'image'"
+                    class="att-thumb"
+                    :src="a.preview"
+                    fit="cover"
+                    @click.stop="showImageViewer(a)"
+                  />
+                  <template v-else>
+                    <el-icon class="att-file"><Document /></el-icon>
+                    <span class="att-name">{{ a.name }}</span>
+                  </template>
+                </div>
+              </div>
+            </template>
             <div v-if="!row.editing && (row.id || row.at)" class="msg-tools">
               <span v-if="row.at" class="msg-time mono">{{ fmtTime(row.at) }}</span>
               <button type="button" class="msg-tool" :title="$t('ai.copyMsg')" @click="copyMessage(row)">
                 <el-icon><DocumentCopy /></el-icon>
               </button>
-              <button type="button" class="msg-tool" :title="$t('ai.editMsg')" :disabled="running" @click="startEdit(row)">
+              <button type="button" class="msg-tool" :title="$t('ai.editMsg')" :disabled="!canEdit(row)" @click="startEdit(row)">
                 <el-icon><EditPen /></el-icon>
               </button>
             </div>
           </template>
-          <div v-else-if="row.kind === 'steer'" class="msg-user">
-            {{ row.text }}
-            <span v-if="row.state === 'queued'" class="steer-wait">{{ $t('ai.steerWait') }}</span>
-            <span v-else-if="row.state === 'dropped'" class="steer-wait">{{ $t('ai.steerDropped') }}</span>
-            <div v-if="row.attachments && row.attachments.length" class="msg-atts is-steer">
-              <span v-for="a in row.attachments" :key="a.id || a.name" class="steer-att">
-                <el-icon><Paperclip /></el-icon>{{ a.name }}
-              </span>
-            </div>
-          </div>
           <div v-else-if="row.kind === 'note'" class="step-note is-center">{{ row.text }}</div>
           <!-- 一次提问不再是一座卡片：思考/命令按正文打断成若干过程段，正文始终留在时间线上 -->
           <div v-else class="turn">
@@ -530,6 +532,8 @@ const pad2 = (n) => (n < 10 ? '0' + n : String(n));
 const clip = (text, n) => (text.length > n ? text.slice(0, n) + '…' : text);
 const fmtS = (ms) => (Math.max(0, ms) / 1000).toFixed(1) + 's';
 const fmtK = (n) => (n >= 1000 ? Math.round(n / 100) / 10 + 'k' : String(n || 0));
+/** 回退事件按 id 找目标行：插话也是用户消息，和普通提问一起参与匹配。 */
+const isUserRow = (row) => row.kind === 'user' || row.kind === 'steer';
 /** 圆环水位的空值：形状与主进程 context 事件一致，五处清零共用一份，避免漏掉某个字段。 */
 const EMPTY_CTX = Object.freeze({ window: 0, used: 0, pct: 0, parts: null, reserve: 0 });
 
@@ -1139,7 +1143,7 @@ export default {
         return;
       }
       if (ev.type === 'rewritten') {
-        let target = ev.id ? this.items.find((row) => row.kind === 'user' && row.id === ev.id) : null;
+        let target = ev.id ? this.items.find((row) => isUserRow(row) && row.id === ev.id) : null;
         if (!target && Number.isInteger(ev.ordinal)) target = this.items.filter((row) => row.kind === 'user')[ev.ordinal];
         // 只撤发起这条回退的那一行：本地已经撤过、或已被新气泡顶替时 id 对不上，再动就会误删新提问
         if (!target || (ev.id && target.id && target.id !== ev.id)) return;
@@ -1643,6 +1647,18 @@ export default {
       if (at < 0) return;
       this.queued.splice(at, 1);
       this.sendSteer(item.text, item.attachmentIds, item.attachments);
+    },
+
+    /** 插话气泡尾部的状态说明：排队等注入、被丢弃；已注入的气泡不加标注。 */
+    steerNote(row) {
+      if (row.kind !== 'steer') return '';
+      if (row.state === 'queued') return this.$t('ai.steerWait');
+      return row.state === 'dropped' ? this.$t('ai.steerDropped') : '';
+    },
+
+    /** 只有落进记录的那条消息才能回退：排队中/已被丢弃的插话在记录里没有对应行。 */
+    canEdit(row) {
+      return !this.running && (row.kind !== 'steer' || row.state === 'injected');
     },
 
     startEdit(item) {
