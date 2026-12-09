@@ -29,6 +29,9 @@ const CONTEXT_MIN = 64 * 1000;
 const CONTEXT_MAX = 1024 * 1000;
 const CONTEXT_DEFAULT = 128 * 1000;
 
+/** 显式输出上限的收敛范围；0 表示不配置，由 aiManager 按窗口自行推导。 */
+const OUTPUT_MAX = 1024 * 1000;
+
 /**
  * 主流模型的窗口初值（k token），与 `src/constants.js` 的 `AI_CONTEXT_PRESETS` 必须一致：
  * 设置页用它预填新行，这里用它补旧记录缺的 contextTokens。两处不同步就会出现
@@ -75,12 +78,25 @@ function presetContextK(modelId) {
   return Math.min(CONTEXT_MAX / 1000, Math.max(CONTEXT_MIN / 1000, hit ? hit[1] : CONTEXT_DEFAULT / 1000));
 }
 
+/** 思考模式：参数路径（点号嵌套）与可选强度值；param 为空表示不随请求发送任何思考参数。 */
+function normalizeReasoning(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const values = (Array.isArray(src.values) ? src.values : [])
+    .map((v) => str(v, 60))
+    .filter(Boolean)
+    .slice(0, 10);
+  return { param: str(src.param, 120), values };
+}
+
 function normalizeModel(raw) {
   const src = raw || {};
   const id = str(src.id, 120);
   if (!id) return null;
   const contextTokens = int(src.contextTokens, CONTEXT_MIN, CONTEXT_MAX, presetContextK(id) * 1000);
-  return { id, alias: str(src.alias, 60) || id, contextTokens };
+  const outputTokens = int(src.outputTokens, 0, OUTPUT_MAX, 0);
+  // 旧记录缺 supportImages 按支持收：历史行为就是所有模型都能传图，收敛不能悄悄把入口关掉
+  const supportImages = bool(src.supportImages, true);
+  return { id, alias: str(src.alias, 60) || id, contextTokens, outputTokens, supportImages, reasoning: normalizeReasoning(src.reasoning) };
 }
 
 function normalizeService(raw) {
@@ -178,6 +194,9 @@ function resolveModel(settings, ref) {
     model: model.id,
     label: model.alias || model.id,
     contextTokens: model.contextTokens,
+    outputTokens: model.outputTokens,
+    supportImages: model.supportImages,
+    reasoning: model.reasoning,
     serviceId: service.id,
     serviceName: service.name,
   };

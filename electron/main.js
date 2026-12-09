@@ -1711,7 +1711,9 @@ function registerIpc() {
     const apiKey = typeof (req && req.apiKey) === 'string' ? req.apiKey.slice(0, 400) : '';
     if (!apiKey) throw Object.assign(new Error('Missing API key'), { code: 'AI_NO_KEY' });
     const model = typeof (req && req.model) === 'string' ? req.model.slice(0, 120) : '';
-    return { baseUrl, apiKey, model };
+    // 模型行的测试连接要求真实打到该模型，不走 /models 捷径
+    const requireModel = !!(req && req.requireModel) && !!model;
+    return { baseUrl, apiKey, model, requireModel };
   }
   /** 日志只留协议+主机+端口+路径：有人把凭证写进 URL（userinfo 或 query）时不能跟着进日志文件。 */
   function safeBaseUrl(baseUrl) {
@@ -1731,10 +1733,10 @@ function registerIpc() {
     const probe = aiProbe(req);
     try {
       const r = await testConnection(probe);
-      logger.info('ai', 'ai service test ok', { baseUrl: safeBaseUrl(probe.baseUrl), via: r.via, ms: r.ms });
+      logger.info('ai', 'ai service test ok', { baseUrl: safeBaseUrl(probe.baseUrl), model: probe.requireModel ? probe.model : '', via: r.via, ms: r.ms });
       return r;
     } catch (e) {
-      logger.warn('ai', 'ai service test failed', { baseUrl: safeBaseUrl(probe.baseUrl), code: e.code || 'AI_REQUEST', message: e.message });
+      logger.warn('ai', 'ai service test failed', { baseUrl: safeBaseUrl(probe.baseUrl), model: probe.requireModel ? probe.model : '', code: e.code || 'AI_REQUEST', message: e.message });
       throw e;
     }
   }, true);

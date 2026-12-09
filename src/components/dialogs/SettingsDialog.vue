@@ -221,6 +221,7 @@
                     </el-button>
                     <el-popconfirm
                       placement="top-end"
+                      :hide-after="0"
                       :title="$t('settings.ai.deleteServiceConfirm', { name: svc.name || svc.baseUrl || '—' })"
                       :confirm-button-text="$t('settings.ai.confirm')"
                       :cancel-button-text="$t('settings.cancel')"
@@ -275,7 +276,6 @@
                     <span></span>
                     <span>{{ $t('settings.ai.colId') }}</span>
                     <span>{{ $t('settings.ai.colAlias') }}</span>
-                    <span>{{ $t('settings.ai.colContext') }}</span>
                     <span>{{ $t('settings.ai.colOps') }}</span>
                   </div>
                   <div
@@ -295,81 +295,54 @@
                       @dragstart="onModelDragStart($event, svc, j)"
                       @dragend="endModelDrag"><Rank /></el-icon>
                     <span class="model-id mono" :title="m.id">{{ m.id }}</span>
-                    <template v-if="editing[svc.id + '#' + m.id]">
-                      <el-input
-                        v-model="editing[svc.id + '#' + m.id].alias"
-                        class="model-alias-input"
-                        maxlength="60"
-                        :placeholder="m.id"
-                        @keyup.enter="commitModelEdit(svc, m)"
-                      />
-                      <el-input-number
-                        v-model="editing[svc.id + '#' + m.id].contextK"
-                        class="model-ctx-input"
-                        :min="AI_LIMITS.contextK[0]"
-                        :max="AI_LIMITS.contextK[1]"
-                        :step="8"
-                        controls-position="right"
-                        @keyup.enter="commitModelEdit(svc, m)"
-                      />
-                    </template>
-                    <template v-else>
-                      <span class="model-alias" :title="m.alias || m.id">{{ m.alias || m.id }}</span>
-                      <span class="model-ctx mono">{{ ctxText(m) }}</span>
-                    </template>
+                    <span class="model-alias" :title="m.alias || m.id">{{ m.alias || m.id }}</span>
                     <span class="model-ops">
                       <el-tooltip
                         :content="$t(isDefaultModel(svc, m) ? 'settings.ai.unsetDefaultModel' : 'settings.ai.setDefaultModel')"
                         placement="top"
                       >
-                        <el-icon
-                          class="model-star"
-                          :class="{ on: isDefaultModel(svc, m) }"
-                          @click="toggleDefaultModel(svc, m)"
-                        ><StarFilled v-if="isDefaultModel(svc, m)" /><Star v-else /></el-icon>
+                        <el-button link class="model-op model-star" :class="{ on: isDefaultModel(svc, m) }" @click="toggleDefaultModel(svc, m)">
+                          <el-icon><StarFilled v-if="isDefaultModel(svc, m)" /><Star v-else /></el-icon>
+                        </el-button>
                       </el-tooltip>
-                      <el-button
-                        v-if="editing[svc.id + '#' + m.id]"
-                        link type="primary"
-                        @click="commitModelEdit(svc, m)"
-                      >{{ $t('settings.ai.confirm') }}</el-button>
-                      <el-button v-else link type="primary" @click="startModelEdit(svc, m)">{{ $t('settings.ai.editAlias') }}</el-button>
-                      <el-button
-                        v-if="editing[svc.id + '#' + m.id]"
-                        link type="primary"
-                        @click="cancelModelEdit(svc, m)"
-                      >{{ $t('settings.cancel') }}</el-button>
+                      <el-tooltip :content="$t('settings.ai.editModel')" placement="top">
+                        <el-button link class="model-op" @click="startModelEdit(svc, m)">
+                          <el-icon><EditPen /></el-icon>
+                        </el-button>
+                      </el-tooltip>
+                      <el-tooltip :content="$t('settings.ai.test')" placement="top">
+                        <el-button link class="model-op" :disabled="m.testing" @click="testModel(svc, m)">
+                          <el-icon :class="{ 'is-loading': m.testing }"><Loading v-if="m.testing" /><Link v-else /></el-icon>
+                        </el-button>
+                      </el-tooltip>
                       <el-popconfirm
-                        v-else
                         placement="top-end"
+                        :hide-after="0"
                         :title="$t('settings.ai.deleteModelConfirm', { id: m.id })"
                         :confirm-button-text="$t('settings.ai.confirm')"
                         :cancel-button-text="$t('settings.cancel')"
                         @confirm="removeModel(svc, j)"
                       >
                         <template #reference>
-                          <el-button link type="primary" class="svc-del">
-                            {{ $t('settings.ai.deleteModel') }}
+                          <el-button link class="model-op model-del" :ref="(el) => setDelTipRef(svc, m, el)">
+                            <el-icon><Delete /></el-icon>
                           </el-button>
                         </template>
                       </el-popconfirm>
+                      <!-- popconfirm 的 reference 里包 tooltip 会互相抢触发，改用虚拟触发把提示绑到按钮 DOM 上 -->
+                      <el-tooltip
+                        :content="$t('settings.ai.deleteModel')"
+                        placement="top"
+                        virtual-triggering
+                        :virtual-ref="delTipRefs[svc.id + '|' + m.id]"
+                      />
                     </span>
                   </div>
                   <div v-if="!svc.models.length" class="model-empty">{{ $t('settings.ai.modelsEmpty') }}</div>
                   <div v-if="manual[svc.id]" class="model-row model-add">
                     <span></span>
-                    <el-input v-model="draft[svc.id].id" class="mono" maxlength="120" :placeholder="$t('settings.ai.modelId')" @input="onDraftId(svc)" @keyup.enter="addModel(svc)" />
-                    <el-input v-model="draft[svc.id].alias" maxlength="60" :placeholder="$t('settings.ai.modelAlias')" @keyup.enter="addModel(svc)" />
-                    <el-input-number
-                      v-model="draft[svc.id].contextK"
-                      class="add-ctx"
-                      :min="AI_LIMITS.contextK[0]"
-                      :max="AI_LIMITS.contextK[1]"
-                      :step="8"
-                      controls-position="right"
-                      @change="markCtxTouched(svc)"
-                      @keyup.enter="addModel(svc)"
-                    />
+                    <el-input v-model="draft[svc.id].id" class="mono" maxlength="120" :placeholder="$t('settings.ai.modelId')" @keyup.enter="addModel(svc)" />
+                    <span></span>
                     <span class="model-ops">
                       <el-button @click="addModel(svc)">{{ $t('settings.ai.addModel') }}</el-button>
                       <el-button link type="primary" @click="closeManual(svc)">{{ $t('settings.cancel') }}</el-button>
@@ -533,40 +506,104 @@
           clearable
         />
       </div>
-      <div v-if="picker.loading" class="pick-state"><el-icon><Loading /></el-icon> {{ $t('settings.ai.pickLoading') }}</div>
-      <div v-else-if="picker.error" class="pick-state bad">{{ picker.error }}</div>
-      <div v-else class="pick-list">
-        <div class="pick-row is-head">
-          <span></span>
-          <span>{{ $t('settings.ai.colId') }}</span>
-          <span class="is-alias">{{ $t('settings.ai.colAlias') }}</span>
-          <span class="is-ctx">{{ $t('settings.ai.colContext') }}</span>
-        </div>
-        <div v-for="row in filteredPickRows" :key="row.id" class="pick-row" :class="{ added: row.added }">
-          <el-checkbox v-model="row.picked" :disabled="row.added" />
-          <span class="pick-cell">
-            <span class="pick-id mono" :title="row.id">{{ row.id }}</span>
-            <span v-if="row.added" class="pick-added">{{ $t('settings.ai.pickAdded') }}</span>
-          </span>
-          <el-input v-model="row.alias" maxlength="60" :placeholder="row.id" :disabled="row.added" />
-          <el-input-number
-            v-model="row.contextK"
-            class="pick-ctx"
-            :min="AI_LIMITS.contextK[0]"
-            :max="AI_LIMITS.contextK[1]"
-            :step="8"
-            controls-position="right"
-            :disabled="row.added"
-            @keyup.enter="confirmPick"
-          />
-        </div>
-        <div v-if="!filteredPickRows.length" class="pick-state">{{ $t('settings.ai.pickEmpty') }}</div>
+      <div class="pick-stage">
+        <div v-if="picker.loading" class="pick-state is-loading-state"><el-icon class="is-loading"><Loading /></el-icon> {{ $t('settings.ai.pickLoading') }}</div>
+        <div v-else-if="picker.error" class="pick-state bad">{{ picker.error }}</div>
+        <template v-else>
+          <div class="pick-list">
+            <div class="pick-row is-head">
+              <span></span>
+              <span>{{ $t('settings.ai.colId') }}</span>
+            </div>
+            <div v-for="row in filteredPickRows" :key="row.id" class="pick-row" :class="{ added: row.added }">
+              <el-checkbox v-model="row.picked" :disabled="row.added" />
+              <span class="pick-cell">
+                <span class="pick-id mono" :title="row.id">{{ row.id }}</span>
+                <span v-if="row.added" class="pick-added">{{ $t('settings.ai.pickAdded') }}</span>
+              </span>
+            </div>
+            <div v-if="!filteredPickRows.length" class="pick-state">{{ $t('settings.ai.pickEmpty') }}</div>
+          </div>
+        </template>
       </div>
       <template #footer>
         <el-button @click="picker.visible = false">{{ $t('settings.cancel') }}</el-button>
         <el-button type="primary" :disabled="!pickedCount" @click="confirmPick">
           {{ $t('settings.ai.pickConfirm') }}{{ pickedCount ? ' (' + pickedCount + ')' : '' }}
         </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      :title="$t('settings.ai.modelConfigTitle')"
+      v-model="modelDlg.visible"
+      width="560px"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <label class="mdlg-field">
+        <span>{{ $t('settings.ai.colId') }}</span>
+        <el-input :model-value="modelDlg.modelId" class="mono" disabled />
+      </label>
+      <label class="mdlg-field">
+        <span>{{ $t('settings.ai.colAlias') }}</span>
+        <el-input v-model="modelDlg.alias" maxlength="60" :placeholder="modelDlg.modelId" @keyup.enter="saveModelEdit" />
+      </label>
+
+      <div class="mdlg-section">{{ $t('settings.ai.ctxTitle') }}</div>
+      <div class="mdlg-ctx-row">
+        <span class="mdlg-ctx-label">{{ $t('settings.ai.ctxIn') }}</span>
+        <el-select v-model="modelDlg.contextK" class="mdlg-select">
+          <el-option :label="$t('settings.ai.ctxDefault')" :value="0" />
+          <el-option v-for="k in CTX_IN_PRESETS" :key="k" :label="k + 'k'" :value="k" />
+        </el-select>
+      </div>
+      <div class="mdlg-ctx-row">
+        <span class="mdlg-ctx-label">{{ $t('settings.ai.ctxOut') }}</span>
+        <el-select v-model="modelDlg.outputK" class="mdlg-select">
+          <el-option :label="$t('settings.ai.ctxDefault')" :value="0" />
+          <el-option v-for="k in CTX_OUT_PRESETS" :key="k" :label="k + 'k'" :value="k" />
+        </el-select>
+      </div>
+      <p class="mdlg-tip">{{ $t('settings.ai.ctxOutTip') }}</p>
+
+      <div class="mdlg-section">{{ $t('settings.ai.imgTitle') }}</div>
+      <el-radio-group v-model="modelDlg.supportImages" class="mdlg-radio-row">
+        <el-radio :value="true">{{ $t('settings.ai.imgYes') }}</el-radio>
+        <el-radio :value="false">{{ $t('settings.ai.imgNo') }}</el-radio>
+      </el-radio-group>
+
+      <div class="mdlg-section">
+        {{ $t('settings.ai.reasonTitle') }}
+        <el-tooltip :content="$t('settings.ai.reasonTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
+      </div>
+      <div class="mdlg-reason">
+        <label class="mdlg-reason-param">
+          <span>{{ $t('settings.ai.reasonParam') }}</span>
+          <el-input v-model="modelDlg.reasoning.param" class="mono" maxlength="120" placeholder="reasoning_effort" />
+        </label>
+        <label class="mdlg-reason-param">
+          <span>{{ $t('settings.ai.reasonValues') }}</span>
+          <div class="mdlg-tags">
+            <el-tag
+              v-for="(v, i) in modelDlg.reasoning.values"
+              :key="i + '-' + v"
+              closable
+              @close="modelDlg.reasoning.values.splice(i, 1)"
+            >{{ v }}</el-tag>
+            <el-input
+              v-model="reasonDraft"
+              maxlength="60"
+              :placeholder="$t('settings.ai.reasonValuePlaceholder')"
+              @keyup.enter="addReasonValue"
+            />
+          </div>
+        </label>
+      </div>
+
+      <template #footer>
+        <el-button @click="modelDlg.visible = false">{{ $t('settings.cancel') }}</el-button>
+        <el-button type="primary" @click="saveModelEdit">{{ $t('settings.save') }}</el-button>
       </template>
     </el-dialog>
 
@@ -584,6 +621,7 @@
 
 <script>
 import { store, api, unwrap, refresh, checkForUpdates, connectionErrorMessage } from '../../store';
+import { shallowReactive } from 'vue';
 import { applyTheme, applyFont, setLocale, t } from '../../i18n';
 import {
   UI_FONTS,
@@ -595,6 +633,8 @@ import {
   AI_SEARCH_FRESHNESS,
   AI_CONTEXT_DEFAULT_K,
   AI_CONTEXT_PRESETS,
+  AI_CTX_IN_PRESETS,
+  AI_CTX_OUT_PRESETS,
   RECENT_LIMIT_DEFAULT,
   RECENT_LIMIT_MAX,
   LOG_TOTAL_DEFAULT_MB,
@@ -626,12 +666,53 @@ function toTokens(k, id) {
   return (n > 0 ? clampK(n) : presetContextK(id)) * K_UNIT;
 }
 
-/** 手输新增那行的草稿：窗口先给默认值，模型 ID 变化时再按预置刷新。 */
-const newModelDraft = () => ({ id: '', alias: '', contextK: AI_CONTEXT_DEFAULT_K });
+/** 落盘/读入的输出值已经是 token：只做范围收敛，不能当 k 再乘一次。 */
+function clampOutputTokens(tokens) {
+  const n = Math.round(Number(tokens));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1024 * K_UNIT, n);
+}
+
+/** 输出 token → 界面下拉档位（k）：命中预设才显示具体档，否则显示默认值（0）。 */
+function outputK(tokens) {
+  const k = Math.round(Number(tokens) / K_UNIT);
+  return AI_CTX_OUT_PRESETS.includes(k) ? k : 0;
+}
+
+/** 模型窗口当前档位（k）：命中输入预设才显示具体档，否则显示默认值（0）。 */
+function contextPresetK(tokens, id) {
+  const k = contextK(tokens, id);
+  return AI_CTX_IN_PRESETS.includes(k) ? k : 0;
+}
+
+/** 手输新增那行的草稿：模型 ID 唯一必填，其余字段都用默认值，进编辑弹框再改。 */
+const newModelDraft = () => ({ id: '' });
+
+/** 新模型的默认高级配置：窗口按 ID 预置，输出自适应，图片输入放开，思考参数不发送。 */
+function newModel(id) {
+  return {
+    id,
+    alias: id,
+    contextTokens: presetContextK(id) * K_UNIT,
+    outputTokens: 0,
+    supportImages: true,
+    reasoning: { param: '', values: [] },
+  };
+}
 
 /** 服务与模型的临时字段（测试状态、新增草稿）不进持久化对象；窗口一律落成明确的 token 数。 */
 function cleanModel(m) {
-  return { id: m.id, alias: m.alias || m.id, contextTokens: contextK(m.contextTokens, m.id) * K_UNIT };
+  return {
+    id: m.id,
+    alias: m.alias || m.id,
+    contextTokens: contextK(m.contextTokens, m.id) * K_UNIT,
+    outputTokens: clampOutputTokens(m.outputTokens),
+    supportImages: m.supportImages !== false,
+    reasoning: {
+      param: String((m.reasoning && m.reasoning.param) || '').trim(),
+      values: ((m.reasoning && m.reasoning.values) || []).map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
+    },
+  };
 }
 
 function cleanService(svc) {
@@ -672,14 +753,17 @@ export default {
       permissions: AI_PERMISSIONS,
       draft: {},
       manual: {},
-      editing: {},
-      /** 手输模型时是否改过窗口：没改过就跟着模型 ID 刷新预填值。 */
-      ctxTouched: {},
+      /** 编辑模型弹框：svcId/modelId 定位目标行，其余是可编辑的别名与高级配置副本。 */
+      modelDlg: { visible: false, svcId: '', modelId: '', alias: '', contextK: 0, outputK: 0, supportImages: true, reasoning: { param: '', values: [] } },
+      /** 思考模式可选值的待输入草稿。 */
+      reasonDraft: '',
       /** 模型行拖动排序：svcId + from 标记被拖行，to 是插入位置（0 ~ length），-1 表示未在拖。 */
       modelDrag: { svcId: '', from: -1, to: -1 },
       picker: { visible: false, service: null, loading: false, error: '', filter: '', rows: [] },
       /** 搜索 Key 与模型 Key 同一套展示口径：默认打码，查看前先过系统身份验证。 */
       searchKey: { visible: false, checking: false },
+      /** 删除按钮 hover 提示的虚拟触发节点（按 服务|模型 存放按钮 DOM） */
+      delTipRefs: shallowReactive({}),
       /** 搜索测试的结果标签：null 是还没测过，ok/bad 决定 tag 颜色。 */
       searchTest: null,
       searchTesting: false,
@@ -735,6 +819,7 @@ export default {
         store.settingsDialog = v;
         if (!v) {
           this.picker.visible = false;
+          this.modelDlg.visible = false;
           // 没保存就不该留下预览效果：按已落盘的设置重新应用一遍（保存路径里 snapshot 已刷新，等于保持新外观）
           this.applyAppearance((store.snapshot && store.snapshot.settings) || {});
           // 预览同时切了系统标题栏和其它已开窗口，退回也要走同一条广播
@@ -791,6 +876,8 @@ export default {
   created() {
     // 模板里引用的静态界限值：普通实例字段，不需要 Vue 观测
     this.AI_LIMITS = AI_LIMITS;
+    this.CTX_IN_PRESETS = AI_CTX_IN_PRESETS;
+    this.CTX_OUT_PRESETS = AI_CTX_OUT_PRESETS;
     this.AI_SEARCH_PROVIDERS = AI_SEARCH_PROVIDERS;
     this.AI_SEARCH_LIMITS = AI_SEARCH_LIMITS;
     this.AI_SEARCH_FRESHNESS = AI_SEARCH_FRESHNESS;
@@ -849,7 +936,6 @@ export default {
       if (!s) return;
       this.newSvcIds = new Set();
       this.draft = {};
-      this.ctxTouched = {};
       this.form = {
         theme: s.theme || 'system',
         lang: s.lang || 'zh',
@@ -867,7 +953,7 @@ export default {
       const ref = ai.defaultRef;
       const refOk = !!(ref && services.some((sv) => sv.id === ref.serviceId && sv.models.some((m) => m.id === ref.modelId)));
       this.manual = {};
-      this.editing = {};
+      this.modelDlg = { visible: false, svcId: '', modelId: '', alias: '', contextK: 0, outputK: 0, supportImages: true, reasoning: { param: '', values: [] } };
       this.picker = { visible: false, service: null, loading: false, error: '', filter: '', rows: [] };
       this.ai = {
         ...AI_DEFAULTS,
@@ -1051,16 +1137,22 @@ export default {
         this.searchTesting = false;
       }
     },
+    /** 删除按钮的 hover 提示：popconfirm 的 reference 里包 tooltip 会互相抢触发，改用虚拟触发绑到按钮 DOM */
+    setDelTipRef(svc, model, el) {
+      const key = svc.id + '|' + model.id;
+      const dom = el && el.$el ? el.$el : el;
+      if (dom) this.delTipRefs[key] = dom;
+      else delete this.delTipRefs[key];
+    },
     removeService(i) {
       const [gone] = this.ai.services.splice(i, 1);
       if (!gone) return;
       delete this.draft[gone.id];
       delete this.manual[gone.id];
-      delete this.ctxTouched[gone.id];
       this.newSvcIds.delete(gone.id);
-      for (const m of gone.models) delete this.editing[gone.id + '#' + m.id];
       if (this.ai.defaultRef && this.ai.defaultRef.serviceId === gone.id) this.ai.defaultRef = null;
       if (this.picker.service && this.picker.service.id === gone.id) this.picker.visible = false;
+      if (this.modelDlg.svcId === gone.id) this.modelDlg.visible = false;
     },
     isDefaultModel(svc, model) {
       const ref = this.ai.defaultRef;
@@ -1076,44 +1168,78 @@ export default {
     },
     closeManual(svc) {
       this.draft[svc.id] = newModelDraft();
-      this.ctxTouched[svc.id] = false;
       this.manual[svc.id] = false;
     },
+    /** 编辑弹框里改的是副本，保存时才写回模型行。 */
     startModelEdit(svc, model) {
-      this.editing[svc.id + '#' + model.id] = {
+      this.modelDlg = {
+        visible: true,
+        svcId: svc.id,
+        modelId: model.id,
         alias: model.alias || model.id,
-        contextK: contextK(model.contextTokens, model.id),
+        contextK: contextPresetK(model.contextTokens, model.id),
+        outputK: outputK(model.outputTokens),
+        supportImages: model.supportImages !== false,
+        reasoning: {
+          param: String((model.reasoning && model.reasoning.param) || ''),
+          values: ((model.reasoning && model.reasoning.values) || []).slice(),
+        },
       };
+      this.reasonDraft = '';
     },
-    cancelModelEdit(svc, model) {
-      delete this.editing[svc.id + '#' + model.id];
+    addReasonValue() {
+      const v = String(this.reasonDraft || '').trim();
+      if (!v) return;
+      if (this.modelDlg.reasoning.values.includes(v)) {
+        this.$message.warning(t('settings.ai.reasonValueExists'));
+        return;
+      }
+      this.modelDlg.reasoning.values.push(v);
+      this.reasonDraft = '';
     },
-    /** 一次编辑同时收别名与上下文窗口，避免模型行堆两对按钮。 */
-    applyModelEdit(model, box) {
-      model.alias = String(box.alias || '').trim() || model.id;
-      model.contextTokens = toTokens(box.contextK, model.id);
+    /** 下拉选「默认」（0）时按模型 ID 预置窗口 / 输出留空自适应；别名留空回落模型 ID。 */
+    saveModelEdit() {
+      const dlg = this.modelDlg;
+      const svc = this.ai.services.find((s) => s.id === dlg.svcId);
+      const model = svc && svc.models.find((m) => m.id === dlg.modelId);
+      if (!model) {
+        dlg.visible = false;
+        return;
+      }
+      model.alias = String(dlg.alias || '').trim() || model.id;
+      model.contextTokens = toTokens(dlg.contextK, model.id);
+      model.outputTokens = dlg.outputK > 0 ? dlg.outputK * K_UNIT : 0;
+      model.supportImages = !!dlg.supportImages;
+      model.reasoning = {
+        param: String(dlg.reasoning.param || '').trim(),
+        values: dlg.reasoning.values.map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
+      };
+      dlg.visible = false;
     },
-    commitModelEdit(svc, model) {
-      const box = this.editing[svc.id + '#' + model.id];
-      if (box) this.applyModelEdit(model, box);
-      this.cancelModelEdit(svc, model);
-    },
-    /** 只读态直接显示生效的窗口数字，单位 k token。 */
-    ctxText(m) {
-      return contextK(m.contextTokens, m.id) + 'k';
-    },
-    /** 手输模型 ID 时跟着刷新窗口初值，用户自己改过就不再覆盖。 */
-    onDraftId(svc) {
-      const box = this.draft[svc.id];
-      if (box && !this.ctxTouched[svc.id]) box.contextK = presetContextK(box.id);
-    },
-    markCtxTouched(svc) {
-      this.ctxTouched[svc.id] = true;
+    /** 模型行的测试连接：跳过 /models 捷径，用该模型真实补全一次才算数。 */
+    async testModel(svc, model) {
+      if (model.testing) return;
+      if (!api.aiTest) {
+        this.$message.warning(t('msg.needElectron'));
+        return;
+      }
+      if (!String(svc.baseUrl || '').trim() || !String(svc.apiKey || '').trim()) {
+        this.$message.warning(t('settings.ai.testIncomplete'));
+        return;
+      }
+      model.testing = true;
+      try {
+        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiKey: svc.apiKey, model: model.id, requireModel: true }));
+        this.$message.success(t('settings.ai.testOk', { ms: r.ms }));
+      } catch (e) {
+        this.$message.error(this.aiErrorText(e));
+      } finally {
+        model.testing = false;
+      }
     },
     removeModel(svc, j) {
       const [gone] = svc.models.splice(j, 1);
       if (!gone) return;
-      delete this.editing[svc.id + '#' + gone.id];
       const ref = this.ai.defaultRef;
       if (ref && ref.serviceId === svc.id && ref.modelId === gone.id) this.ai.defaultRef = null;
     },
@@ -1128,7 +1254,7 @@ export default {
         this.$message.warning(t('settings.ai.modelExists'));
         return;
       }
-      svc.models.push({ id, alias: String(box.alias || '').trim() || id, contextTokens: toTokens(box.contextK, id) });
+      svc.models.push(newModel(id));
       this.closeManual(svc);
     },
     onModelDragStart(event, svc, j) {
@@ -1190,7 +1316,7 @@ export default {
         // 网关回什么 ID 都有可能：含空格或超长的 ID 主进程收不下，别让用户勾一个存不进去的
         this.picker.rows = (r.models || [])
           .filter((id) => MODEL_ID_RE.test(String(id)))
-          .map((id) => ({ id, alias: id, contextK: presetContextK(id), added: existing.has(id), picked: false }));
+          .map((id) => ({ id, added: existing.has(id), picked: false }));
       } catch (e) {
         this.picker.error = this.aiErrorText(e);
       } finally {
@@ -1208,7 +1334,7 @@ export default {
       }
       for (const row of chosen) {
         if (svc.models.some((m) => m.id === row.id)) continue;
-        svc.models.push({ id: row.id, alias: String(row.alias || '').trim() || row.id, contextTokens: toTokens(row.contextK, row.id) });
+        svc.models.push(newModel(row.id));
       }
       this.picker.visible = false;
     },
@@ -1297,15 +1423,9 @@ export default {
       else text = msg || t('auth.failed');
       this.$message.error(text);
     },
-    /** 保存前收尾：编辑框里的别名与窗口就地提交，手输框里残留的模型 ID 必须先生效或清空。 */
+    /** 保存前收尾：开着的模型编辑弹框一并提交（原行内编辑也是点保存即生效），手输框残留的 ID 必须先生效或清空。 */
     commitPendingAi() {
-      for (const svc of this.ai.services) {
-        for (const m of svc.models) {
-          const box = this.editing[svc.id + '#' + m.id];
-          if (box) this.applyModelEdit(m, box);
-        }
-      }
-      this.editing = {};
+      if (this.modelDlg.visible) this.saveModelEdit();
       const stale = this.ai.services.some((svc) => {
         const box = this.draft[svc.id];
         return !!(box && String(box.id || '').trim());
@@ -1487,11 +1607,11 @@ export default {
 .svc-models { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
 .svc-models-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-3); margin-bottom: 2px; }
 .svc-models-head .el-button.head-plus { padding: 0; height: 18px; font-size: 13px; color: var(--accent); }
-/* 模型区与拉取弹框共用列宽：拖拽柄 / ID / 别名 / 上下文 / 操作 */
+/* 模型行列宽：拖拽柄 / ID / 别名 / 操作 */
 .model-cols,
 .model-row {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1.4fr) minmax(0, 1fr) 108px 132px;
+  grid-template-columns: 14px minmax(0, 1.5fr) minmax(0, 1fr) 118px;
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -1517,38 +1637,29 @@ export default {
 .model-row.drop-after::after { bottom: 0; }
 .model-id { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-alias { color: var(--text-2); font-size: 11.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-alias-input { width: 100%; min-width: 0; }
-.model-ctx-input { width: 100%; margin-top: 0; }
-.model-ctx-input :deep(.el-input__inner) { text-align: left; font-size: 11.5px; }
-.model-ctx {
-  justify-self: start;
-  min-width: 52px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--bg-hover);
-  color: var(--text-2);
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-}
-.model-ops { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.model-star { cursor: pointer; font-size: 14px; color: var(--text-3); }
-.model-star:hover { color: #e6a23c; }
-.model-star.on { color: #f0c040; }
+/* 操作列四颗图标钮统一尺寸与间距，整组在列内居中；星星与其他按钮同规格 */
+.model-ops { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
+.model-op { width: 20px; height: 20px; margin: 0; padding: 0; font-size: 15px; color: var(--text-3); }
+.model-op :deep(.el-icon) { font-size: 15px; }
+.model-star.on { color: #e6a23c; }
+/* hover 规则要压过 .model-op 的基础色，统一提亮；删除用警示色提示不可逆 */
+.model-op:hover, .model-star:hover { color: var(--accent); }
+.model-star.on, .model-star.on:hover { color: #e6a23c; }
+.model-op.model-del:hover { color: var(--danger); }
 .model-empty { font-size: 11.5px; color: var(--text-3); padding: 2px 0 4px; }
 .model-add { margin-top: 4px; }
-.model-add .add-ctx { width: 100%; margin-top: 0; }
-.model-add .add-ctx :deep(.el-input__inner) { text-align: left; font-size: 11.5px; }
+/* 三种状态共用固定高度：加载时不会只有一行、结果回来也不会突然撑开弹窗 */
+.pick-stage { height: 320px; display: flex; flex-direction: column; }
 .pick-head { margin-bottom: 8px; }
-.pick-list { max-height: 44vh; overflow-y: auto; }
+.pick-list { flex: 1; min-height: 0; overflow-y: auto; }
 .pick-list::-webkit-scrollbar { width: 6px; }
 .pick-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .pick-list::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
 .pick-list::-webkit-scrollbar-track { background: transparent; }
-/* 与模型列表同一套列宽，只是少了拖拽柄与操作两列 */
+/* 与模型列表同一套观感：勾选框 / 模型 ID */
 .pick-row {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1.4fr) minmax(0, 1fr) 108px;
+  grid-template-columns: 18px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   font-size: 12px;
@@ -1562,19 +1673,35 @@ export default {
   letter-spacing: 0.4px;
   color: var(--text-3);
 }
-/* 列头左对齐到单元格文字：el-input__wrapper 左内边距 11px + 1px 线，
-   controls-position=right 的数字框是 15px */
-.pick-row.is-head .is-alias { padding-left: 12px; }
-.pick-row.is-head .is-ctx { padding-left: 15px; }
 .pick-row.added { opacity: 0.55; }
 .pick-row :deep(.el-checkbox) { margin-right: 0; }
-.pick-ctx { width: 100%; margin-top: 0; }
-.pick-ctx :deep(.el-input__inner) { text-align: left; font-size: 11.5px; }
 .pick-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pick-id { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-added { font-size: 10px; color: var(--text-3); flex: none; }
 .pick-state { font-size: 12px; color: var(--text-3); padding: 10px 0; }
 .pick-state.bad { color: var(--danger); }
+.pick-stage > .pick-state { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.pick-state.is-loading-state .el-icon { font-size: 18px; }
+/* 编辑模型弹框：窄标签 + 控件的表单节奏，与设置页字段一致 */
+.mdlg-field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.mdlg-field > span { flex: none; width: 72px; font-size: 12px; color: var(--text-2); }
+.mdlg-section {
+  display: flex; align-items: center; gap: 5px;
+  margin: 14px 0 8px; font-size: 12px; font-weight: 600; color: var(--text);
+}
+.mdlg-ctx-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.mdlg-ctx-label { flex: none; width: 72px; font-size: 12px; color: var(--text-2); }
+.mdlg-ctx-row .mdlg-select { width: 190px; }
+.mdlg-tip { margin: 2px 0 0; font-size: 11px; color: var(--text-3); line-height: 1.6; }
+/* 通用 radio-group 是竖排且 margin-right:0，这里提高特异性让两项横排并留出间距 */
+.el-radio-group.mdlg-radio-row { display: inline-flex; flex-direction: row; align-items: center; gap: 24px; }
+.el-radio-group.mdlg-radio-row .el-radio { margin-right: 0; }
+.mdlg-reason { display: flex; flex-direction: column; gap: 8px; }
+.mdlg-reason-param { display: flex; align-items: center; gap: 10px; }
+.mdlg-reason-param > span { flex: none; width: 72px; font-size: 12px; color: var(--text-2); }
+.mdlg-reason-param .el-input { flex: 1; min-width: 0; }
+.mdlg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.mdlg-tags .el-input { flex: 1; min-width: 150px; }
 /* Element Plus 的 radio-group 是 inline-flex，竖排要在容器上改方向；radio 自带 32px 行高 */
 .el-radio-group { display: inline-flex; flex-direction: column; align-items: flex-start; }
 .el-radio-group .el-radio { margin-right: 0; }
@@ -1738,4 +1865,9 @@ html.theme-light .brand-github {
   opacity: 0.5;
   cursor: not-allowed;
 }
+</style>
+
+<!-- 气泡框 teleport 到 body，scoped 样式打不到；确认框（popconfirm）关闭淡出改为即时消失 -->
+<style>
+.el-popper:has(.el-popconfirm).el-fade-in-linear-leave-active { transition-duration: 0s; }
 </style>

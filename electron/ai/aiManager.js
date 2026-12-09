@@ -76,15 +76,40 @@ function attachmentMeta(att) {
 }
 
 /** 图片走多模态 part，文本按文件名标段注入；没有附件时仍保持纯字符串 content。 */
-function userContent(text, attachments) {
+function userContent(text, attachments, supportImages) {
   if (!attachments.length) return text;
   const parts = [];
   if (text) parts.push({ type: 'text', text });
   for (const a of attachments) {
+    // 面板已按模型门控上传；这里兜住「传图后才切到不支持图片的模型」这种队列竞态
+    if (a.kind === 'image' && supportImages === false) continue;
     if (a.kind === 'image') parts.push({ type: 'image_url', image_url: { url: a.data } });
     else parts.push({ type: 'text', text: '--- attachment: ' + a.name + ' ---\n' + a.data });
   }
   return parts;
+}
+
+/**
+ * 思考模式配置转请求体字段：参数路径按点号嵌套展开（reasoning.effort → body.reasoning.effort），
+ * 强度取可选值列表第一项——列表顺序即优先级，「默认」表示跟随模型默认、不发送参数。
+ * 只注入主对话流；标题、摘要这类辅助补全不带，避免推理额度被杂活吃掉。
+ */
+function reasoningExtra(reasoning) {
+  const cfg = reasoning || {};
+  const param = String(cfg.param || '').trim();
+  const value = Array.isArray(cfg.values) && cfg.values[0] ? String(cfg.values[0]).trim() : '';
+  if (!param || !value || value === '默认' || /^default$/i.test(value)) return null;
+  const rawParts = param.split('.').map((p) => p.trim()).filter(Boolean);
+  const blocked = new Set(['__proto__', 'prototype', 'constructor']);
+  if (!rawParts.length || rawParts.some((p) => blocked.has(p))) return null;
+  const parts = rawParts;
+  const body = {};
+  let node = body;
+  for (let i = 0; i < parts.length; i++) {
+    if (i === parts.length - 1) node[parts[i]] = value;
+    else node = node[parts[i]] = node[parts[i]] || {};
+  }
+  return body;
 }
 
 class AiManager {
@@ -723,12 +748,14 @@ class AiManager {
   }
 
   /**
-   * 这一轮真正发给模型的输出上限：优先用降载学到的档位，否则按窗口推一个。
-   * 不放进设置是因为这两个值用户都猜不准——猜高了整轮提问直接 400。
+   * 这一轮真正发给模型的输出上限：优先用降载学到的档位（用户显式配高了也在这里被压回
+   * 实测可行值，避免每轮都先吃一次 400），其次用模型上显式配置的输出上限，
+   * 两者都没有才按窗口推一个。显式值用户自己负责，不再代做 8192 封顶。
    */
   _outputCap(conv, model) {
     const learned = conv.outputCaps[model.model];
     if (Number.isFinite(learned) && learned > 0) return learned;
+    if (Number.isFinite(model.outputTokens) && model.outputTokens > 0) return model.outputTokens;
     return Math.max(OUTPUT_MIN, Math.min(OUTPUT_MAX, Math.round(model.contextTokens * OUTPUT_RATIO)));
   }
 
@@ -881,7 +908,7 @@ class AiManager {
     conv.running = true;
     conv.abort = abort;
     conv.turnId = 't' + (conv.turnSeq += 1);
-    const userMessage = { role: 'user', content: userContent(text, attachments) };
+    const userMessage = { role: 'user', content: userContent(text, attachments, model.supportImages) };
     conv.messages.push(userMessage);
     // 插话沿用它自己的气泡 id 落盘，面板编辑这条时才能按 id 找回同一行记录
     const userId = USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID();
@@ -952,7 +979,7 @@ class AiManager {
           conv.turnId = 't' + (conv.turnSeq += 1);
           for (const item of arrived) {
             const atts = item.attachments || [];
-            conv.messages.push({ role: 'user', content: userContent(item.text, atts) });
+            conv.messages.push({ role: 'user', content: userContent(item.text, atts, model.supportImages) });
             this._record(conv, { role: 'user', text: item.text, steer: true, id: item.id, attachments: atts.map(attachmentMeta) });
             this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text, attachments: atts.map(attachmentMeta) });
           }
@@ -978,6 +1005,7 @@ class AiManager {
           tools: tools.definitions,
           maxTokens: cap,
           temperature: settings.temperature,
+          extraBody: reasoningExtra(model.reasoning),
           signal: abort.signal,
           log: this.log,
           onText: (piece) => {

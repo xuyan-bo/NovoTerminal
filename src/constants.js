@@ -547,6 +547,10 @@ export const AI_CONTEXT_PRESETS = [
   ['command', 128],
 ];
 
+/** 编辑模型弹框的上下文快捷项（k token）：输入档与输出档各一条。 */
+export const AI_CTX_IN_PRESETS = [128, 256, 512, 1024];
+export const AI_CTX_OUT_PRESETS = [4, 16, 32, 128];
+
 /**
  * 联网搜索的服务商下拉项，必须与 electron/ai/webSearch.js 的 PROVIDERS 一致：
  * 那边承载真实请求与响应解析，这边只给设置页下拉与默认地址占位。改一处必须改两处。

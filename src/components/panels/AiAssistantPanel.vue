@@ -406,7 +406,7 @@
           @paste="onPaste"
         ></textarea>
         <div class="ai-bar">
-          <el-tooltip :content="$t('ai.attPickTip')" placement="top">
+          <el-tooltip :content="supportsImages ? $t('ai.attPickTip') : $t('ai.attDisabledTip')" placement="top">
             <button
               type="button"
               class="bar-btn bar-icon"
@@ -750,6 +750,14 @@ export default {
     modelRef() {
       const [serviceId, modelId] = String(this.modelKey || '').split('::');
       return serviceId && modelId ? { serviceId, modelId } : null;
+    },
+    /** 当前会话生效模型是否支持图片输入：旧配置缺该字段一律按支持收，不能悄悄关掉入口。 */
+    supportsImages() {
+      const ref = this.modelRef || this.ai.defaultRef;
+      if (!ref) return true;
+      const svc = (this.ai.services || []).find((s) => s.id === ref.serviceId);
+      const model = svc && (svc.models || []).find((m) => m.id === ref.modelId);
+      return !model || model.supportImages !== false;
     },
     sessionTitleText() {
       if (!this.items.length) return t('ai.sessionNew');
@@ -1444,12 +1452,18 @@ export default {
       const paths = [];
       const pendingImages = [];
       const pendingTexts = [];
+      let imageBlocked = false;
       for (const f of files || []) {
         const p = api.getPathForFile ? api.getPathForFile(f) : '';
         if (p) paths.push(p);
-        else if (f && String(f.type || '').startsWith('image/')) pendingImages.push(f);
+        else if (f && String(f.type || '').startsWith('image/')) {
+          // 模型不支持图片时直接丢弃无路径的图片（截图/粘贴），别按文本读成乱码
+          if (this.supportsImages) pendingImages.push(f);
+          else imageBlocked = true;
+        }
         else if (f) pendingTexts.push(f);
       }
+      if (imageBlocked) this.$message.warning(t('ai.attImgDisabled'));
       const images = await Promise.all(pendingImages.map((f) => new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve({ name: f.name || t('ai.attPasted'), dataUrl: String(reader.result || '') });
@@ -1473,8 +1487,18 @@ export default {
     },
 
     applyAttachments(r) {
-      const files = (r && r.files) || [];
+      let files = (r && r.files) || [];
       const failed = (r && r.failed) || [];
+      // 走文件路径进来的附件主进程才能判 kind：模型不支持图片时在这里统一拦下并回收临时文件
+      if (!this.supportsImages) {
+        const images = files.filter((a) => a.kind === 'image');
+        if (images.length) {
+          this.$message.warning(t('ai.attImgDisabled'));
+          const ids = images.map((a) => a.id).filter(Boolean);
+          files = files.filter((a) => a.kind !== 'image');
+          if (ids.length) this.dropAttachmentIds(ids);
+        }
+      }
       const room = ATT_LIMIT - this.attachments.length;
       if (files.length > room) this.$message.warning(t('ai.attLimit'));
       this.attachments = this.attachments.concat(files.slice(0, Math.max(0, room)));

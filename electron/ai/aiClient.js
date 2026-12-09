@@ -75,9 +75,11 @@ function reasonOf(delta) {
  * 第一条分片到达就用 onCall 报出工具名：参数要整轮跑完才有 tool 事件，这段静默面板得先知道。
  */
 async function streamChat(opts) {
-  const { baseUrl, apiKey, model, messages, tools, maxTokens, temperature, signal, onText, onReason, onCall, log } = opts;
+  const { baseUrl, apiKey, model, messages, tools, maxTokens, temperature, signal, onText, onReason, onCall, log, extraBody } = opts;
   const body = () => {
     const b = {
+      // 用户自填的思考参数先展开：核心字段后写，防止参数名撞上 model/messages 把请求改坏
+      ...extraBody,
       model,
       messages,
       temperature,
@@ -189,19 +191,24 @@ async function completeOnce(opts) {
 /**
  * 设置页的「测试连接」：只验证地址与 Key 可用，不把模型清单带回去（清单由「添加模型」单独拉）。
  * 优先打 /models；网关不支持该端点时退化成一次 1 token 的补全，此时必须有模型名。
+ * 模型行的「测试连接」传 requireModel：跳过 /models 捷径，直接用指定模型发一次真实补全，
+ * /models 通了不代表列表里登记的那个模型名在该网关上真的可用。
  */
 async function testConnection(opts) {
   const { baseUrl, apiKey, model, signal } = opts;
+  const requireModel = !!opts.requireModel && !!model;
   const client = new OpenAI({ apiKey, baseURL: baseUrl, maxRetries: 0, timeout: TEST_TIMEOUT_MS });
   const started = Date.now();
   let probeError = null;
-  try {
-    await client.models.list({ signal });
-    return { ok: true, ms: Date.now() - started, via: 'models' };
-  } catch (error) {
-    const mapped = toAiError(error);
-    if (mapped.code === 'AI_AUTH' || mapped.code === 'AI_CANCELED') throw mapped;
-    probeError = mapped;
+  if (!requireModel) {
+    try {
+      await client.models.list({ signal });
+      return { ok: true, ms: Date.now() - started, via: 'models' };
+    } catch (error) {
+      const mapped = toAiError(error);
+      if (mapped.code === 'AI_AUTH' || mapped.code === 'AI_CANCELED') throw mapped;
+      probeError = mapped;
+    }
   }
   if (!model) throw probeError;
   try {
