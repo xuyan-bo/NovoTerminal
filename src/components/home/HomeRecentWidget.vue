@@ -195,32 +195,42 @@ export default {
   color: var(--text-3);
 }
 
+/* 连接与删除是带框的图标按钮：底板 + 描边才认得出可点，悬停才有主色/危险色反馈 */
 .recent-connect-btn,
 .recent-delete-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   padding: 0;
   margin: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-2);
   cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
 
-.recent-connect-btn:hover:not(:disabled),
-.recent-delete-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+.recent-connect-btn:not(:disabled):hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
+/* 资产已删或该访问方式停用时不可点：只压暗，不隐藏，行还在原位 */
 .recent-connect-btn:disabled {
-  opacity: 0.4;
+  color: var(--text-3);
   cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.recent-delete-btn:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: rgba(245, 108, 108, 0.12);
 }
 
 .recent-connect-btn :deep(svg),

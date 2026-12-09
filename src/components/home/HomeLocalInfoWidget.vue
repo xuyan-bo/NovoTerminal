@@ -5,14 +5,13 @@
         <span v-if="osShort" class="os-badge">{{ osShort }}</span>
         <span class="sys-main mono">{{ sysMain }}</span>
       </div>
-      <div class="uptime-hero mono">{{ uptimeText }}</div>
+      <div class="uptime-hero mono"><span class="uptime-lbl">{{ $t('home.w.uptime') }}</span>{{ uptimeText }}</div>
       <div class="sys-grid">
         <div class="sys-kv"><span class="k">{{ $t('home.w.hostname') }}</span><span class="v" :title="info.hostname">{{ info.hostname || '—' }}</span></div>
-        <div class="sys-kv"><span class="k">CPU</span><span class="v" :title="info.cpuModel">{{ info.cpuModel || '—' }}</span></div>
+        <div class="sys-kv"><span class="k">{{ $t('home.w.os') }}</span><span class="v" :title="osText">{{ osText }}</span></div>
+        <div class="sys-kv wide"><span class="k">CPU</span><span class="v" :title="info.cpuModel">{{ info.cpuModel || '—' }}</span></div>
         <div class="sys-kv"><span class="k">{{ $t('home.w.cores') }}</span><span class="v mono">{{ info.cores || '—' }}</span></div>
         <div class="sys-kv"><span class="k">{{ $t('home.w.mem') }}</span><span class="v mono">{{ memTotalText }}</span></div>
-        <div class="sys-kv"><span class="k">{{ $t('home.w.os') }}</span><span class="v" :title="osText">{{ osText }}</span></div>
-        <div class="sys-kv"><span class="k">App</span><span class="v mono">v{{ info.appVersion || '—' }}</span></div>
       </div>
     </section>
 
@@ -20,13 +19,14 @@
       <section class="card metric-card">
         <div class="sec-head">
           <span class="sec-name">CPU</span>
-          <span class="sec-badge mono">{{ cpuText }}</span>
+          <span class="sec-badge mono">{{ $t('home.w.cores') }} {{ info.cores || '—' }}</span>
         </div>
         <div class="metric-flex">
-          <div ref="cpuDonut" class="donut"></div>
-          <div class="metric-legend">
-            <div class="legend-item"><span class="dot" style="background: var(--accent)"></span><span class="lbl">{{ $t('home.w.load') }}</span><span class="val mono">{{ cpuText }}</span></div>
-            <div class="legend-item"><span class="dot" style="background: var(--success)"></span><span class="lbl">{{ $t('home.w.cores') }}</span><span class="val mono">{{ info.cores || '—' }}</span></div>
+          <div class="donut-wrap">
+            <div ref="cpuDonut" class="donut"></div>
+            <div class="donut-center">
+              <span class="dc-num mono" :style="{ color: tones.cpu }">{{ cpuText }}</span>
+            </div>
           </div>
         </div>
         <div ref="cpuTrend" class="trend"></div>
@@ -35,15 +35,17 @@
       <section class="card metric-card">
         <div class="sec-head">
           <span class="sec-name">{{ $t('home.w.mem') }}</span>
-          <span class="sec-badge mono">{{ memPctText }}</span>
+          <span class="sec-badge mono">{{ $t('home.w.used') }} {{ memUsedText }} / {{ memTotalText }}</span>
         </div>
         <div class="metric-flex">
-          <div ref="memDonut" class="donut"></div>
-          <div class="metric-legend">
-            <div class="legend-item"><span class="dot" style="background: var(--danger)"></span><span class="lbl">{{ $t('home.w.used') }}</span><span class="val mono">{{ memUsedText }}</span></div>
-            <div class="legend-item"><span class="dot" style="background: var(--success)"></span><span class="lbl">{{ $t('home.w.free') }}</span><span class="val mono">{{ memFreeText }}</span></div>
+          <div class="donut-wrap">
+            <div ref="memDonut" class="donut"></div>
+            <div class="donut-center">
+              <span class="dc-num mono" :style="{ color: tones.mem }">{{ memPctText }}</span>
+            </div>
           </div>
         </div>
+        <div ref="memTrend" class="trend"></div>
       </section>
     </div>
   </div>
@@ -60,10 +62,23 @@ echarts.use([PieChart, LineChart, GridComponent, TooltipComponent, CanvasRendere
 
 const HISTORY = 45;
 
+/** 与资产性能监控同一套水位色：中负载橙、高负载红，低负载按指标区分（CPU 蓝、内存绿）。 */
+function toneOf(pct, c, low) {
+  return pct > 85 ? c.danger : pct > 70 ? c.warning : low;
+}
+
 export default {
   name: 'HomeLocalInfoWidget',
   data() {
-    return { info: {}, cpuPercent: 0, memPercent: 0, cpuHist: [], tick: 0 };
+    return {
+      info: {},
+      cpuPercent: 0,
+      memPercent: 0,
+      cpuHist: [],
+      memHist: [],
+      tick: 0,
+      tones: { cpu: 'var(--accent)', mem: 'var(--success)' },
+    };
   },
   computed: {
     themeTick() {
@@ -92,9 +107,6 @@ export default {
       const total = Number(this.info.totalMemGB) || 0;
       const free = Number(this.info.freeMemGB) || 0;
       return Math.max(0, total - free).toFixed(1) + 'G';
-    },
-    memFreeText() {
-      return (Number(this.info.freeMemGB) || 0).toFixed(1) + 'G';
     },
     /** 用快照时间戳外推，表每秒走一次 */
     uptimeText() {
@@ -125,13 +137,15 @@ export default {
       this.tick += 1;
     }, 1000);
     if (window.ResizeObserver) {
-      this._ro = new ResizeObserver(() => this.resizeAll());
+      this._ro = new ResizeObserver(() => this.queueRender());
       this._ro.observe(this.$el);
     }
   },
   beforeUnmount() {
     clearInterval(this._pollTimer);
     clearInterval(this._tickTimer);
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this._raf = null;
     if (this._ro) {
       try {
         this._ro.disconnect();
@@ -156,6 +170,8 @@ export default {
         this.info = r;
         this.cpuHist.push(this.cpuPercent);
         while (this.cpuHist.length > HISTORY) this.cpuHist.shift();
+        this.memHist.push(this.memPercent);
+        while (this.memHist.length > HISTORY) this.memHist.shift();
         this.$nextTick(this.renderAll);
       } catch (_) {
         // 浏览器预览没有桥接：保留占位，不伪造数据
@@ -171,6 +187,7 @@ export default {
         elevated: read('--bg-elevated'),
         accent: read('--accent'),
         success: read('--success'),
+        warning: read('--warning'),
         danger: read('--danger'),
       };
     },
@@ -186,23 +203,22 @@ export default {
       this._charts[name] = echarts.init(el);
       return this._charts[name];
     },
-    renderDonut(name, pct, parts) {
+    renderDonut(name, pct, color) {
       const chart = this.ensureChart(name, this.$refs[name]);
       if (!chart) return;
       const c = this.palette();
-      const data = parts
-        ? parts.map((p) => ({ value: Math.max(0.1, p.value), itemStyle: { color: p.color } }))
-        : [
-            { value: Math.max(0.1, pct), itemStyle: { color: c.accent } },
-            { value: Math.max(0.1, 100 - pct), itemStyle: { color: c.border } },
-          ];
+      // 与资产性能监控卡片同一个口径：一条已用进度 + 底色轨道，环心读数就是这条进度的占比
+      const data = [
+        { value: Math.max(0.1, pct), itemStyle: { color } },
+        { value: Math.max(0.1, 100 - pct), itemStyle: { color: c.border } },
+      ];
       chart.setOption(
         {
           animation: false,
           series: [
             {
               type: 'pie',
-              radius: ['64%', '84%'],
+              radius: ['64%', '86%'],
               center: ['50%', '50%'],
               label: { show: false },
               labelLine: { show: false },
@@ -210,27 +226,20 @@ export default {
               data,
             },
           ],
-          graphic: [
-            {
-              type: 'text',
-              left: 'center',
-              top: 'center',
-              style: { text: Math.round(pct) + '%', fill: c.text, fontSize: 14, fontWeight: 700, fontFamily: 'Consolas' },
-            },
-          ],
         },
         true
       );
       chart.resize();
     },
-    renderTrend() {
-      const chart = this.ensureChart('cpuTrend', this.$refs.cpuTrend);
+    renderTrend(name, el, hist, color, label) {
+      const chart = this.ensureChart(name, el);
       if (!chart) return;
       const c = this.palette();
+      // 走势条只有 20~40px 高，按迷你图渲染：去掉坐标轴与网格，只留曲线和悬停读数
       chart.setOption(
         {
           animation: false,
-          grid: { left: 28, right: 6, top: 4, bottom: 12 },
+          grid: { left: 0, right: 0, top: 4, bottom: 0 },
           tooltip: {
             trigger: 'axis',
             confine: true,
@@ -238,13 +247,14 @@ export default {
             borderColor: c.border,
             textStyle: { color: c.text, fontSize: 11 },
             axisPointer: { type: 'line', lineStyle: { color: c.text3, type: 'dashed' } },
-            formatter: (params) => params.map((p) => p.marker + ' CPU&nbsp;&nbsp;' + Number(p.value).toFixed(0) + '%').join('<br>'),
+            formatter: (params) =>
+              params.map((p) => p.marker + ' ' + label + '&nbsp;&nbsp;' + Number(p.value).toFixed(0) + '%').join('<br>'),
           },
           xAxis: {
             type: 'category',
             boundaryGap: false,
-            data: this.cpuHist.map((_, i) => i),
-            axisLine: { lineStyle: { color: c.border } },
+            data: hist.map((_, i) => i),
+            axisLine: { show: false },
             axisTick: { show: false },
             axisLabel: { show: false },
           },
@@ -252,18 +262,20 @@ export default {
             type: 'value',
             min: 0,
             max: 100,
-            splitLine: { lineStyle: { color: c.border, type: 'dashed' } },
-            axisLabel: { color: c.text3, fontSize: 8, formatter: '{value}%' },
+            axisLine: { show: false },
+            axisTick: { show: false },
+            splitLine: { show: false },
+            axisLabel: { show: false },
           },
           series: [
             {
-              name: 'CPU',
+              name: label,
               type: 'line',
-              data: this.cpuHist.map((v) => +v.toFixed(1)),
+              data: hist.map((v) => +v.toFixed(1)),
               symbol: 'none',
-              itemStyle: { color: c.accent },
-              lineStyle: { color: c.accent, width: 1.4 },
-              areaStyle: { color: c.accent, opacity: 0.14 },
+              itemStyle: { color },
+              lineStyle: { color, width: 1.4 },
+              areaStyle: { color, opacity: 0.14 },
             },
           ],
         },
@@ -273,23 +285,20 @@ export default {
     },
     renderAll() {
       const c = this.palette();
-      this.renderDonut('cpuDonut', this.cpuPercent);
-      const total = Number(this.info.totalMemGB) || 0;
-      const free = Number(this.info.freeMemGB) || 0;
-      const cache = Math.max(0, total - free - (total * this.memPercent) / 100);
-      this.renderDonut('memDonut', this.memPercent, [
-        { value: (total * this.memPercent) / 100, color: c.danger },
-        { value: cache, color: c.success },
-        { value: Math.max(0, total - (total * this.memPercent) / 100 - cache), color: c.border },
-      ]);
-      this.renderTrend();
+      // 图例圆点与环形扇区共用这两个色，颜色不脱节，也和资产性能监控的水位色一致
+      this.tones = { cpu: toneOf(this.cpuPercent, c, c.accent), mem: toneOf(this.memPercent, c, c.success) };
+      this.renderDonut('cpuDonut', this.cpuPercent, this.tones.cpu);
+      this.renderDonut('memDonut', this.memPercent, this.tones.mem);
+      this.renderTrend('cpuTrend', this.$refs.cpuTrend, this.cpuHist, this.tones.cpu, 'CPU');
+      this.renderTrend('memTrend', this.$refs.memTrend, this.memHist, this.tones.mem, this.$t('home.w.mem'));
     },
-    resizeAll() {
-      for (const chart of Object.values(this._charts)) {
-        try {
-          chart.resize();
-        } catch (_) {}
-      }
+    queueRender() {
+      // 缩放时容器查询先改环的尺寸，下一帧重画才能拿到新直径
+      if (this._raf) return;
+      this._raf = requestAnimationFrame(() => {
+        this._raf = null;
+        this.renderAll();
+      });
     },
   },
 };
@@ -337,18 +346,26 @@ export default {
 }
 
 .uptime-hero {
-  margin: 8px 0;
-  font-size: 22px;
+  margin: 6px 0;
+  font-size: 21px;
   font-weight: 700;
   line-height: 1.2;
   color: var(--text);
   letter-spacing: 0.5px;
 }
 
+.uptime-lbl {
+  margin-right: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  letter-spacing: 0;
+}
+
 .sys-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px 12px;
+  gap: 4px 12px;
 }
 
 .sys-kv {
@@ -362,6 +379,10 @@ export default {
 .sys-kv .k {
   flex-shrink: 0;
   color: var(--text-3);
+}
+
+.sys-kv.wide {
+  grid-column: 1 / -1;
 }
 
 .sys-kv .v {
@@ -386,16 +407,21 @@ export default {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  /* 尺寸容器：环按卡片宽高双向取小，卡片再矮也不会把内容顶出卡片 */
+  container-type: size;
 }
 
 .sec-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 2px;
+  flex: 0 0 auto;
 }
 
 .sec-name {
+  flex-shrink: 0;
   font-size: 12px;
   font-weight: 600;
   color: var(--text);
@@ -403,58 +429,56 @@ export default {
 
 .sec-badge {
   margin-left: auto;
+  min-width: 0;
   font-size: 11px;
   color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
+/* 环占满卡片剩余空间并居中，读数写在环心，图例不再单占一行 */
 .metric-flex {
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  justify-content: center;
+}
+
+/* 尺寸按卡片高度给（卡片越高环越大），上下限保证不至于太小或撑破卡片 */
+.donut-wrap {
+  position: relative;
+  flex: 0 0 auto;
+  width: clamp(56px, 54cqb, 132px);
+  height: clamp(56px, 54cqb, 132px);
 }
 
 .donut {
-  width: 56px;
-  height: 56px;
-  flex-shrink: 0;
+  position: absolute;
+  inset: 0;
 }
 
-.metric-legend {
-  flex: 1;
-  min-width: 0;
+.donut-center {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.legend-item {
-  display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  min-width: 0;
+  justify-content: center;
+  pointer-events: none;
 }
 
-.legend-item .dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.legend-item .lbl {
-  color: var(--text-3);
-}
-
-.legend-item .val {
-  margin-left: auto;
-  color: var(--text);
+.dc-num {
+  font-size: clamp(16px, 11cqb, 30px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.5px;
 }
 
 .trend {
-  flex: 1;
-  min-height: 48px;
+  flex: 0 0 auto;
+  height: clamp(22px, 22%, 46px);
   width: 100%;
   margin-top: 4px;
 }

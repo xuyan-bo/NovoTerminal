@@ -3,6 +3,8 @@ import { api, unwrap } from './api';
 import { applySettings, t } from './i18n';
 import { resolveAdvanced } from './constants';
 import { getProtocol } from './protocols';
+import { DASH_DEFAULT_LAYOUT } from './lib/dashWidgets.js';
+import { normalizeLayout } from './lib/dashGrid.js';
 
 export const store = reactive({
   snapshot: { groups: [], credentials: [], recent: [], settings: { theme: 'system', lang: 'zh', dataPath: '', zoom: 100, font: 'default' } },
@@ -69,39 +71,16 @@ export function hostedInGroup() {
 
 /* ---- 首页可编辑仪表盘 ----
  * 布局与 SSH 监控组件的资产选择存在 settings.homeDashboard，随设置一起备份还原。
+ * 布局是 12 列网格的 { id, x, y, w, h }（旧版 span/height 由 normalizeLayout 迁移），
  * cfg 只放资产 id，凭证由主进程按资产库解析，渲染侧不接触。 */
 export const dashboard = reactive({
   layout: [],
   cfg: { monitor: [] },
+  /** 监控采样间隔（秒） */
   monitorIntervalSec: 4,
+  /** 卡片轮播自动翻页间隔（秒） */
+  carouselSec: 20,
 });
-
-const DASH_WIDGET_IDS = new Set(['monitor', 'assets', 'recent', 'localinfo', 'aiSummary', 'audit', 'logSearch']);
-const DASH_SPAN_MIN = 15;
-const DASH_SPAN_MAX = 100;
-const DASH_DEFAULT_LAYOUT = [
-  { id: 'monitor', span: 100 },
-  { id: 'assets', span: 33 },
-  { id: 'recent', span: 33 },
-  { id: 'localinfo', span: 34 },
-  { id: 'aiSummary', span: 50 },
-  { id: 'audit', span: 50 },
-  { id: 'logSearch', span: 100 },
-];
-
-/** span 存占页面可用宽度的百分比；旧版 3/6/12 档位迁移成对应比例 */
-function normalizeSpan(raw) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return 50;
-  if (n >= 3 && n <= 12 && Number.isInteger(n)) return Math.round((n / 12) * 100);
-  return Math.max(DASH_SPAN_MIN, Math.min(DASH_SPAN_MAX, Math.round(n)));
-}
-
-/** 自定义高度（px）；未设过返回 null，由组件用各自的默认档位兜底 */
-function normalizeHeight(raw) {
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 160 && n <= 720 ? Math.round(n) : null;
-}
 
 function normalizeAssetIds(raw) {
   if (!Array.isArray(raw)) return [];
@@ -114,25 +93,16 @@ function normalizeAssetIds(raw) {
 
 function normalizeDashboard(saved) {
   const layout = Array.isArray(saved && saved.layout)
-    ? saved.layout
-        .filter((w) => w && DASH_WIDGET_IDS.has(w.id))
-        .map((w) => {
-          const item = { id: w.id, span: normalizeSpan(w.span) };
-          const h = normalizeHeight(w.height);
-          if (h != null) item.height = h;
-          return item;
-        })
-    : null;
-  const seen = new Set();
-  const dedupLayout = layout
-    ? layout.filter((w) => !seen.has(w.id) && seen.add(w.id))
+    ? normalizeLayout(saved.layout)
     : DASH_DEFAULT_LAYOUT.map((w) => ({ ...w }));
   const cfg = saved && saved.cfg && typeof saved.cfg === 'object' ? saved.cfg : {};
   const interval = Number(saved && saved.monitorIntervalSec);
+  const carousel = Number(saved && saved.carouselSec);
   return {
-    layout: dedupLayout,
+    layout,
     cfg: { monitor: normalizeAssetIds(cfg.monitor) },
     monitorIntervalSec: Number.isFinite(interval) && interval >= 2 && interval <= 60 ? Math.round(interval) : 4,
+    carouselSec: Number.isFinite(carousel) && carousel >= 3 && carousel <= 300 ? Math.round(carousel) : 20,
   };
 }
 
@@ -141,18 +111,16 @@ export function loadDashboard(settings) {
   dashboard.layout = n.layout;
   dashboard.cfg = n.cfg;
   dashboard.monitorIntervalSec = n.monitorIntervalSec;
+  dashboard.carouselSec = n.carouselSec;
 }
 
 export async function saveDashboard() {
   await api.updateSettings({
     homeDashboard: {
-      layout: dashboard.layout.map((w) => {
-        const item = { id: w.id, span: w.span };
-        if (w.height != null) item.height = w.height;
-        return item;
-      }),
+      layout: dashboard.layout.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
       cfg: { monitor: dashboard.cfg.monitor.slice() },
       monitorIntervalSec: dashboard.monitorIntervalSec,
+      carouselSec: dashboard.carouselSec,
     },
   });
 }

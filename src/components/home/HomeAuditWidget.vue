@@ -1,14 +1,23 @@
 <template>
-  <div class="hw-audit">
+  <div ref="root" class="hw-audit" @scroll="onScroll">
     <div v-if="rows.length" class="audit-list">
       <div v-for="row in rows" :key="row.key" class="audit-item">
         <span class="a-time">{{ row.timeText }}</span>
         <span class="a-dot" :style="{ background: row.color }"></span>
         <div class="a-body">
           <div class="a-text">{{ row.text }}</div>
-          <div class="a-sub">{{ row.detail }}</div>
+          <div v-if="row.detail" class="a-sub">{{ row.detail }}</div>
         </div>
         <span class="a-act" :style="{ background: row.actBg }">{{ row.act }}</span>
+      </div>
+      <div v-if="loadingMore" class="loading-more">{{ $t('home.w.auditLoading') }}</div>
+    </div>
+    <div v-else-if="!loaded" class="audit-skeleton">
+      <div v-for="n in 5" :key="n" class="sk-row">
+        <span class="sk-time"></span>
+        <span class="sk-dot"></span>
+        <span class="sk-body"></span>
+        <span class="sk-act"></span>
       </div>
     </div>
     <div v-else class="empty-tip">{{ $t('home.w.auditEmpty') }}</div>
@@ -16,12 +25,20 @@
 </template>
 
 <script>
-import { api } from '../../store';
+import { api, store } from '../../store';
 import { formatTime } from '../../i18n';
 
 /** 只消费日志里已经持久化的技术事件，不新增采集 */
 const SOURCES = new Set(['ssh', 'telnet', 'sftp', 'session', 'rdp', 'vnc']);
-const AUDIT_LIMIT = 60;
+/** 看板自身组件的后台连接（资产性能监控轮询）不算用户会话，按日志来源标记排除 */
+const IGNORED_ORIGINS = new Set(['home-monitor']);
+const PAGE_SIZE = 500;
+/** 每批展示的条数：首屏与每次滚动触底后各加载一批 */
+const BATCH = 20;
+/** 首次加载最多向后翻的总条数（跳过被轮询日志占满的尾巴） */
+const MAX_SCAN = 4000;
+/** 距底部多少像素内视为触底 */
+const LOAD_AHEAD = 48;
 
 function classify(entry, tr) {
   const msg = String(entry.message || '').toLowerCase();
@@ -34,56 +51,167 @@ function classify(entry, tr) {
   return null;
 }
 
+function entryKey(entry) {
+  return entry.time + '-' + entry.source + '-' + entry.message + '-' + ((entry.meta && entry.meta.host) || '');
+}
+
 export default {
   name: 'HomeAuditWidget',
   data() {
-    return { nowMs: Date.now(), rows: [] };
+    return { nowMs: Date.now(), rows: [], loaded: false, loadingMore: false, exhausted: false };
   },
   mounted() {
     this.load();
-    this._offLog = api.onLog(() => this.scheduleLoad());
+    this._offLog = api.onLog(() => this.scheduleRefresh());
     this._timeTimer = setInterval(() => {
       this.nowMs = Date.now();
+      this.rows = this.rows.map((r) => ({ ...r, timeText: formatTime(r.time, this.nowMs) }));
     }, 60000);
   },
   beforeUnmount() {
     if (this._offLog) this._offLog();
     clearInterval(this._timeTimer);
-    if (this._loadTimer) clearTimeout(this._loadTimer);
+    if (this._refreshTimer) clearTimeout(this._refreshTimer);
   },
   methods: {
-    scheduleLoad() {
+    onScroll() {
+      const el = this.$refs.root;
+      if (!el || this.exhausted) return;
+      if (el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_AHEAD) {
+        this.loadMore();
+      }
+    },
+    scheduleRefresh() {
       // 传输进度等高频日志会连发事件：合并在下一帧统一刷一次
-      if (this._loadTimer) return;
-      this._loadTimer = setTimeout(() => {
-        this._loadTimer = null;
-        this.load();
+      if (this._refreshTimer) return;
+      this._refreshTimer = setTimeout(() => {
+        this._refreshTimer = null;
+        this.refreshTop();
       }, 400);
     },
     async load() {
+      if (this._loading) return;
+      this._loading = true;
+      this.rows = [];
+      this.seen = new Set();
+      this.offset = 0;
+      this.total = Infinity;
+      this.exhausted = false;
       try {
-        const r = await api.logList({ limit: AUDIT_LIMIT });
+        await this.scan(BATCH, MAX_SCAN);
+        if (!this.rows.length) this.rows = this.recentRows();
+      } catch (_) {
+        if (!this.rows.length) this.rows = this.recentRows();
+      } finally {
+        this._loading = false;
+        this.loaded = true;
+      }
+    },
+    /** 从 offset 起向后翻页筛选，直到攒够 want 行；cap 限制本次最多扫过的日志条数 */
+    async scan(want, cap) {
+      const limit = cap == null ? Infinity : cap;
+      const gained = [];
+      let scanned = 0;
+      while (gained.length < want && !this.exhausted && scanned < limit) {
+        const r = await api.logList({ limit: Math.min(PAGE_SIZE, limit - scanned), offset: this.offset });
         const entries = (r && r.entries) || [];
-        const rows = [];
+        this.total = Number(r && r.total) || 0;
+        if (!entries.length) {
+          this.exhausted = true;
+          break;
+        }
+        this.offset += entries.length;
+        scanned += entries.length;
+        if (this.offset >= this.total) this.exhausted = true;
         for (const entry of entries) {
+          const key = entryKey(entry);
+          if (this.seen.has(key)) continue;
+          // 过滤掉的条目也要记入 seen，作为新日志增量扫描时的边界
+          this.seen.add(key);
           if (!SOURCES.has(entry.source)) continue;
-          const kind = classify(entry, (key) => this.$t(key));
+          if (entry.meta && IGNORED_ORIGINS.has(entry.meta.origin)) continue;
+          const kind = classify(entry, (k) => this.$t(k));
           if (!kind) continue;
           const host = (entry.meta && entry.meta.host) || '';
           const port = entry.meta && entry.meta.port;
-          rows.push({
-            key: entry.time + '-' + entry.source + '-' + entry.message,
+          gained.push({
+            key,
+            time: entry.time,
             timeText: formatTime(entry.time, this.nowMs),
             text: entry.message,
             detail: host ? (port ? `${host}:${port}` : host) : '',
             ...kind,
           });
-          if (rows.length >= 12) break;
         }
-        this.rows = rows;
-      } catch (_) {
-        // 无桥接预览：保持空态
       }
+      if (gained.length) this.rows = this.rows.concat(gained);
+      return gained;
+    },
+    async loadMore() {
+      if (this._loading || this._loadingMore || this.exhausted || !this.loaded) return;
+      this._loadingMore = true;
+      this.loadingMore = true;
+      try {
+        const isFallback = !!this.rows.length && String(this.rows[0].key).indexOf('recent-') === 0;
+        const gained = await this.scan(BATCH);
+        if (gained.length && isFallback) this.rows = gained;
+      } catch (_) {
+        // 翻页失败保持现状，下次触底重试
+      } finally {
+        this._loadingMore = false;
+        this.loadingMore = false;
+        // 新追加的行还不足以撑出滚动条时继续补一批，直到能滚或扫完
+        if (!this.exhausted) this.$nextTick(() => this.onScroll());
+      }
+    },
+    /** 新日志只会插在头部：扫到已见过的条目即停，前置插入并顺延翻页偏移 */
+    async refreshTop() {
+      if (!this.loaded || this._loading || this._loadingMore) return;
+      try {
+        const r = await api.logList({ limit: PAGE_SIZE, offset: 0 });
+        const entries = (r && r.entries) || [];
+        const fresh = [];
+        let consumed = 0;
+        for (const entry of entries) {
+          const key = entryKey(entry);
+          if (this.seen.has(key)) break;
+          consumed += 1;
+          this.seen.add(key);
+          if (!SOURCES.has(entry.source)) continue;
+          if (entry.meta && IGNORED_ORIGINS.has(entry.meta.origin)) continue;
+          const kind = classify(entry, (k) => this.$t(k));
+          if (!kind) continue;
+          const host = (entry.meta && entry.meta.host) || '';
+          const port = entry.meta && entry.meta.port;
+          fresh.push({
+            key,
+            time: entry.time,
+            timeText: formatTime(entry.time, this.nowMs),
+            text: entry.message,
+            detail: host ? (port ? `${host}:${port}` : host) : '',
+            ...kind,
+          });
+        }
+        if (consumed) this.offset += consumed;
+        if (r && r.total) this.total = Number(r.total);
+        if (fresh.length) {
+          const isFallback = !!this.rows.length && String(this.rows[0].key).indexOf('recent-') === 0;
+          this.rows = isFallback ? fresh : fresh.concat(this.rows);
+        }
+      } catch (_) {}
+    },
+    recentRows() {
+      const recent = (store.snapshot && store.snapshot.recent) || [];
+      return recent.slice(0, BATCH).map((r) => ({
+        key: 'recent-' + r.id + '-' + r.method + '-' + r.time,
+        time: r.time,
+        timeText: formatTime(r.time, this.nowMs),
+        text: r.name || r.host || r.id,
+        detail: [r.host, r.port].filter(Boolean).join(':'),
+        act: this.$t('home.w.aConn'),
+        actBg: '#34d399',
+        color: '#34d399',
+      }));
     },
   },
 };
@@ -92,6 +220,8 @@ export default {
 <style scoped>
 .hw-audit {
   height: 100%;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .audit-list {
@@ -100,11 +230,13 @@ export default {
   gap: 2px;
 }
 
+/* 固定行高：有/无详情行的条目等高，时间线视觉对齐 */
 .audit-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 2px;
+  height: 44px;
+  padding: 0 2px;
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
@@ -131,6 +263,9 @@ export default {
 .a-body {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .a-text {
@@ -156,6 +291,77 @@ export default {
   color: #fff;
   border-radius: 4px;
   padding: 1px 6px;
+}
+
+.loading-more {
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-3);
+  padding: 4px 0 2px;
+}
+
+/* 首屏读日志前先占位，避免卡片先闪一下空态再出现数据 */
+.audit-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sk-row:last-child {
+  border-bottom: none;
+}
+
+.sk-time,
+.sk-dot,
+.sk-body,
+.sk-act {
+  background: var(--bg-hover);
+  border-radius: 3px;
+  animation: sk-pulse 1.2s ease-in-out infinite;
+}
+
+.sk-time {
+  width: 52px;
+  height: 10px;
+  flex-shrink: 0;
+}
+
+.sk-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sk-body {
+  flex: 1;
+  height: 22px;
+}
+
+.sk-act {
+  width: 30px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+@keyframes sk-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 1;
+  }
 }
 
 .empty-tip {

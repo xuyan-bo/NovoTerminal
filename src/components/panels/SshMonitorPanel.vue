@@ -126,7 +126,7 @@
                 <span class="disk-pct mono">{{ diskPct(d).toFixed(0) }}%</span>
                 <span class="disk-cap mono">{{ diskCapText(d) }}</span>
               </div>
-              <span class="disk-tank"><span class="fill" :style="{ height: diskPct(d) + '%', background: tone(diskPct(d)) }"></span></span>
+              <span class="disk-tank"><span class="fill" :style="{ height: diskPct(d) + '%', background: tone(diskPct(d), 'disk') }"></span></span>
             </div>
           </div>
         </section>
@@ -217,7 +217,7 @@ export default {
       const pct = cpu.overall == null ? 0 : cpu.overall;
       return [
         { label: this.$t('monitor.coreCount'), value: cpu.cores || '—', color: this.palette().success },
-        { label: this.$t('monitor.load'), value: this.cpuNowText, color: this.tone(pct) },
+        { label: this.$t('monitor.load'), value: this.cpuNowText, color: this.tone(pct, 'cpu') },
       ];
     },
     memPctText() {
@@ -232,7 +232,7 @@ export default {
       const pctOf = (v) => (mem.totalGB ? ((v / mem.totalGB) * 100).toFixed(0) + '%' : '');
       const usedPct = mem.totalGB ? ((mem.usedGB || 0) / mem.totalGB) * 100 : 0;
       return [
-        { label: this.$t('monitor.used'), value: (mem.usedGB || 0).toFixed(1) + 'G', pct: pctOf(mem.usedGB || 0), color: this.tone(usedPct) },
+        { label: this.$t('monitor.used'), value: (mem.usedGB || 0).toFixed(1) + 'G', pct: pctOf(mem.usedGB || 0), color: this.tone(usedPct, 'mem') },
         { label: this.$t('monitor.cache'), value: (mem.cacheGB || 0).toFixed(1) + 'G', pct: pctOf(mem.cacheGB || 0), color: c.success },
         { label: this.$t('monitor.free'), value: free.toFixed(1) + 'G', pct: pctOf(free), color: c.border },
       ];
@@ -308,10 +308,12 @@ export default {
       if (kbs >= 1024) return (kbs / 1024).toFixed(1) + ' M/s';
       return kbs.toFixed(1) + ' K/s';
     },
-    /** 使用率统一取色：环形图色块与图例点必须同源，否则同一指标会出现两种颜色。 */
-    tone(pct) {
+    /** 使用率统一取色：中负载橙、高负载红，低负载 CPU 蓝、内存/磁盘绿；环形色块与图例点必须同源。 */
+    tone(pct, kind) {
       const c = this.palette();
-      return pct > 85 ? c.danger : pct > 70 ? c.warning : c.accent;
+      if (pct > 85) return c.danger;
+      if (pct > 70) return c.warning;
+      return kind === 'cpu' ? c.accent : c.success;
     },
     diskPct(d) {
       return d.totalGB ? Math.min(100, ((d.usedGB || 0) / d.totalGB) * 100) : 0;
@@ -393,7 +395,7 @@ export default {
 
       const cpu = this.snap.cpu || {};
       const cpuPct = cpu.overall == null ? 0 : cpu.overall;
-      const cpuColor = this.tone(cpuPct);
+      const cpuColor = this.tone(cpuPct, 'cpu');
       const cpuDonut = this.ensureChart('cpuDonut', this.$refs.cpuDonut);
       if (cpuDonut) {
         cpuDonut.setOption({
@@ -426,7 +428,7 @@ export default {
             label: { show: false }, labelLine: { show: false },
             itemStyle: { borderColor: c.elevated, borderWidth: 2 },
             data: [
-              { value: +(mem.usedGB || 0).toFixed(1), itemStyle: { color: this.tone(pct) } },
+              { value: +(mem.usedGB || 0).toFixed(1), itemStyle: { color: this.tone(pct, 'mem') } },
               { value: +(mem.cacheGB || 0).toFixed(1), itemStyle: { color: c.success } },
               { value: +free.toFixed(1), itemStyle: { color: c.border } },
             ],

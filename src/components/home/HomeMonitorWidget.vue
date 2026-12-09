@@ -1,59 +1,79 @@
 <template>
-  <div class="hw-monitor">
+  <div class="hw-monitor" @mouseenter="paused = true" @mouseleave="paused = false">
     <div v-if="!ids.length" class="empty-tip">{{ $t('home.w.noneSelected') }}</div>
-    <div v-else class="mon-grid">
-      <div v-for="id in ids" :key="id" class="dev-card" :class="cardClass(id)">
-        <div class="d-head">
-          <span class="d-name">{{ stateOf(id).name }}</span>
-          <span class="d-host">{{ stateOf(id).host }}:{{ stateOf(id).port }}</span>
-          <span class="d-uptime mono">{{ uptimeText(id) }}</span>
-          <span v-if="stateOf(id).status === 'ok'" class="d-live">LIVE</span>
-          <span v-else-if="stateOf(id).status === 'connecting'" class="d-wait">{{ $t('home.w.connecting') }}</span>
-          <span v-else class="d-down">{{ $t('home.w.fail') }}</span>
-        </div>
+    <template v-else>
+      <div ref="viewport" class="mon-viewport">
+        <div class="mon-track" :style="trackStyle">
+          <div v-for="(page, pi) in pages" :key="pi" class="mon-page" :style="pageStyle">
+            <div v-for="id in page" :key="id" class="dev-card" :class="cardClass(id)">
+              <div class="dev-inner">
+                <div class="d-head">
+                  <span class="d-name">{{ stateOf(id).name }}</span>
+                  <span class="d-host">{{ stateOf(id).host }}:{{ stateOf(id).port }}</span>
+                  <span v-if="uptimeText(id)" class="d-uptime mono"><span class="d-up-lbl">{{ $t('home.w.uptime') }}</span>{{ uptimeText(id) }}</span>
+                  <span v-if="stateOf(id).status === 'ok'" class="d-live">LIVE</span>
+                  <span v-else-if="stateOf(id).status === 'connecting'" class="d-wait">{{ $t('home.w.connecting') }}</span>
+                  <span v-else class="d-down">{{ $t('home.w.fail') }}</span>
+                </div>
 
-        <template v-if="stateOf(id).status === 'ok'">
-          <div class="metrics">
-            <div class="metric-row">
-              <span class="mk">CPU</span>
-              <div class="meter"><i :style="{ width: cpuPct(id) + '%', background: tone(cpuPct(id)) }"></i></div>
-              <span class="mv mono">{{ fmtPct(cpuPct(id)) }}</span>
-              <span class="mx mono">{{ coreText(id) }}</span>
-            </div>
-            <div class="metric-row">
-              <span class="mk">{{ $t('home.w.mem') }}</span>
-              <div class="meter"><i :style="{ width: memPct(id) + '%', background: tone(memPct(id)) }"></i></div>
-              <span class="mv mono">{{ fmtPct(memPct(id)) }}</span>
-              <span class="mx mono">{{ memText(id) }}</span>
-            </div>
-            <div class="metric-row">
-              <span class="mk">{{ $t('home.w.disk') }}</span>
-              <div class="meter"><i :style="{ width: diskPct(id) + '%', background: tone(diskPct(id)) }"></i></div>
-              <span class="mv mono">{{ fmtPct(diskPct(id)) }}</span>
-              <span class="mx mono">{{ diskText(id) }}</span>
+                <template v-if="stateOf(id).status === 'ok'">
+                  <div class="metrics">
+                    <div class="metric-row">
+                      <span class="mk">CPU</span>
+                      <div class="meter"><i :style="{ width: cpuPct(id) + '%', background: tone(cpuPct(id), 'cpu') }"></i></div>
+                      <span class="mv mono">{{ fmtPct(cpuPct(id)) }}</span>
+                      <span class="mx mono">{{ coreText(id) }}</span>
+                    </div>
+                    <div class="metric-row">
+                      <span class="mk">{{ $t('home.w.mem') }}</span>
+                      <div class="meter"><i :style="{ width: memPct(id) + '%', background: tone(memPct(id), 'mem') }"></i></div>
+                      <span class="mv mono">{{ fmtPct(memPct(id)) }}</span>
+                      <span class="mx mono">{{ memText(id) }}</span>
+                    </div>
+                    <div class="metric-row">
+                      <span class="mk">{{ $t('home.w.disk') }}</span>
+                      <div class="meter"><i :style="{ width: diskPct(id) + '%', background: tone(diskPct(id), 'disk') }"></i></div>
+                      <span class="mv mono">{{ fmtPct(diskPct(id)) }}</span>
+                      <span class="mx mono">{{ diskText(id) }}</span>
+                    </div>
+                  </div>
+                  <div class="net-head">
+                    <span class="net-dev mono">{{ netDev(id) }}</span>
+                    <span class="net-rates mono">
+                      <span class="down">↓ {{ fmtRate(rxKBs(id)) }}</span>
+                      <span class="up">↑ {{ fmtRate(txKBs(id)) }}</span>
+                    </span>
+                  </div>
+                  <div :data-net-chart="id" class="net-chart"></div>
+                </template>
+
+                <div v-else-if="stateOf(id).status === 'connecting'" class="state-placeholder">
+                  <el-icon class="is-loading"><Loading /></el-icon>
+                  <span>{{ $t('home.w.waitChannel') }}</span>
+                </div>
+                <div v-else class="state-placeholder fail">
+                  <el-icon><WarningFilled /></el-icon>
+                  <span>{{ $t('home.w.fail') }}</span>
+                  <el-button size="small" @click="retry(id)">{{ $t('home.w.retry') }}</el-button>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="net-head">
-            <span class="net-dev mono">{{ netDev(id) }}</span>
-            <span class="net-rates mono">
-              <span class="down">↓ {{ fmtRate(rxKBs(id)) }}</span>
-              <span class="up">↑ {{ fmtRate(txKBs(id)) }}</span>
-            </span>
-          </div>
-          <div :data-net-chart="id" class="net-chart"></div>
-        </template>
-
-        <div v-else-if="stateOf(id).status === 'connecting'" class="state-placeholder">
-          <el-icon class="is-loading"><Loading /></el-icon>
-          <span>{{ $t('home.w.waitChannel') }}</span>
-        </div>
-        <div v-else class="state-placeholder fail">
-          <el-icon><WarningFilled /></el-icon>
-          <span>{{ $t('home.w.fail') }}</span>
-          <el-button size="small" @click="retry(id)">{{ $t('home.w.retry') }}</el-button>
         </div>
       </div>
-    </div>
+
+      <div v-if="pageCount > 1" class="mon-pager">
+        <button type="button" class="pg-btn" @click="step(-1)"><el-icon><ArrowLeft /></el-icon></button>
+        <span
+          v-for="n in pageCount"
+          :key="n"
+          class="pg-dot"
+          :class="{ on: page === n - 1 }"
+          @click="goto(n - 1)"
+        ></span>
+        <button type="button" class="pg-btn" @click="step(1)"><el-icon><ArrowRight /></el-icon></button>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -68,11 +88,19 @@ import { t } from '../../i18n';
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
 const HISTORY = 45;
+/** 卡片按最小宽度铺列，最多四列；行数最多两行，再多就翻页 */
+const GAP = 12;
+const MIN_CARD_W = 260;
+const MAX_COLS = 4;
+/** 一行卡片至少要有这么高：够高就排两行，不够两行才退回一行 */
+const MIN_CARD_H = 84;
+/** 轮播兜底间隔：正常取 dashboard.carouselSec（弹窗里可改，默认 20s） */
+const FEED_FALLBACK_MS = 20000;
 
 export default {
   name: 'HomeMonitorWidget',
   data() {
-    return { states: {}, skipped: {}, snapshots: {}, hist: {} };
+    return { states: {}, skipped: {}, snapshots: {}, hist: {}, viewW: 0, viewH: 0, page: 0, paused: false };
   },
   computed: {
     ids() {
@@ -81,8 +109,50 @@ export default {
     configSignature() {
       return this.ids.join(',') + '|' + dashboard.monitorIntervalSec;
     },
+    /** 轮播间隔跟着设置走，改完立刻按新间隔重新计时 */
+    feedMs() {
+      const sec = Number(dashboard.carouselSec);
+      return sec >= 3 ? sec * 1000 : FEED_FALLBACK_MS;
+    },
     themeTick() {
       return store.themeTick;
+    },
+    cols() {
+      if (!this.viewW || !this.ids.length) return 1;
+      const fit = Math.floor((this.viewW + GAP) / (MIN_CARD_W + GAP));
+      return Math.max(1, Math.min(MAX_COLS, fit, this.ids.length));
+    },
+    rows() {
+      const need = Math.min(2, Math.ceil((this.ids.length || 1) / this.cols));
+      if (need < 2) return 1;
+      return this.viewH >= MIN_CARD_H * 2 + GAP ? 2 : 1;
+    },
+    gridSignature() {
+      return this.cols + 'x' + this.rows;
+    },
+    perPage() {
+      return this.cols * this.rows;
+    },
+    pages() {
+      const out = [];
+      for (let i = 0; i < this.ids.length; i += this.perPage) out.push(this.ids.slice(i, i + this.perPage));
+      return out;
+    },
+    pageCount() {
+      return this.pages.length || 1;
+    },
+    trackStyle() {
+      return {
+        width: this.pageCount * 100 + '%',
+        transform: 'translateX(' + (-(this.page * 100) / this.pageCount) + '%)',
+      };
+    },
+    pageStyle() {
+      return {
+        width: 100 / this.pageCount + '%',
+        gridTemplateColumns: 'repeat(' + this.cols + ', minmax(0, 1fr))',
+        gridTemplateRows: 'repeat(' + this.rows + ', minmax(0, 1fr))',
+      };
     },
   },
   watch: {
@@ -97,9 +167,21 @@ export default {
         } catch (_) {}
         delete this._charts[key];
       }
+      this.page = 0;
+    },
+    pageCount(next) {
+      if (this.page >= next) this.page = Math.max(0, next - 1);
+      this.startFeed();
+    },
+    feedMs() {
+      this.startFeed();
+    },
+    gridSignature() {
+      // 列数/行数变化会重排卡片尺寸，图表要按新尺寸重画
+      this.$nextTick(() => this.renderAllCharts());
     },
     themeTick() {
-      for (const id of this.ids) this.renderNetChart(id);
+      this.renderAllCharts();
     },
   },
   created() {
@@ -108,10 +190,23 @@ export default {
   mounted() {
     this._offMonitor = api.onHomeMonitor(this.onMonitorEvent);
     this.applyConfig();
+    this.measure();
+    if (window.ResizeObserver) {
+      this._ro = new ResizeObserver(() => this.measure());
+      if (this.$refs.viewport) this._ro.observe(this.$refs.viewport);
+    }
+    this.startFeed();
   },
   beforeUnmount() {
     if (this._offMonitor) this._offMonitor();
     this._offMonitor = null;
+    this.stopFeed();
+    if (this._ro) {
+      try {
+        this._ro.disconnect();
+      } catch (_) {}
+      this._ro = null;
+    }
     api.homeMonitorSet({ assetIds: [] }).catch(() => {});
     for (const chart of Object.values(this._charts)) {
       try {
@@ -121,6 +216,34 @@ export default {
     this._charts = {};
   },
   methods: {
+    measure() {
+      const el = this.$refs.viewport;
+      if (!el) return;
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === this.viewW && h === this.viewH) return;
+      this.viewW = w;
+      this.viewH = h;
+    },
+    startFeed() {
+      this.stopFeed();
+      if (this.pageCount <= 1) return;
+      this._feedTimer = setInterval(() => {
+        if (this.paused || this.pageCount <= 1) return;
+        this.page = (this.page + 1) % this.pageCount;
+      }, this.feedMs);
+    },
+    stopFeed() {
+      if (this._feedTimer) clearInterval(this._feedTimer);
+      this._feedTimer = null;
+    },
+    goto(n) {
+      this.page = Math.max(0, Math.min(this.pageCount - 1, n));
+      this.startFeed();
+    },
+    step(delta) {
+      this.goto((this.page + delta + this.pageCount) % this.pageCount);
+    },
     async applyConfig() {
       try {
         const res = unwrap(await api.homeMonitorSet({ assetIds: this.ids.slice(), intervalSec: dashboard.monitorIntervalSec }));
@@ -181,6 +304,9 @@ export default {
         this.states = { ...this.states, [id]: { ...(this.states[id] || {}), status: 'fail', error: e.message } };
       }
     },
+    renderAllCharts() {
+      for (const id of this.ids) this.renderNetChart(id);
+    },
     stateOf(id) {
       const st = this.states[id];
       const hit = findAsset(id);
@@ -211,9 +337,12 @@ export default {
         warning: read('--warning'),
       };
     },
-    tone(pct) {
+    /** 低负载按指标区分（CPU 蓝、内存/磁盘绿），中负载橙、高负载红 */
+    tone(pct, kind) {
       const c = this.palette();
-      return pct > 85 ? c.danger : pct > 70 ? c.warning : c.accent;
+      if (pct > 85) return c.danger;
+      if (pct > 70) return c.warning;
+      return kind === 'cpu' ? c.accent : c.success;
     },
     cpuPct(id) {
       const s = this.snapOf(id);
@@ -285,7 +414,8 @@ export default {
     renderNetChart(id) {
       const el = this.$el && this.$el.querySelector('[data-net-chart="' + id + '"]');
       const h = this.hist[id];
-      if (!el || !el.clientWidth || !h || !h.rx.length) return;
+      // 卡片被压得太矮时网络图隐藏（见容器查询），此时容器没有尺寸，跳过
+      if (!el || !el.clientWidth || !el.clientHeight || !h || !h.rx.length) return;
       let chart = this._charts[id];
       if (chart && chart.getDom() !== el) {
         try {
@@ -298,10 +428,12 @@ export default {
         this._charts[id] = chart;
       }
       const c = this.palette();
+      // 卡片矮时网络图只剩几十像素：按迷你图渲染，省掉坐标刻度留出曲线空间
+      const compact = el.clientHeight < 80;
       chart.setOption(
         {
           animation: false,
-          grid: { left: 36, right: 6, top: 8, bottom: 16 },
+          grid: compact ? { left: 4, right: 4, top: 4, bottom: 4 } : { left: 36, right: 6, top: 8, bottom: 16 },
           tooltip: {
             trigger: 'axis',
             confine: true,
@@ -316,14 +448,15 @@ export default {
             type: 'category',
             boundaryGap: false,
             data: h.rx.map((_, i) => i),
-            axisLine: { lineStyle: { color: c.border } },
+            axisLine: { show: !compact, lineStyle: { color: c.border } },
             axisTick: { show: false },
             axisLabel: { show: false },
           },
           yAxis: {
             type: 'value',
-            splitLine: { lineStyle: { color: c.border, type: 'dashed' } },
+            splitLine: { show: !compact, lineStyle: { color: c.border, type: 'dashed' } },
             axisLabel: {
+              show: !compact,
               color: c.text3,
               fontSize: 8,
               formatter: (v) => (v >= 1024 ? (v / 1024).toFixed(0) + 'M' : v + 'K'),
@@ -361,22 +494,54 @@ export default {
 <style scoped>
 .hw-monitor {
   height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
-.mon-grid {
+/* 视口按可用宽高决定列数与行数，翻页靠平移轨道实现 */
+.mon-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mon-track {
+  display: flex;
+  height: 100%;
+  transition: transform 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.mon-page {
+  flex: 0 0 auto;
+  height: 100%;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 12px;
+  padding: 1px;
+  box-sizing: border-box;
 }
 
+/* 卡片尺寸由网格决定：同一页的行高一致，连接失败/连接中的卡片不会被内容压矮。
+   容器查询不能给容器自身换样式，所以内边距与排布放在 .dev-inner 上。 */
 .dev-card {
+  container-type: size;
+  height: 100%;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-elevated);
-  padding: 10px 12px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.dev-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
 }
 
 .dev-card.fail {
@@ -416,6 +581,14 @@ export default {
   font-weight: 700;
   color: var(--text);
   letter-spacing: 0.3px;
+}
+
+.d-up-lbl {
+  margin-right: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-3);
+  letter-spacing: 0;
 }
 
 .d-live {
@@ -522,14 +695,17 @@ export default {
   color: #409eff;
 }
 
+/* 网络图吃掉卡片剩余高度：卡片变高时曲线跟着长 */
 .net-chart {
+  flex: 1;
   width: 100%;
-  height: 92px;
+  min-height: 24px;
   margin-top: 4px;
 }
 
 .state-placeholder {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -552,6 +728,107 @@ export default {
 
 .state-placeholder.fail .el-icon {
   color: var(--danger);
+}
+
+/* 卡片矮时先把行距和抬头收紧，网络图让出高度但仍保留一条迷你曲线 */
+@container (max-height: 190px) {
+  .d-head {
+    margin-bottom: 4px;
+  }
+
+  .d-uptime {
+    font-size: 11px;
+  }
+
+  .d-up-lbl {
+    display: none;
+  }
+
+  .metrics {
+    gap: 4px;
+  }
+
+  .net-head {
+    margin-top: 6px;
+  }
+
+  .state-placeholder .el-icon {
+    font-size: 16px;
+  }
+}
+
+/* 两行排布下卡片只有一百多像素：收紧内边距，三行指标保持完整 */
+@container (max-height: 150px) {
+  .dev-inner {
+    padding: 8px 10px;
+  }
+
+  .metrics {
+    gap: 3px;
+  }
+}
+
+/* 再矮就只剩指标了：网络图整块收掉，不再露出半截曲线 */
+@container (max-height: 112px) {
+  .net-head,
+  .net-chart {
+    display: none;
+  }
+}
+
+/* 卡片窄到放不下「百分比 + 容量」时先舍容量，百分比和进度条保留 */
+@container (max-width: 296px) {
+  .mx {
+    display: none;
+  }
+}
+
+.mon-pager {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.pg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-panel);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.pg-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.pg-btn .el-icon {
+  font-size: 11px;
+}
+
+.pg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+  cursor: pointer;
+  transition: width 0.2s, background 0.2s;
+}
+
+.pg-dot.on {
+  width: 14px;
+  border-radius: 3px;
+  background: var(--accent);
 }
 
 .empty-tip {

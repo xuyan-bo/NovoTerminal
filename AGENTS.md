@@ -28,7 +28,7 @@
 | `src/api.js` | 使用 preload 桥接 API；无 Electron 时仅提供有限预览，不伪造真实连接成功 |
 | `src/protocols.js` | 协议标签、默认端口、样式标识、可选异步会话组件 |
 | `src/constants.js` | OS 访问方式目录、表单默认值与高级参数 schema；不承载连接执行逻辑 |
-| `src/lib/` | 渲染端纯工具与数据模块（资产树、Markdown 渲染），无 UI 与状态 |
+| `src/lib/` | 渲染端纯工具与数据模块（资产树、Markdown 渲染、首页看板的组件目录 `dashWidgets` 与网格算法 `dashGrid`），无 UI 与状态 |
 | `src/components/views/` | 页面级/根容器视图（首页、资产详情、协议视图、SFTP 页、独立会话窗口）；协议视图负责各自的输入、显示、尺寸和连接状态协调 |
 | `src/components/home/` | 首页仪表盘卡片与资产选择弹窗；只由 `HomeView.vue` 按需加载，样式一律 scoped，不得写进全局 `main.css` |
 | `src/components/dialogs/` | 模态弹窗（设置、资产/分组、方法高级参数、SSH 主题与认证、日志、关闭确认、更新提示） |

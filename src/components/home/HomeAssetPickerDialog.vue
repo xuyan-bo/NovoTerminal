@@ -8,50 +8,68 @@
     @update:model-value="$emit('update:visible', $event)"
   >
     <div class="config-head">
-      <span>{{ $t('home.w.configList') }}</span>
-      <span class="sp"></span>
       <el-button size="small" :icon="Plus" @click="openTree">{{ $t('home.w.addAsset') }}</el-button>
+      <span class="sp"></span>
+      <template v-if="showInterval">
+        <span class="head-interval">
+          <span class="hi-lbl">{{ $t('home.w.interval') }}</span>
+          <el-input-number
+            v-model="interval"
+            size="small"
+            :min="2"
+            :max="60"
+            :step="1"
+            controls-position="right"
+            class="hi-input"
+            :aria-label="$t('home.w.interval')"
+          />
+          <span class="hi-unit">s</span>
+        </span>
+        <span class="head-interval">
+          <span class="hi-lbl">{{ $t('home.w.carousel') }}</span>
+          <el-input-number
+            v-model="carousel"
+            size="small"
+            :min="3"
+            :max="300"
+            :step="5"
+            controls-position="right"
+            class="hi-input"
+            :aria-label="$t('home.w.carousel')"
+          />
+          <span class="hi-unit">s</span>
+        </span>
+      </template>
     </div>
 
-    <div v-if="list.length" class="asset-list">
-      <div
-        v-for="(row, i) in list"
-        :key="row.id"
-        class="asset-row"
-        :class="{ dragging: dragIndex === i }"
-        draggable="true"
-        @dragstart="onDragStart($event, i)"
-        @dragover="onDragOver($event, i)"
-        @drop="onDrop($event, i)"
-        @dragend="onDragEnd"
-      >
-        <el-icon class="row-grip"><Rank /></el-icon>
-        <span class="row-index mono">{{ i + 1 }}</span>
-        <el-icon v-if="iconGlyph(row.icon)" class="os-icon"><component :is="iconGlyph(row.icon)" /></el-icon>
-        <span v-else class="os-icon" :class="'os-' + row.icon" v-html="iconSvg(row.icon)"></span>
-        <div class="row-main">
-          <div class="row-name">{{ row.name }}</div>
-          <div class="row-host mono">{{ row.host }}</div>
+    <!-- 列表固定一块可滚动的框：没有资产时也占住同样的高度，弹窗不会因为增删而跳动 -->
+    <div class="asset-box">
+      <template v-if="list.length">
+        <div
+          v-for="(row, i) in list"
+          :key="row.id"
+          class="asset-row"
+          :class="{ dragging: dragIndex === i }"
+          draggable="true"
+          @dragstart="onDragStart($event, i)"
+          @dragover="onDragOver($event, i)"
+          @drop="onDrop($event, i)"
+          @dragend="onDragEnd"
+        >
+          <el-icon class="row-grip"><Rank /></el-icon>
+          <span class="row-index mono">{{ i + 1 }}</span>
+          <el-icon v-if="iconGlyph(row.icon)" class="os-icon"><component :is="iconGlyph(row.icon)" /></el-icon>
+          <span v-else class="os-icon" :class="'os-' + row.icon" v-html="iconSvg(row.icon)"></span>
+          <div class="row-main">
+            <div class="row-name">{{ row.name }}</div>
+            <div class="row-host mono">{{ row.host }}</div>
+          </div>
+          <button type="button" class="row-remove" :title="$t('home.dash.remove')" @click="removeAt(i)">
+            <el-icon><Close /></el-icon>
+          </button>
         </div>
-        <button type="button" class="row-remove" :title="$t('home.dash.remove')" @click="removeAt(i)">
-          <el-icon><Close /></el-icon>
-        </button>
-      </div>
-    </div>
-    <div v-else class="empty-tip">{{ $t('home.w.configEmpty') }}</div>
-
-    <div v-if="showInterval" class="picker-interval">
-      {{ $t('home.w.interval') }}
-      <el-input-number
-        v-model="interval"
-        size="small"
-        :min="2"
-        :max="60"
-        :step="1"
-        controls-position="right"
-        :aria-label="$t('home.w.interval')"
-      />
-      s
+      </template>
+      <div v-else class="asset-empty">{{ $t('home.w.configEmpty') }}</div>
     </div>
 
     <template #footer>
@@ -80,7 +98,7 @@
           node-key="key"
           show-checkbox
           :default-checked-keys="checkedKeys"
-          :default-expanded-keys="[]"
+          :default-expanded-keys="firstLevelKeys"
           :filter-node-method="filterNode"
           :props="treeProps"
         >
@@ -117,6 +135,7 @@ export default {
     selected: { type: Array, default: () => [] },
     showInterval: { type: Boolean, default: false },
     intervalSec: { type: Number, default: 4 },
+    carouselSec: { type: Number, default: 20 },
   },
   emits: ['update:visible', 'save'],
   data() {
@@ -124,6 +143,7 @@ export default {
       Plus,
       list: [],
       interval: this.intervalSec,
+      carousel: this.carouselSec,
       treeVisible: false,
       filterText: '',
       dragIndex: -1,
@@ -168,11 +188,16 @@ export default {
     checkedKeys() {
       return this.list.map((row) => row.id);
     },
+    /** 默认展开第一层分组：打开就能看到资产，不用手点箭头 */
+    firstLevelKeys() {
+      return this.treeData.map((node) => node.key);
+    },
   },
   watch: {
     visible(v) {
       if (!v) return;
       this.interval = this.intervalSec;
+      this.carousel = this.carouselSec;
       this.list = this.selected.slice().map((id) => this.rowOf(id));
       this.dragIndex = -1;
     },
@@ -251,7 +276,11 @@ export default {
     },
     save() {
       // 列表顺序即展示顺序：HomeMonitorWidget 的 ids 直接取这个数组
-      this.$emit('save', { ids: this.list.map((row) => row.id), intervalSec: this.interval });
+      this.$emit('save', {
+        ids: this.list.map((row) => row.id),
+        intervalSec: this.interval,
+        carouselSec: this.carousel,
+      });
       this.$emit('update:visible', false);
     },
   },
@@ -262,7 +291,7 @@ export default {
 .config-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 14px;
   margin-bottom: 10px;
   font-size: 12px;
   color: var(--text-2);
@@ -272,12 +301,34 @@ export default {
   flex: 1;
 }
 
-.asset-list {
+/* 采样/轮播间隔并排在右上角：只有监控组件用得到，没有它时「新增资产」仍然贴左 */
+.head-interval {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.head-interval .hi-lbl,
+.head-interval .hi-unit {
+  color: var(--text-3);
+}
+
+.head-interval .hi-input {
+  width: 88px;
+}
+
+.asset-box {
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border);
   border-radius: 8px;
+  /* 六行资产起步，增删不会让弹窗跳动；再多就在框里滚 */
+  min-height: 288px;
+  max-height: 440px;
   overflow-y: auto;
-  min-height: 140px;
-  max-height: 300px;
+  overscroll-behavior: contain;
 }
 
 .asset-row {
@@ -288,10 +339,22 @@ export default {
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel);
   cursor: grab;
+  /* 超出上限时整行滚动，不能被 flex 压扁 */
+  flex: none;
 }
 
+.asset-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* 行尾也画线：列表比框短时，最后一行下面还有一块空白，没有这条线看着像被截断 */
 .asset-row:last-child {
-  border-bottom: none;
+  border-bottom: 1px solid var(--border);
 }
 
 .asset-row:hover {
@@ -381,7 +444,9 @@ export default {
 }
 
 .picker-tree {
-  max-height: 320px;
+  /* 资产树固定一块高度：树很小的时候弹窗也不会缩成一条 */
+  min-height: 340px;
+  max-height: 420px;
   overflow-y: auto;
 }
 
@@ -403,18 +468,11 @@ export default {
   font-size: 11px;
 }
 
-.picker-interval {
+.empty-tip {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.empty-tip {
-  padding: 24px 0;
-  text-align: center;
+  justify-content: center;
+  min-height: 340px;
   color: var(--text-3);
   font-size: 12px;
 }

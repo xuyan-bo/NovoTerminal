@@ -192,7 +192,7 @@ export default {
       const el = this.$refs.pieEl;
       if (!el) return 168;
       const host = el.parentElement || el;
-      const size = Math.max(140, Math.min(200, Math.min(host.clientWidth || 200, host.clientHeight || 200)));
+      const size = Math.max(96, Math.min(200, Math.min(host.clientWidth || 200, host.clientHeight || 200)));
       el.style.width = `${size}px`;
       el.style.height = `${size}px`;
       return size;
@@ -378,7 +378,7 @@ export default {
 
 .pie-wrap {
   flex: 1;
-  min-height: 140px;
+  min-height: 96px;
   display: flex;
   align-items: center;
   justify-content: center;

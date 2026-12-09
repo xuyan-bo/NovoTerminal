@@ -9,14 +9,33 @@ const BOOT_TIMEOUT_MS = 20000;
 const FRAME_TIMEOUT_MS = 8000;
 const SEED_GAP_MS = 1000;
 const MAX_FAILURE_COUNT = 3;
+/** 断线后自动重连的次数上限：用完就停在失败态，等用户点「重试」，不再自己反复连 */
+const MAX_AUTO_RETRY = 3;
 const RETRY_BACKOFF_MS = 30000;
 const DEFAULT_INTERVAL_MS = 4000;
+
+/** 监控连接是看板自己的后台轮询，不是用户会话：日志统一打这个标记，首页会话审计据此排除。 */
+const LOG_ORIGIN = 'home-monitor';
 
 /** 这些多半是网络抖动或对端重启，退避后自动重连；认证与主机密钥类必须留给人处理。 */
 const NETWORK_ERRORS = new Set(['SSH_TIMEOUT', 'SSH_ERROR', 'SSH_ENDED', 'TCP_TIMEOUT']);
 
 function monitorError(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+/** 采样期间的所有日志（含底层 SSH 建连/断开）都带上来历标记，日志查看器照常可见，审计不再当成用户会话。 */
+function tagLog(log) {
+  if (!log) return null;
+  const wrap = (level) => (source, message, meta) => {
+    if (typeof log[level] !== 'function') return;
+    try {
+      log[level](source, message, { ...(meta || {}), origin: LOG_ORIGIN });
+    } catch (_) {
+      // 日志失败不能影响采样
+    }
+  };
+  return { info: wrap('info'), warn: wrap('warn'), error: wrap('error') };
 }
 
 function intervalMsOf(sec, fallback) {
@@ -32,7 +51,7 @@ function intervalMsOf(sec, fallback) {
 class HomeAssetMonitor {
   constructor({ send, log, verifyHostKey } = {}) {
     this.send = send || (() => {});
-    this.log = log;
+    this.log = tagLog(log);
     this.verifyHostKey = verifyHostKey;
     this.runners = new Map();
     this.intervalMs = DEFAULT_INTERVAL_MS;
@@ -86,6 +105,7 @@ class HomeAssetMonitor {
         retryTimer: null,
         busy: false,
         failures: 0,
+        autoRetries: 0,
         stopRequested: false,
       };
       this.runners.set(item.assetId, runner);
@@ -101,6 +121,7 @@ class HomeAssetMonitor {
     this.teardownTransport(runner);
     runner.stopRequested = false;
     runner.failures = 0;
+    runner.autoRetries = 0;
     runner.error = '';
     this.startRunner(runner).catch(() => {});
     return this.states();
@@ -283,6 +304,8 @@ class HomeAssetMonitor {
   applySnapshot(runner, snapshot) {
     if (!snapshot) return null;
     runner.failures = 0;
+    // 真的采到数据才算这条路恢复健康，自动重连的次数额度随之重置
+    runner.autoRetries = 0;
     this.emitSnapshot(runner, snapshot);
     return snapshot;
   }
@@ -317,14 +340,33 @@ class HomeAssetMonitor {
       code: error && error.code,
       message: error && error.message,
     });
-    if (error && NETWORK_ERRORS.has(error.code)) {
-      runner.retryTimer = setTimeout(() => {
-        runner.retryTimer = null;
-        if (!runner.stopRequested && this.runners.get(runner.assetId) === runner && runner.status === 'fail') {
-          this.startRunner(runner).catch(() => {});
-        }
-      }, RETRY_BACKOFF_MS);
+    if (!error || !NETWORK_ERRORS.has(error.code)) return;
+    if (runner.autoRetries >= MAX_AUTO_RETRY) {
+      this.log && this.log.warn('ssh', 'home monitor auto retry exhausted', {
+        assetId: runner.assetId,
+        host: runner.host,
+        port: runner.port,
+        attempts: runner.autoRetries,
+        code: error.code,
+      });
+      return;
     }
+    runner.autoRetries += 1;
+    this.log && this.log.info('ssh', 'home monitor auto retry scheduled', {
+      assetId: runner.assetId,
+      host: runner.host,
+      port: runner.port,
+      attempt: runner.autoRetries,
+      max: MAX_AUTO_RETRY,
+      delayMs: RETRY_BACKOFF_MS,
+      code: error.code,
+    });
+    runner.retryTimer = setTimeout(() => {
+      runner.retryTimer = null;
+      if (!runner.stopRequested && this.runners.get(runner.assetId) === runner && runner.status === 'fail') {
+        this.startRunner(runner).catch(() => {});
+      }
+    }, RETRY_BACKOFF_MS);
   }
 
   teardownTransport(runner) {
