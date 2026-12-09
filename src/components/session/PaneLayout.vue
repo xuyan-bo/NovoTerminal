@@ -35,6 +35,7 @@
           :method-id="tabField(tid, 'methodId')"
           :title="viewTitle(tid)"
           :active="store.activeTab === tid"
+          :shown="tid === 'home' ? node.active === tid : undefined"
           :attach-session-id="attachId(tid)"
           @session="onViewSession(tid, $event)"
         />

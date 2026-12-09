@@ -69,6 +69,10 @@ function toneOf(pct, c, low) {
 
 export default {
   name: 'HomeLocalInfoWidget',
+  props: {
+    /** 首页隐藏时停掉轮询，回首页先采一次再续上，显示效果不变 */
+    visible: { type: Boolean, default: true },
+  },
   data() {
     return {
       info: {},
@@ -126,16 +130,16 @@ export default {
     themeTick() {
       this.renderAll();
     },
+    visible(v) {
+      if (v) this.startTimers();
+      else this.stopTimers();
+    },
   },
   created() {
     this._charts = {};
   },
   mounted() {
-    this.poll();
-    this._pollTimer = setInterval(this.poll, 2000);
-    this._tickTimer = setInterval(() => {
-      this.tick += 1;
-    }, 1000);
+    if (this.visible) this.startTimers();
     if (window.ResizeObserver) {
       this._ro = new ResizeObserver(() => this.queueRender());
       this._ro.observe(this.$el);
@@ -160,6 +164,20 @@ export default {
     this._charts = {};
   },
   methods: {
+    startTimers() {
+      if (this._pollTimer) return;
+      this.poll();
+      this._pollTimer = setInterval(this.poll, 2000);
+      this._tickTimer = setInterval(() => {
+        this.tick += 1;
+      }, 1000);
+    },
+    stopTimers() {
+      clearInterval(this._pollTimer);
+      this._pollTimer = null;
+      clearInterval(this._tickTimer);
+      this._tickTimer = null;
+    },
     async poll() {
       try {
         const r = unwrap(await api.homeLocalInfo());
@@ -293,6 +311,8 @@ export default {
       this.renderTrend('memTrend', this.$refs.memTrend, this.memHist, this.tones.mem, this.$t('home.w.mem'));
     },
     queueRender() {
+      // 隐藏时容器尺寸为零，重画没有意义；回首页 ResizeObserver 会再触发一次
+      if (!this.visible) return;
       // 缩放时容器查询先改环的尺寸，下一帧重画才能拿到新直径
       if (this._raf) return;
       this._raf = requestAnimationFrame(() => {

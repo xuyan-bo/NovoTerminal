@@ -11,9 +11,8 @@
                   <span class="d-name">{{ stateOf(id).name }}</span>
                   <span class="d-host">{{ stateOf(id).host }}:{{ stateOf(id).port }}</span>
                   <span v-if="uptimeText(id)" class="d-uptime mono"><span class="d-up-lbl">{{ $t('home.w.uptime') }}</span>{{ uptimeText(id) }}</span>
-                  <span v-if="stateOf(id).status === 'ok'" class="d-live">LIVE</span>
-                  <span v-else-if="stateOf(id).status === 'connecting'" class="d-wait">{{ $t('home.w.connecting') }}</span>
-                  <span v-else class="d-down">{{ $t('home.w.fail') }}</span>
+                  <span v-if="stateOf(id).status === 'connecting'" class="d-wait">{{ $t('home.w.connecting') }}</span>
+                  <span v-else-if="stateOf(id).status !== 'ok'" class="d-down">{{ $t('home.w.fail') }}</span>
                 </div>
 
                 <template v-if="stateOf(id).status === 'ok'">
@@ -99,6 +98,10 @@ const FEED_FALLBACK_MS = 20000;
 
 export default {
   name: 'HomeMonitorWidget',
+  props: {
+    /** 首页隐藏时事件只进非响应式缓冲，回首页一次性落地渲染；主进程采样不中断 */
+    visible: { type: Boolean, default: true },
+  },
   data() {
     return { states: {}, skipped: {}, snapshots: {}, hist: {}, viewW: 0, viewH: 0, page: 0, paused: false };
   },
@@ -159,6 +162,9 @@ export default {
     configSignature() {
       this.applyConfig();
     },
+    visible(v) {
+      if (v) this.flushPending();
+    },
     ids(next) {
       for (const key of Object.keys(this._charts)) {
         if (next.includes(key)) continue;
@@ -186,6 +192,7 @@ export default {
   },
   created() {
     this._charts = {};
+    this._pending = null;
   },
   mounted() {
     this._offMonitor = api.onHomeMonitor(this.onMonitorEvent);
@@ -217,6 +224,8 @@ export default {
   },
   methods: {
     measure() {
+      // 隐藏时视口尺寸归零，不能让列数计算跟着抖；回首页 ResizeObserver 会再触发
+      if (!this.visible) return;
       const el = this.$refs.viewport;
       if (!el) return;
       const w = el.clientWidth;
@@ -229,7 +238,7 @@ export default {
       this.stopFeed();
       if (this.pageCount <= 1) return;
       this._feedTimer = setInterval(() => {
-        if (this.paused || this.pageCount <= 1) return;
+        if (this.paused || !this.visible || this.pageCount <= 1) return;
         this.page = (this.page + 1) % this.pageCount;
       }, this.feedMs);
     },
@@ -273,6 +282,10 @@ export default {
     },
     onMonitorEvent(payload) {
       if (!payload || !payload.assetId) return;
+      if (!this.visible) {
+        this.bufferEvent(payload);
+        return;
+      }
       if (payload.type === 'state') {
         this.states = { ...this.states, [payload.assetId]: payload };
         if (payload.status !== 'ok') this.skipped = { ...this.skipped, [payload.assetId]: false };
@@ -292,6 +305,43 @@ export default {
         this.hist = { ...this.hist, [payload.assetId]: h };
         this.$nextTick(() => this.renderNetChart(payload.assetId));
       }
+    },
+    /** 隐藏期间的事件累积在普通对象里：不碰响应式数据，回首页 flushPending 一次落地 */
+    bufferEvent(payload) {
+      if (!this._pending) {
+        this._pending = {
+          states: { ...this.states },
+          skipped: { ...this.skipped },
+          snapshots: { ...this.snapshots },
+          hist: {},
+        };
+      }
+      const p = this._pending;
+      if (payload.type === 'state') {
+        p.states = { ...p.states, [payload.assetId]: payload };
+        if (payload.status !== 'ok') p.skipped = { ...p.skipped, [payload.assetId]: false };
+        return;
+      }
+      if (payload.type !== 'snapshot') return;
+      p.snapshots = { ...p.snapshots, [payload.assetId]: payload.snapshot };
+      const src = p.hist[payload.assetId] || this.hist[payload.assetId] || { rx: [], tx: [] };
+      // slice 出新数组再追加，避免把响应式 hist 里的数组原地改出渲染
+      const h = { rx: src.rx.slice(), tx: src.tx.slice() };
+      h.rx.push((payload.snapshot.net && payload.snapshot.net.rxKBs) || 0);
+      h.tx.push((payload.snapshot.net && payload.snapshot.net.txKBs) || 0);
+      while (h.rx.length > HISTORY) h.rx.shift();
+      while (h.tx.length > HISTORY) h.tx.shift();
+      p.hist = { ...p.hist, [payload.assetId]: h };
+    },
+    flushPending() {
+      const p = this._pending;
+      if (!p) return;
+      this._pending = null;
+      this.states = p.states;
+      this.skipped = p.skipped;
+      this.snapshots = p.snapshots;
+      this.hist = p.hist;
+      this.$nextTick(() => this.renderAllCharts());
     },
     async retry(id) {
       this.states = { ...this.states, [id]: { ...(this.states[id] || {}), status: 'connecting', error: '' } };
@@ -591,16 +641,6 @@ export default {
   letter-spacing: 0;
 }
 
-.d-live {
-  flex-shrink: 0;
-  font-size: 9px;
-  letter-spacing: 0.5px;
-  color: #34d399;
-  border: 1px solid rgba(52, 211, 153, 0.5);
-  border-radius: 4px;
-  padding: 0 4px;
-}
-
 .d-wait {
   flex-shrink: 0;
   font-size: 10px;
@@ -688,11 +728,11 @@ export default {
 }
 
 .net-rates .down {
-  color: #34d399;
+  color: var(--accent);
 }
 
 .net-rates .up {
-  color: #409eff;
+  color: var(--success);
 }
 
 /* 网络图吃掉卡片剩余高度：卡片变高时曲线跟着长 */

@@ -27,10 +27,7 @@
       >
         <div class="card-head" @mousedown="onMoveDown($event, w)">
           <el-icon v-if="editing" class="grip"><Rank /></el-icon>
-          <h3>
-            {{ $t(WIDGETS[w.id].titleKey) }}
-            <span v-if="WIDGETS[w.id].ssh" class="tag">SSH</span>
-          </h3>
+          <h3>{{ $t(WIDGETS[w.id].titleKey) }}</h3>
           <span class="sp"></span>
           <el-tooltip v-if="WIDGETS[w.id].ssh" :content="$t('home.w.configure')" placement="top">
             <button type="button" class="hd-gear" @click="openCfg(w.id)">
@@ -41,7 +38,7 @@
             <el-icon><Close /></el-icon>
           </button>
         </div>
-        <div class="card-body"><component :is="WIDGETS[w.id].comp" /></div>
+        <div class="card-body"><component :is="WIDGETS[w.id].comp" v-bind="widgetAttrs(w)" /></div>
         <div v-if="editing" class="resize-handle" :title="$t('home.dash.resize')" @mousedown="onResizeDown($event, w)">
           <el-icon><BottomRight /></el-icon>
         </div>
@@ -63,7 +60,13 @@
       </svg>
     </div>
 
-    <el-drawer v-model="drawer" :title="$t('home.dash.add')" size="340px" append-to-body>
+    <el-drawer v-model="drawer" size="340px" append-to-body>
+      <template #header>
+        <div class="dlg-head">
+          <el-icon class="dlg-icon"><Plus /></el-icon>
+          <span>{{ $t('home.dash.add') }}</span>
+        </div>
+      </template>
       <template v-for="group in catalogGroups" :key="group.key">
         <div class="cat-group">{{ $t(group.key) }}</div>
         <div
@@ -73,11 +76,9 @@
           :class="{ placed: placedIds.includes(def.id) }"
           @click="addWidget(def.id)"
         >
+          <div class="cat-icon"><el-icon><component :is="def.icon" /></el-icon></div>
           <div class="cat-main">
-            <div class="cat-name">
-              {{ $t(def.titleKey) }}
-              <span v-if="def.ssh" class="cat-badge">{{ $t('home.dash.needSsh') }}</span>
-            </div>
+            <div class="cat-name">{{ $t(def.titleKey) }}</div>
             <div class="cat-desc">{{ $t(def.descKey) }}</div>
           </div>
           <el-icon class="cat-add"><Plus /></el-icon>
@@ -107,7 +108,7 @@ import {
   DASH_COLS, appendItem, boardHeight, compact, metrics as gridMetrics, placeItem, rectOf,
 } from '../../lib/dashGrid.js';
 
-const LONG_PRESS_MS = 1000;
+const LONG_PRESS_MS = 667;
 const RING_R = 30;
 const RING_CIRCUM = 2 * Math.PI * RING_R;
 
@@ -127,6 +128,10 @@ const WIDGETS = Object.fromEntries(
 
 export default {
   name: 'HomeView',
+  props: {
+    /** 区域级可见性（与 v-show 同源的 node.active）：首页被会话页签盖住时各组件暂停后台工作 */
+    shown: { type: Boolean, default: true },
+  },
   components: { HomeAssetPickerDialog },
   data() {
     return {
@@ -213,6 +218,10 @@ export default {
     }
   },
   methods: {
+    /** 只有带后台任务的组件才收 visible，纯 computed 卡片不落多余 DOM 属性 */
+    widgetAttrs(item) {
+      return WIDGETS[item.id].pausable ? { visible: this.shown } : {};
+    },
     measureGrid() {
       const el = this.$refs.gridEl;
       if (el && el.clientWidth) this.gridWidth = el.clientWidth;
@@ -569,16 +578,6 @@ export default {
   margin: 0;
 }
 
-.card-head h3 .tag {
-  font-size: 10px;
-  padding: 1px 7px;
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text-3);
-  font-weight: 400;
-}
-
 .card-head .sp {
   flex: 1;
 }
@@ -719,6 +718,24 @@ export default {
   cursor: default;
 }
 
+.cat-icon {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  font-size: 15px;
+}
+
+.cat-item:hover .cat-icon {
+  color: var(--accent);
+}
+
 .cat-main {
   flex: 1;
   min-width: 0;
@@ -731,15 +748,6 @@ export default {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.cat-badge {
-  font-size: 9.5px;
-  color: var(--text-3);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 0 5px;
-  font-weight: 400;
 }
 
 .cat-desc {

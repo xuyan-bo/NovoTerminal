@@ -57,13 +57,30 @@ function entryKey(entry) {
 
 export default {
   name: 'HomeAuditWidget',
+  props: {
+    /** 首页隐藏时日志刷新只记脏标记，回首页统一补一次，避免传输突发日志在后台反复扫描 */
+    visible: { type: Boolean, default: true },
+  },
   data() {
     return { nowMs: Date.now(), rows: [], loaded: false, loadingMore: false, exhausted: false };
+  },
+  watch: {
+    visible(v) {
+      if (!v) return;
+      // 隐藏期间相对时间停更了，先补齐再刷增量
+      this.nowMs = Date.now();
+      this.rows = this.rows.map((r) => ({ ...r, timeText: formatTime(r.time, this.nowMs) }));
+      if (this._dirty) {
+        this._dirty = false;
+        this.refreshTop();
+      }
+    },
   },
   mounted() {
     this.load();
     this._offLog = api.onLog(() => this.scheduleRefresh());
     this._timeTimer = setInterval(() => {
+      if (!this.visible) return;
       this.nowMs = Date.now();
       this.rows = this.rows.map((r) => ({ ...r, timeText: formatTime(r.time, this.nowMs) }));
     }, 60000);
@@ -82,6 +99,11 @@ export default {
       }
     },
     scheduleRefresh() {
+      // 首页隐藏时不扫日志：只置脏标记，回首页由 visible watch 统一补刷
+      if (!this.visible) {
+        this._dirty = true;
+        return;
+      }
       // 传输进度等高频日志会连发事件：合并在下一帧统一刷一次
       if (this._refreshTimer) return;
       this._refreshTimer = setTimeout(() => {
@@ -222,6 +244,19 @@ export default {
   height: 100%;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* 滑块默认透明，悬停卡片才出现，与最近连接的 el-scrollbar 观感一致 */
+.hw-audit::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.hw-audit:hover::-webkit-scrollbar-thumb {
+  background: var(--border);
+}
+
+.hw-audit:hover::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
 }
 
 .audit-list {

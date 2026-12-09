@@ -93,6 +93,10 @@ const TREND_CAP = 30;
 
 export default {
   name: 'HomeAiUsageWidget',
+  props: {
+    /** 首页隐藏时暂停用量统计轮询，回首页立即补一次（主进程要全量读会话文件，是最重的周期任务） */
+    visible: { type: Boolean, default: true },
+  },
   data() {
     return { RANGES, range: '7', filter: ALL, raw: null };
   },
@@ -167,14 +171,28 @@ export default {
       return n <= 7 ? 1 : Math.ceil(n / 7);
     },
   },
+  watch: {
+    visible(v) {
+      if (v) this.startTimer();
+      else this.stopTimer();
+    },
+  },
   mounted() {
-    this.load();
-    this._timer = setInterval(this.load, 60000);
+    if (this.visible) this.startTimer();
   },
   beforeUnmount() {
-    clearInterval(this._timer);
+    this.stopTimer();
   },
   methods: {
+    startTimer() {
+      if (this._timer) return;
+      this.load();
+      this._timer = setInterval(this.load, 60000);
+    },
+    stopTimer() {
+      clearInterval(this._timer);
+      this._timer = null;
+    },
     async load() {
       try {
         const r = unwrap(await api.homeAiUsage({ sinceMs: this.sinceMs }));
