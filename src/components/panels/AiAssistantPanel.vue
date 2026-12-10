@@ -133,8 +133,9 @@
                     <div class="turn-body" :data-live="blkLive(row, seg) ? '1' : ''" :style="capStyle">
                       <div v-for="n in seg.nodes" :key="n.key" class="act" :class="actClass(n)">
                         <button type="button" class="act-head" @click="toggleNode(n)">
-                          <el-icon class="a-ico"><component :is="nodeIcon(n)" /></el-icon>
-                          <span class="a-title" :class="{ mono: n.nk === 'cmd' || n.nk === 'ask' }">{{ nodeTitle(n) }}</span>
+                          <svg-icon v-if="!isElementIcon(nodeIcon(n))" class="a-ico" :name="nodeIcon(n)" :size="12" />
+                          <el-icon v-else class="a-ico"><component :is="nodeIcon(n)" /></el-icon>
+                          <span class="a-title" :class="{ mono: n.nk === 'ask' }">{{ nodeTitle(n) }}<span v-if="n.nk === 'cmd' && n.command" class="a-obj mono">{{ n.command }}</span></span>
                           <span class="a-stat mono">{{ nodeStat(n) }}</span>
                           <el-icon class="a-caret"><ArrowDown v-if="n.open" /><ArrowRight v-else /></el-icon>
                         </button>
@@ -502,6 +503,7 @@ import { api, unwrap, store } from '../../store';
 import { t } from '../../i18n';
 import { AI_PERMISSIONS } from '../../constants';
 import AiMarkdown from '../common/AiMarkdown.vue';
+import { isElementIcon } from '../../lib/icons';
 
 let seq = 0;
 const nextKey = () => 'i' + (seq += 1);
@@ -522,10 +524,22 @@ const ATT_ERROR_KEYS = {
 };
 /** 没有命令行可显示的工具，过程行头部用本地化工具名。 */
 const TOOL_LABELS = {
+  run_command: 'ai.toolRunCmd',
   read_terminal_screen: 'ai.toolReadScreen',
   read_file: 'ai.toolReadFile',
   write_file: 'ai.toolWriteFile',
   edit_file: 'ai.toolEditFile',
+  web_search: 'ai.toolWebSearch',
+};
+/** 过程行每个工具的图标：Element Plus 组件名（main.js 已全量注册）或 public/icons 里的自有 SVG 名；
+ * 新工具与 TOOL_LABELS 各加一条。选型注意：Cpu/Monitor 这类底部带引脚/底座的字形视觉重心偏上，与文字对不齐。 */
+const TOOL_ICONS = {
+  run_command: 'terminal',
+  read_terminal_screen: 'View',
+  read_file: 'Document',
+  write_file: 'DocumentAdd',
+  edit_file: 'EditPen',
+  web_search: 'Search',
 };
 
 const pad2 = (n) => (n < 10 ? '0' + n : String(n));
@@ -888,6 +902,8 @@ export default {
     }
   },
   methods: {
+    /** 模板里要判别图标走 el-icon 还是 svg-icon，模块导入不会暴露给模板，必须挂到 methods */
+    isElementIcon,
     subscribe() {
       if (this._offEvent || !api.onAiEvent) return;
       this._offEvent = api.onAiEvent((ev) => {
@@ -1381,7 +1397,7 @@ export default {
       if (node.nk === 'cmd') {
         if (node.state === 'denied' || node.state === 'failed') return 'CircleClose';
         if (node.state === 'stopped') return 'WarningFilled';
-        return 'Monitor';
+        return TOOL_ICONS[node.name] || 'Document';
       }
       if (node.nk === 'ask') {
         if (!node.decided) return 'Warning';
@@ -1401,7 +1417,11 @@ export default {
     },
     nodeTitle(node) {
       if (node.nk === 'think') return this.$t(node.running ? 'ai.thinkRunning' : 'ai.thinkDone');
-      if (node.nk === 'cmd') return node.command || this.toolName(node.name);
+      if (node.nk === 'cmd') {
+        // 标题只说这步在干嘛；对象（命令/路径/搜索词）由模板拆进 .a-obj 等宽字体。
+        // 中文标签不能用 mono：等宽字体的中文字形在行盒里偏高 1-2px，会让左侧图标看着不居中
+        return this.toolName(node.name);
+      }
       const cmd = node.command || node.name;
       if (node.nk === 'ask') {
         if (!node.decided) return this.$t('ai.askTitle', { cmd });
@@ -2397,6 +2417,7 @@ export default {
 .act.is-deny .a-ico { color: var(--danger); }
 .a-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .a-title.mono { font-size: 11px; }
+.a-title .a-obj { font-size: 11px; margin-left: 8px; }
 .a-stat { margin-left: auto; font-size: 10.5px; color: var(--text-3); white-space: nowrap; flex: none; }
 .a-caret { font-size: 10px; color: var(--text-3); flex: none; }
 .act-detail { margin: 2px 0 4px 18px; font-size: 11.5px; line-height: 1.7; color: var(--text-2); }
@@ -2415,7 +2436,8 @@ export default {
    就没有像素可裁，color:transparent 会让那段标题直接消失（no-repeat + 位移过大时会踩到）。
    色标只用主题变量：Electron 的 Chromium 108 不支持 color-mix()，整条 background-image
    会判为无效，标题随之在执行期间整段消失。 */
-.act.is-live .a-title.mono {
+.act.is-live .a-title.mono,
+.act.is-live .a-obj {
   background-image: linear-gradient(100deg,
     var(--text) 40%,
     var(--accent) 50%,
@@ -2436,7 +2458,8 @@ export default {
   .fold.is-open { transition: none; }
   .act { animation: none; }
   /* 动画一停 background-position 会钉在某一处，标题就一段蓝一段白，这里退回纯色 */
-  .act.is-live .a-title.mono { background: none; color: var(--text); animation: none; }
+  .act.is-live .a-title.mono,
+  .act.is-live .a-obj { background: none; color: var(--text); animation: none; }
 }
 .cmd-out {
   padding: 6px 8px; background: var(--bg-elevated);

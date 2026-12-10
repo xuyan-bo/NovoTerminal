@@ -60,20 +60,6 @@
           </span>
         </div>
       </div>
-      <div v-if="stat.models.length" class="aiu-foot">
-        <div class="aiu-chips">
-          <button
-            v-for="f in modelFilters"
-            :key="f.key"
-            type="button"
-            class="aiu-chip"
-            :class="{ on: filter === f.key }"
-            @click="setFilter(f.key)"
-          >
-            {{ f.name }}
-          </button>
-        </div>
-      </div>
     </template>
     <div v-else class="empty-tip">{{ $t('home.w.aiEmpty') }}</div>
   </div>
@@ -84,10 +70,9 @@ import { api, unwrap } from '../../store';
 
 const RANGES = [
   { key: '7', label: 'home.w.aiuD7', days: 7 },
+  { key: '15', label: 'home.w.aiuD15', days: 15 },
   { key: '30', label: 'home.w.aiuD30', days: 30 },
-  { key: 'all', label: 'home.w.aiuAll', days: 0 },
 ];
-const ALL = '__all__';
 const DAY = 86400000;
 const TREND_CAP = 30;
 
@@ -98,12 +83,12 @@ export default {
     visible: { type: Boolean, default: true },
   },
   data() {
-    return { RANGES, range: '7', filter: ALL, raw: null };
+    return { RANGES, range: '7', raw: null };
   },
   computed: {
     sinceMs() {
       const r = RANGES.find((x) => x.key === this.range);
-      return r && r.days ? Date.now() - r.days * DAY : 0;
+      return Date.now() - r.days * DAY;
     },
     /** 主进程已按当前窗口过滤完毕，这里只做展示聚合；「其他」= 旧版未记录模型的轮次 */
     stat() {
@@ -122,25 +107,15 @@ export default {
     hasData() {
       return !!(this.raw && (this.stat.models.length || this.stat.unknown.turns));
     },
-    modelFilters() {
-      const rows = [{ key: ALL, name: this.$t('home.w.aiuAllModels') }];
-      for (const m of this.stat.models) rows.push({ key: m.model, name: m.model });
-      return rows;
-    },
     trendDays() {
       if (!this.raw) return [];
       const byDay = new Map(this.raw.days.map((d) => [d.d, d.models]));
       const r = RANGES.find((x) => x.key === this.range);
-      let keys;
-      if (r.days) {
-        const today = new Date();
-        keys = [];
-        for (let i = r.days - 1; i >= 0; i -= 1) {
-          const d = new Date(today.getTime() - i * DAY);
-          keys.push(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'));
-        }
-      } else {
-        keys = this.raw.days.map((d) => d.d);
+      const today = new Date();
+      const keys = [];
+      for (let i = r.days - 1; i >= 0; i -= 1) {
+        const d = new Date(today.getTime() - i * DAY);
+        keys.push(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'));
       }
       return keys.slice(-TREND_CAP).map((d) => ({ d, models: byDay.get(d) || {} }));
     },
@@ -160,10 +135,10 @@ export default {
       if (!this.stat.turns) return '—';
       return this.$t('home.w.aiuPerTurn', { n: Math.round((this.stat.tools / this.stat.turns) * 10) / 10 });
     },
-    /** 日均副行：全部范围不再报天数，直接写「按全部」 */
+    /** 日均副行 */
     rangeSub() {
       const r = RANGES.find((x) => x.key === this.range);
-      return r && r.days ? this.$t('home.w.aiuByDays', { n: r.days }) : this.$t('home.w.aiuByAll');
+      return this.$t('home.w.aiuByDays', { n: r.days });
     },
     /** 横轴日期固定可见：均匀抽稀到最多 7 个，末尾若与最后一个刻度太挤则替换之，保证末日可见 */
     axisStep() {
@@ -206,9 +181,6 @@ export default {
       this.range = key;
       this.load();
     },
-    setFilter(key) {
-      this.filter = key;
-    },
     /** 每列是否显示日期；末尾列始终显示 */
     showLab(i) {
       const n = this.trendDays.length;
@@ -217,12 +189,8 @@ export default {
       if (n - 1 - i < step) return false;
       return i % step === 0;
     },
-    /** 当前筛选下某天的输入/输出 tokens；全部模型时把旧版未记录模型的轮次一并计入 */
+    /** 某天的输入/输出 tokens：聚合全部模型（旧版未记录模型的轮次不在日粒度数据内） */
     dayIO(d) {
-      if (this.filter !== ALL) {
-        const v = d.models[this.filter] || { tin: 0, tout: 0 };
-        return { tin: v.tin, tout: v.tout };
-      }
       let tin = 0;
       let tout = 0;
       for (const k in d.models) {
@@ -445,34 +413,6 @@ export default {
 
 .ax-lab {
   white-space: nowrap;
-}
-
-/* 底部筛选行：左边选模型（可横向滚动），右边切口径 */
-.aiu-foot {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.aiu-chips {
-  display: flex;
-  gap: 2px;
-  background: var(--bg-app);
-  border-radius: 6px;
-  padding: 2px;
-  max-width: 100%;
-  overflow-x: auto;
-}
-
-.aiu-chips::-webkit-scrollbar {
-  height: 4px;
-}
-.aiu-chips::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 2px;
 }
 
 .aiu-chip {
