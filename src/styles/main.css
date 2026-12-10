@@ -830,6 +830,10 @@ button {
 .conn-dot.error {
   background: var(--danger);
 }
+/* 没在看的页签收到了新输出：点由绿转蓝，切回来即复位 */
+.conn-dot.ready.activity {
+  background: var(--accent);
+}
 
 .tab:hover {
   background: var(--bg-hover);

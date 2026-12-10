@@ -51,8 +51,8 @@
             <span
               v-if="t.connState"
               class="conn-dot"
-              :class="t.connState"
-              :title="$t('conn.' + t.connState)"
+              :class="[t.connState, { activity: t.activity }]"
+              :title="dotTitle(t)"
             ></span>
             <el-icon v-if="t.closable"
               class="x"
@@ -187,6 +187,12 @@ export default {
       void this.localeTick;
       if (tab.id === 'home') return this.$t('nav.home');
       return tab.title;
+    },
+    /** 状态点提示：没在看的页签有新输出时点转蓝，文案补一句说明，不加图标 */
+    dotTitle(tab) {
+      void this.localeTick;
+      const base = this.$t('conn.' + tab.connState);
+      return tab.activity ? base + ' · ' + this.$t('conn.activity') : base;
     },
     /* ---- 拖拽：区域内重排 / 跨区落进别的区域栏 / 拖出建窗 / 接收外来页签 ---- */
     onTabDragStart(event, tab) {
@@ -409,6 +415,7 @@ export default {
       if (tabDrag.tabId || Date.now() < this._tabClickBlockedUntil) return;
       this.node.active = tab.id;
       store.activeTab = tab.id;
+      if (tab.activity) tab.activity = false;
     },
     observeTabbar() {
       if (this._tabResizeObs) this._tabResizeObs.disconnect();
