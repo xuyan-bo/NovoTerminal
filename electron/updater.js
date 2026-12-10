@@ -131,8 +131,8 @@ async function downloadInstaller(asset) {
   return { file: dest };
 }
 
-/** Windows：启动 NSIS 安装器后退出；Linux：AppImage 覆盖自身并重启 */
-function install() {
+/** Windows：启动 NSIS 安装器后退出；Linux：等本进程退出后再替换 AppImage 并重启 */
+async function install() {
   if (mode() === 'manual') {
     throw Object.assign(new Error('install not supported in this build'), { code: 'UPDATE_UNAVAILABLE' });
   }
@@ -150,10 +150,23 @@ function install() {
   if (!target) {
     throw Object.assign(new Error('not an AppImage install'), { code: 'UPDATE_UNAVAILABLE' });
   }
-  // Linux 允许覆盖正在运行的文件（旧 inode 仍被进程持有），复制完直接启动新版本
-  fs.copyFileSync(file, target);
-  fs.chmodSync(target, 0o755);
-  spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
+  // 运行中的 AppImage 是被 FUSE 挂载的，直接覆盖会截断正在读取的镜像。
+  // 先把新包放到同目录的 .new，交给一个脱离的 shell 等本进程退出后再 mv 覆盖并重启；
+  // 路径通过位置参数传入，避免拼接引号。
+  const staged = `${target}.new`;
+  try {
+    // 安装包有上百 MB，异步复制避免复制期间卡住主进程
+    await fsp.copyFile(file, staged);
+    await fsp.chmod(staged, 0o755);
+  } catch (e) {
+    throw Object.assign(new Error('cannot write next to the AppImage: ' + e.message), { code: 'UPDATE_NO_PERMISSION' });
+  }
+  // 替换失败时也要把旧版拉起来，不能把用户晾在"应用已退出"的状态
+  const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; if mv -f "$3" "$2"; then chmod +x "$2"; else rm -f "$3"; fi; nohup "$2" >/dev/null 2>&1 &';
+  spawn('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], {
+    detached: true,
+    stdio: 'ignore',
+  }).unref();
   setImmediate(() => app.quit());
   return { file: target };
 }

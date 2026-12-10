@@ -1226,7 +1226,15 @@ function registerIpc() {
     if (!best) {
       throw Object.assign(new Error('no release found'), { code: 'UPDATE_UNAVAILABLE' });
     }
-    const asset = updater.pickInstallerAsset(best.assets);
+    let asset = updater.pickInstallerAsset(best.assets);
+    // 命中的源缺当前平台资产（例如镜像还没同步全）时，换另一个源再试一次
+    if (!asset) {
+      const other = best.source === 'gitee'
+        ? await fetchGithubRelease().catch(() => null)
+        : await fetchGiteeRelease().catch(() => null);
+      asset = other ? updater.pickInstallerAsset(other.assets) : null;
+      if (asset) logger.info('update', 'installer taken from the other source', { source: other.source });
+    }
     if (!asset) {
       throw Object.assign(new Error('no installer for this platform'), { code: 'UPDATE_UNAVAILABLE' });
     }

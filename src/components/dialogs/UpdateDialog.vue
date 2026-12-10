@@ -110,7 +110,7 @@ export default {
       return this.mode === 'auto' || this.mode === 'dmg';
     },
     job() {
-      return store.updateJob || { state: 'idle', percent: 0, version: '', file: '', message: '' };
+      return store.updateJob || { state: 'idle', percent: 0, transferred: 0, total: 0, version: '', file: '', message: '' };
     },
     busy() {
       return this.job.state === 'downloading' || this.job.state === 'starting';
@@ -126,7 +126,14 @@ export default {
       }
       if (this.job.state === 'dmg-ready') return this.$t('update.dmgReady');
       if (this.job.state === 'downloaded') return this.$t('update.readyInstall');
-      if (!this.job.percent) return this.$t('update.preparing');
+      if (!this.job.percent) {
+        // Gitee 的下载响应可能没有 Content-Length，百分比算不出来时退回已下载体积
+        if (this.job.transferred) {
+          const mb = (this.job.transferred / 1048576).toFixed(1) + ' MB';
+          return this.$t('update.downloadedSize', { size: mb });
+        }
+        return this.$t('update.preparing');
+      }
       return this.$t('update.downloading', { percent: Math.round(this.job.percent) });
     },
   },

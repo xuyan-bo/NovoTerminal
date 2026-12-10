@@ -20,7 +20,7 @@ export const store = reactive({
   update: null,
   updateDialog: false,
   /** 下载进度：state 走 idle/downloading/downloaded/dmg-ready/error，percent 0-100 */
-  updateJob: { state: 'idle', percent: 0, version: '', file: '', message: '' },
+  updateJob: { state: 'idle', percent: 0, transferred: 0, total: 0, version: '', file: '', message: '' },
   /** 备份弹窗模式：'' 关闭，'export' 导出，'import' 导入 */
   backupDialog: '',
   logDialog: false,
@@ -188,12 +188,14 @@ export function bindUpdateEvents() {
     if (!payload || !payload.type) return;
     const job = store.updateJob;
     if (payload.type === 'start') {
-      store.updateJob = { state: 'downloading', percent: 0, version: payload.version || '', file: '', message: '' };
+      store.updateJob = { state: 'downloading', percent: 0, transferred: 0, total: payload.size || 0, version: payload.version || '', file: '', message: '' };
       return;
     }
     if (payload.type === 'progress') {
       job.state = 'downloading';
       job.percent = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+      job.transferred = Number(payload.transferred) || 0;
+      job.total = Number(payload.total) || job.total;
       return;
     }
     if (payload.type === 'downloaded') {
@@ -217,19 +219,26 @@ export function bindUpdateEvents() {
 
 /** 下载更新：auto 形态下完成后可直接重启安装，dmg 形态下会顺手打开安装窗口。 */
 export async function downloadUpdate() {
-  store.updateJob = { state: 'downloading', percent: 0, version: '', file: '', message: '' };
+  store.updateJob = { state: 'downloading', percent: 0, transferred: 0, total: 0, version: '', file: '', message: '' };
   try {
     const r = unwrap(await api.downloadUpdate());
     if (store.updateJob.state === 'downloading') store.updateJob.state = 'downloaded';
     return r;
   } catch (e) {
-    store.updateJob = { state: 'error', percent: 0, version: '', file: '', message: e.message || '' };
+    store.updateJob = { state: 'error', percent: 0, transferred: 0, total: 0, version: '', file: '', message: e.message || '' };
     throw e;
   }
 }
 
+/** 安装失败（例如 AppImage 目录不可写）必须在弹窗里显示出来，不能静默 */
 export async function installUpdate() {
-  return unwrap(await api.installUpdate());
+  try {
+    return unwrap(await api.installUpdate());
+  } catch (e) {
+    store.updateJob.state = 'error';
+    store.updateJob.message = e.message || '';
+    throw e;
+  }
 }
 
 export function openTab(tab, anchorTabId) {
