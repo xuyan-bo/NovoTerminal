@@ -44,6 +44,7 @@
 | `electron/ai/` | AI 助手的回合循环、工具与只读判定、流式客户端与会话记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
 | `electron/store/`、`electron/auth/` | 持久化与系统身份验证；UI 不绕过这些边界自行实现 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及开发期 SSH 检查脚本；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
+| `website/` | 独立官网工程（Vite + Vue 3，自带 `vite.config.js`，产物 `website/dist/` 可直接静态托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；下载链接指向代码托管平台 Releases，不自建资源托管 |
 
 - 普通页面使用 store 页签；SFTP 使用独立窗口的 `#/sftp` 入口（会话由 `sftp:add-session` 事件交给面板，不靠 URL 传资产），拆分出去的会话窗口使用 `#window?gid=…`（一个窗口承载多条页签），两者都不擅自迁移为另一套路由。
 - SSH 实际使用主进程 ssh2 与渲染进程 xterm；VNC 使用主进程代理与 noVNC；不能把 `SessionManager` 的 SSH/VNC 占位适配器当作真实连接实现。

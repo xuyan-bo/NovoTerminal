@@ -1,0 +1,177 @@
+/**
+ * 应用更新：两个源（Gitee 优先、GitHub 兜底）走同一条下载与安装路径。
+ *
+ * 版本比较与源选择由 main.js 负责，本模块只做三件事：
+ *   - pickInstallerAsset：从发行版资产里挑出当前平台/架构能用的安装包
+ *   - downloadInstaller：流式下载到临时目录（mac 直接打开 dmg 交给用户）
+ *   - install：Windows 拉起 NSIS 安装器；Linux 用新 AppImage 覆盖自身并重启
+ *
+ * 不使用 electron-updater：它要求发布侧额外提供 latest*.yml 与 blockmap，
+ * 而 Gitee 与 GitHub 的 releases API 已经能给出 tag 与资产直链，统一直连后
+ * 发布只需上传安装包本身，两个源的行为完全一致。
+ */
+const { app, net, shell } = require('electron');
+const { spawn } = require('child_process');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const os = require('os');
+const path = require('path');
+
+const PROGRESS_INTERVAL_MS = 250;
+const UPDATE_DIR = path.join(os.tmpdir(), 'novoterminal-update');
+
+let send = () => {};
+let logger = null;
+/** 下载好的安装器路径；非空时 install() 直接执行它 */
+let pendingInstaller = '';
+
+function mode() {
+  if (!app.isPackaged) return 'manual';
+  if (process.platform === 'win32') return 'auto';
+  // tar.xz 解压即用，没有可原地替换的单一目标，只能手动换包
+  if (process.platform === 'linux') return process.env.APPIMAGE ? 'auto' : 'manual';
+  if (process.platform === 'darwin') return 'dmg';
+  return 'manual';
+}
+
+function configure(options) {
+  if (options && options.send) send = options.send;
+  if (options && options.logger) logger = options.logger;
+}
+
+function emit(payload) {
+  try {
+    send('update:event', payload);
+  } catch (_) {
+    /* 窗口已销毁时丢弃即可 */
+  }
+}
+
+/** 从发行版资产里挑当前平台/架构的安装器；挑不到返回 null */
+function pickInstallerAsset(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  const archHit = (name) =>
+    process.arch === 'arm64' ? /(arm64|aarch64)/i.test(name) : /(x64|amd64|x86_64)/i.test(name);
+  /** 先按模式取候选，再优先同架构；没有架构后缀的通用包排在后面 */
+  const pick = (pattern) => {
+    const hits = list.filter((a) => a && a.name && pattern.test(a.name));
+    return (
+      hits.find((a) => archHit(a.name)) ||
+      hits.find((a) => !/(arm64|aarch64|x64|amd64|x86_64|ia32)/i.test(a.name)) ||
+      hits[0] ||
+      null
+    );
+  };
+  if (process.platform === 'win32') return pick(/setup.*\.exe$/i) || pick(/\.exe$/i);
+  if (process.platform === 'linux') return pick(/\.appimage$/i);
+  if (process.platform === 'darwin') return pick(/\.dmg$/i);
+  return null;
+}
+
+/** 带进度地下载一个文件；总长与 Content-Length 不符视为传输中断 */
+async function downloadFile(url, dest, onProgress) {
+  const res = await net.fetch(url, { signal: AbortSignal.timeout(30 * 60 * 1000) });
+  if (!res.ok || !res.body) {
+    throw new Error('download HTTP ' + res.status);
+  }
+  const total = Number(res.headers.get('content-length')) || 0;
+  let transferred = 0;
+  let lastAt = 0;
+  const out = fs.createWriteStream(dest);
+  const reader = res.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      transferred += value.length;
+      if (!out.write(Buffer.from(value))) {
+        await new Promise((resolve) => out.once('drain', resolve));
+      }
+      const now = Date.now();
+      if (now - lastAt >= PROGRESS_INTERVAL_MS) {
+        lastAt = now;
+        onProgress(total ? (transferred / total) * 100 : 0, transferred, total);
+      }
+    }
+  } finally {
+    await new Promise((resolve) => out.end(resolve));
+  }
+  if (total && transferred !== total) {
+    throw new Error(`incomplete download (${transferred}/${total})`);
+  }
+  onProgress(100, transferred, total);
+  return dest;
+}
+
+/**
+ * 下载安装包并落到临时目录。
+ * macOS 直接打开 dmg 交给用户拖拽；Windows / Linux 只落盘并进入「待安装」，
+ * 由用户点「重启并安装」后再启动安装器，避免下载完突然退出。
+ */
+async function downloadInstaller(asset) {
+  if (!asset || !asset.url) {
+    throw Object.assign(new Error('no installer asset'), { code: 'UPDATE_UNAVAILABLE' });
+  }
+  await fsp.mkdir(UPDATE_DIR, { recursive: true });
+  const dest = path.join(UPDATE_DIR, path.basename(String(asset.name || 'novoterminal-installer')));
+  emit({ type: 'start', version: '', size: Number(asset.size) || 0 });
+  await downloadFile(asset.url, dest, (percent, transferred, total) => {
+    emit({ type: 'progress', percent, transferred, total, bytesPerSecond: 0 });
+  });
+  logger && logger.info('update', 'installer downloaded', { file: dest, source: asset.url });
+
+  if (process.platform === 'darwin') {
+    const openError = await shell.openPath(dest);
+    if (openError) throw new Error(openError);
+    emit({ type: 'dmg-ready', file: dest });
+    return { file: dest };
+  }
+  pendingInstaller = dest;
+  emit({ type: 'downloaded', version: '' });
+  return { file: dest };
+}
+
+/** Windows：启动 NSIS 安装器后退出；Linux：AppImage 覆盖自身并重启 */
+function install() {
+  if (mode() === 'manual') {
+    throw Object.assign(new Error('install not supported in this build'), { code: 'UPDATE_UNAVAILABLE' });
+  }
+  const file = pendingInstaller;
+  if (!file || !fs.existsSync(file)) {
+    throw Object.assign(new Error('installer missing'), { code: 'UPDATE_UNAVAILABLE' });
+  }
+  logger && logger.info('update', 'running installer', { file });
+  if (process.platform === 'win32') {
+    spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
+    setImmediate(() => app.quit());
+    return { file };
+  }
+  const target = process.env.APPIMAGE;
+  if (!target) {
+    throw Object.assign(new Error('not an AppImage install'), { code: 'UPDATE_UNAVAILABLE' });
+  }
+  // Linux 允许覆盖正在运行的文件（旧 inode 仍被进程持有），复制完直接启动新版本
+  fs.copyFileSync(file, target);
+  fs.chmodSync(target, 0o755);
+  spawn(target, [], { detached: true, stdio: 'ignore' }).unref();
+  setImmediate(() => app.quit());
+  return { file: target };
+}
+
+/** 清理上次残留的安装包，避免临时目录堆积；启动时调用一次即可 */
+async function cleanStaleInstaller() {
+  try {
+    await fsp.rm(UPDATE_DIR, { recursive: true, force: true });
+  } catch (_) {
+    /* 目录不存在或文件被占用都无所谓 */
+  }
+}
+
+module.exports = {
+  mode,
+  configure,
+  pickInstallerAsset,
+  downloadInstaller,
+  cleanStaleInstaller,
+  install,
+};

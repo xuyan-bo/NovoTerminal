@@ -5,6 +5,7 @@
   "main": "electron/main.js",
   "author": "NovoTerminal <xuyanbo.c@qq.com>",
   "homepage": "https://github.com/xuyan-bo/NovoTerminal",
+  "gitee": "https://gitee.com/xu-san333/novo-terminal",
   "license": "Apache-2.0",
   "private": true,
   "scripts": {
@@ -19,7 +20,9 @@
     "pack:win": "npm run build:renderer && cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ electron-builder --win --x64 --arm64",
     "pack:linux": "npm run build:renderer && cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ electron-builder --linux --x64 --arm64",
     "lint": "echo \"no lint configured\"",
-    "test": "vitest run --no-file-parallelism"
+    "test": "vitest run --no-file-parallelism",
+    "site:dev": "vite --config website/vite.config.js",
+    "site:build": "vite build --config website/vite.config.js"
   },
   "dependencies": {
     "iconv-lite": "0.7.3",
@@ -62,24 +65,30 @@
     "mac": {
       "target": [
         "dmg",
-        "zip",
-        { "target": "pkg", "arch": ["universal"] }
+        "zip"
       ],
       "minimumSystemVersion": "11.0",
       "extraResources": [
-        { "from": "build/auth/novoterminal-auth", "to": "auth/novoterminal-auth" }
+        {
+          "from": "build/auth/novoterminal-auth",
+          "to": "auth/novoterminal-auth"
+        }
       ],
-      "binaries": ["Contents/Resources/auth/novoterminal-auth"]
+      "binaries": [
+        "Contents/Resources/auth/novoterminal-auth"
+      ]
     },
     "win": {
       "target": [
-        "nsis",
-        "zip"
+        "nsis"
       ],
       "icon": "build/icon.ico"
     },
     "linux": {
-      "target": ["deb", "rpm", "AppImage", "tar.xz"],
+      "target": [
+        "AppImage",
+        "tar.xz"
+      ],
       "icon": "build/icon.png",
       "category": "Network",
       "synopsis": "Thinking ops terminal with SSH, VNC, RDP and SFTP",

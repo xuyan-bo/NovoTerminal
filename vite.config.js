@@ -13,6 +13,7 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(pkg.version),
     'import.meta.env.VITE_HOMEPAGE': JSON.stringify(pkg.homepage),
+    'import.meta.env.VITE_GITEE': JSON.stringify(pkg.gitee || ''),
   },
   build: {
     outDir: 'dist',

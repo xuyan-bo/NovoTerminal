@@ -45,6 +45,7 @@ const { RdpSessionManager } = require('./rdp/RdpSessionManager');
 const { SftpManager } = require('./sftp/SftpManager');
 const { EditManager } = require('./sftp/EditManager');
 const { LogStore } = require('./logs/logStore');
+const updater = require('./updater');
 const { verifySystemAuth, resetAuthCache } = require('./auth/systemAuth');
 const pkg = require('../package.json');
 
@@ -55,6 +56,11 @@ const RELEASES_PAGE = repoUrl.origin + repoPath + '/releases';
 const RELEASES_API = 'https://api.github.com/repos' + repoPath + '/releases?per_page=10';
 // 弱网余量即可，避免一次检查长时间挂起
 const RELEASES_TIMEOUT_MS = 6000;
+// Gitee 镜像作为首选源：国内直连比 GitHub API 稳，未配置 gitee 字段时整条链路跳过
+const giteeUrl = pkg.gitee ? new URL(pkg.gitee) : null;
+const GITEE_BASE = giteeUrl ? giteeUrl.origin + giteeUrl.pathname.replace(/\/+$/, '') : '';
+const GITEE_API = giteeUrl ? 'https://gitee.com/api/v5/repos' + giteeUrl.pathname.replace(/\/+$/, '') + '/releases?page=1&per_page=10' : '';
+const GITEE_TIMEOUT_MS = 5000;
 
 /** Advanced defaults mirrored from renderer constants — used when method.advanced is missing */
 const ADVANCED_DEFAULTS = {
@@ -194,11 +200,33 @@ function isNewerVersion(a, b) {
   return false;
 }
 
-/**
- * 取最新正式版本：不依赖接口的默认排序，在返回的这页里挑可解析出的最高版本；
- * 排除 draft 与 prerelease，发布页用自身的 html_url，缺失时回落仓库 releases 页。
- */
-async function fetchLatestRelease() {
+/** 资产列表统一成 { name, url, size }：Gitee 的资产没有 size，构造地址时用 tag 拼直链 */
+function releaseAssets(list, tag, base) {
+  return (Array.isArray(list) ? list : [])
+    .filter((a) => a && a.name && (a.browser_download_url || base))
+    .map((a) => ({
+      name: String(a.name),
+      url: String(a.browser_download_url || `${base}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(a.name)}`),
+      size: Number(a.size) || 0,
+    }));
+}
+
+/** 一页发行版里挑版本号最高的正式版；排除 draft 与 prerelease */
+function newestRelease(items, isSkipped) {
+  let hit = null;
+  let version = null;
+  for (const r of items) {
+    if (!r || r.prerelease || (isSkipped && isSkipped(r))) continue;
+    const v = parseVersion(r.tag_name);
+    if (v && (!version || isNewerVersion(v, version))) {
+      hit = r;
+      version = v;
+    }
+  }
+  return hit ? { hit, version } : null;
+}
+
+async function fetchGithubRelease() {
   const res = await net.fetch(RELEASES_API, {
     headers: { Accept: 'application/json', 'User-Agent': pkg.name },
     signal: AbortSignal.timeout(RELEASES_TIMEOUT_MS),
@@ -206,32 +234,75 @@ async function fetchLatestRelease() {
   if (!res.ok) {
     throw new Error('GitHub releases HTTP ' + res.status);
   }
-  const list = await res.json();
-  const items = Array.isArray(list) ? list : [];
-  let hit = null;
-  let version = null;
-  for (const r of items) {
-    if (!r || r.prerelease || r.draft) continue;
-    const v = parseVersion(r.tag_name);
-    if (v && (!version || isNewerVersion(v, version))) {
-      hit = r;
-      version = v;
-    }
-  }
-  if (!hit) return null;
+  const picked = newestRelease(await res.json(), (r) => r.draft);
+  if (!picked) return null;
+  const { hit, version } = picked;
   return {
+    source: 'github',
     tag: String(hit.tag_name).trim(),
     version,
     notes: String(hit.body || ''),
     url: hit.html_url || RELEASES_PAGE,
+    assets: releaseAssets(hit.assets),
   };
 }
 
-/** 单源探测：把异常收敛成 failure，交由调用方决定是「检查失败」还是「还没有发行版」 */
+/** Gitee 镜像：国内直连更快，检查与下载都优先走它；未配置时返回 null */
+async function fetchGiteeRelease() {
+  if (!GITEE_API) return null;
+  const res = await net.fetch(GITEE_API, {
+    headers: { Accept: 'application/json', 'User-Agent': pkg.name },
+    signal: AbortSignal.timeout(GITEE_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error('Gitee releases HTTP ' + res.status);
+  }
+  const picked = newestRelease(await res.json());
+  if (!picked) return null;
+  const { hit, version } = picked;
+  const tag = String(hit.tag_name).trim();
+  return {
+    source: 'gitee',
+    tag,
+    version,
+    notes: String(hit.body || ''),
+    url: `${GITEE_BASE}/releases/tag/${encodeURIComponent(tag)}`,
+    assets: releaseAssets(hit.assets, tag, GITEE_BASE),
+  };
+}
+
+/**
+ * 双源取最新版：Gitee 先行，它给出更高版本就直接用（国内用户省一次 GitHub 往返）；
+ * Gitee 不可达或还没同步时再问 GitHub。两源都没有更高版本时返回其中一个作参照。
+ */
+async function resolveLatestRelease() {
+  const cur = parseVersion(app.getVersion());
+  let gitee = null;
+  try {
+    gitee = await fetchGiteeRelease();
+  } catch (e) {
+    logger.warn('update', 'gitee probe failed', { message: e && e.message ? e.message : String(e) });
+  }
+  if (gitee && cur && isNewerVersion(gitee.version, cur)) return gitee;
+  try {
+    const github = await fetchGithubRelease();
+    if (github && (!cur || isNewerVersion(github.version, cur))) return github;
+    return github || gitee;
+  } catch (e) {
+    // Gitee 能通就还能给出「已是最新」的结论，不因 GitHub 不可达而整次检查失败
+    if (gitee) {
+      logger.warn('update', 'github probe failed', { message: e && e.message ? e.message : String(e) });
+      return gitee;
+    }
+    throw e;
+  }
+}
+
+/** 探测收敛成 failure：两个源都拿不到才算检查失败，任一可用就能继续 */
 async function probeReleases() {
   const startedAt = Date.now();
   try {
-    const hit = await fetchLatestRelease();
+    const hit = await resolveLatestRelease();
     return { best: hit, failure: '', timing: (Date.now() - startedAt) + 'ms' };
   } catch (e) {
     return { best: null, failure: (e && e.message ? e.message : String(e)), timing: (Date.now() - startedAt) + 'ms' };
@@ -1136,8 +1207,32 @@ function registerIpc() {
       url: best ? best.url : RELEASES_PAGE,
       // 「还没有发行版」和「已是最新」两种情况给不同反馈；ignored 由渲染端决定是否打扰
       reason: hasUpdate ? '' : best ? 'up_to_date' : 'no_release',
+      // 更新形态决定渲染端给什么按钮：auto 可直接下载并重启安装，dmg 只下载安装器，manual 只能去发布页
+      mode: updater.mode(),
+      // 命中的下载源：gitee / github，仅用于日志与排障，两个源走同一条下载路径
+      source: best ? best.source : '',
     };
   });
+  /**
+   * 下载更新：两个源同一条路径。先由 resolveLatestRelease 选定源（Gitee 优先），
+   * 再从该源的发行版资产里挑出当前平台的安装包直接下载。
+   * 进度经 update:event 广播，渲染端的弹窗据此画进度条。
+   */
+  handle('update:download', async () => {
+    if (updater.mode() === 'manual') {
+      throw Object.assign(new Error('this build has no in-app update'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    const best = await resolveLatestRelease();
+    if (!best) {
+      throw Object.assign(new Error('no release found'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    const asset = updater.pickInstallerAsset(best.assets);
+    if (!asset) {
+      throw Object.assign(new Error('no installer for this platform'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    return updater.downloadInstaller(asset);
+  }, true);
+  handle('update:install', async () => updater.install(), true);
   handle('store:create-group', (sender, p) => unwrap(store.createGroup(p)), true);
   handle('store:update-group', (sender, gid, p) => unwrap(store.updateGroup(gid, p)), true);
   handle('store:reorder-groups', (sender, p) => unwrap(store.reorderGroups(p)), true);
@@ -2821,6 +2916,9 @@ app.whenReady().then(() => {
   sftpManager = new SftpManager({ send: sendToPanel, store, log: logger });
   editManager = new EditManager({ store, log: logger, sftp: sftpManager });
   registerIpc();
+  // 更新模块需要广播通道与日志门面；下载进度统一从 update:event 发出
+  updater.configure({ send, logger });
+  updater.cleanStaleInstaller().catch(() => {});
   app.on('browser-window-created', () => applyZoom());
   // 生产模式预热 asar FUSE：Node.js 对 asar 有特殊补丁，readFileSync 会先触发并稳定 FUSE 挂载，
   // 确保后续 Chromium 通过 loadFile 访问同一个路径时不会遇到 "还没 ready" 的瞬态。

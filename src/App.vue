@@ -60,7 +60,7 @@ import ConnectAuthDialog from './components/dialogs/ConnectAuthDialog.vue';
 import ClosePromptDialog from './components/dialogs/ClosePromptDialog.vue';
 import UpdateDialog from './components/dialogs/UpdateDialog.vue';
 import SshAuthDialog from './components/dialogs/SshAuthDialog.vue';
-import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates } from './store';
+import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from './store';
 import { t, applySettings, applyTheme, elementLocale } from './i18n';
 import { installShortcuts } from './lib/shortcuts';
 
@@ -209,6 +209,8 @@ export default {
         applyTheme(payload.theme);
         store.themeTick++;
       });
+    // 更新进度由主进程广播，三个窗口都收：弹窗可能开在任一个窗口里
+    this._offUpdate = bindUpdateEvents();
     if (window.matchMedia) {
       const mq = window.matchMedia('(prefers-color-scheme: light)');
       const onChange = () => {
@@ -234,6 +236,7 @@ export default {
     if (this._offTabCopy) this._offTabCopy();
     if (this._offStore) this._offStore();
     if (this._offTheme) this._offTheme();
+    if (this._offUpdate) this._offUpdate();
     if (this._mq && this._mqHandler && this._mq.removeEventListener) {
       this._mq.removeEventListener('change', this._mqHandler);
     }

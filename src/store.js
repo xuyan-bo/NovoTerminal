@@ -19,6 +19,8 @@ export const store = reactive({
   /** 更新检查结果 { current, latest, notes, url }；弹窗开关独立，关闭结果仍保留 */
   update: null,
   updateDialog: false,
+  /** 下载进度：state 走 idle/downloading/downloaded/dmg-ready/error，percent 0-100 */
+  updateJob: { state: 'idle', percent: 0, version: '', file: '', message: '' },
   /** 备份弹窗模式：'' 关闭，'export' 导出，'import' 导入 */
   backupDialog: '',
   logDialog: false,
@@ -177,6 +179,57 @@ export async function ignoreUpdateVersion(version) {
   if (!v) return;
   await api.updateSettings({ skippedUpdateVersion: v });
   await refresh();
+}
+
+/** 主进程的下载进度只有这一个事件通道，三个窗口共用；返回解绑函数供组件卸载时调用。 */
+export function bindUpdateEvents() {
+  if (!api.onUpdateEvent) return () => {};
+  return api.onUpdateEvent((payload) => {
+    if (!payload || !payload.type) return;
+    const job = store.updateJob;
+    if (payload.type === 'start') {
+      store.updateJob = { state: 'downloading', percent: 0, version: payload.version || '', file: '', message: '' };
+      return;
+    }
+    if (payload.type === 'progress') {
+      job.state = 'downloading';
+      job.percent = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+      return;
+    }
+    if (payload.type === 'downloaded') {
+      job.state = 'downloaded';
+      job.percent = 100;
+      job.version = payload.version || job.version;
+      return;
+    }
+    if (payload.type === 'dmg-ready') {
+      job.state = 'dmg-ready';
+      job.percent = 100;
+      job.file = payload.file || '';
+      return;
+    }
+    if (payload.type === 'error') {
+      job.state = 'error';
+      job.message = payload.message || '';
+    }
+  });
+}
+
+/** 下载更新：auto 形态下完成后可直接重启安装，dmg 形态下会顺手打开安装窗口。 */
+export async function downloadUpdate() {
+  store.updateJob = { state: 'downloading', percent: 0, version: '', file: '', message: '' };
+  try {
+    const r = unwrap(await api.downloadUpdate());
+    if (store.updateJob.state === 'downloading') store.updateJob.state = 'downloaded';
+    return r;
+  } catch (e) {
+    store.updateJob = { state: 'error', percent: 0, version: '', file: '', message: e.message || '' };
+    throw e;
+  }
+}
+
+export async function installUpdate() {
+  return unwrap(await api.installUpdate());
 }
 
 export function openTab(tab, anchorTabId) {

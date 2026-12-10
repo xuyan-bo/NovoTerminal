@@ -545,9 +545,12 @@
               <dt>{{ $t('settings.aboutLicense') }}</dt>
               <dd>Apache-2.0 License</dd>
               <dt>{{ $t('settings.aboutSource') }}</dt>
-              <dd>
+              <dd class="about-links">
                 <a class="about-link" @click="openUrl(repoUrl)">
                   <img class="brand brand-github" :src="'icons/github.svg'" alt="" />GitHub
+                </a>
+                <a v-if="giteeUrl" class="about-link" @click="openUrl(giteeUrl)">
+                  <img class="brand" :src="'icons/gitee.svg'" alt="" />Gitee
                 </a>
               </dd>
             </dl>
@@ -575,13 +578,25 @@
             <el-button icon="Refresh" :loading="checkingUpdate" @click="checkUpdate">
               {{ $t('settings.aboutCheckUpdate') }}
             </el-button>
-            <el-button
+            <!-- 发布页给两个源：Gitee 国内直达，GitHub 是主仓库 -->
+            <el-dropdown
+              split-button
               type="primary"
-              icon="Upload"
               @click="openUrl(releasesUrl)"
+              @command="openUrl"
             >
               {{ $t('settings.aboutReleases') }}
-            </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item :command="releasesUrl">
+                    <span class="menu-src"><img class="brand brand-github" :src="'icons/github.svg'" alt="" />GitHub</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item :command="giteeReleases" :disabled="!giteeReleases">
+                    <span class="menu-src"><img class="brand" :src="'icons/gitee.svg'" alt="" />Gitee</span>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
 
           <div class="about-footer">
@@ -859,6 +874,8 @@ export default {
       pickingEditor: false,
       checkingUpdate: false,
       repoUrl: import.meta.env.VITE_HOMEPAGE,
+      giteeUrl: import.meta.env.VITE_GITEE || '',
+      giteeReleases: import.meta.env.VITE_GITEE ? import.meta.env.VITE_GITEE + '/releases' : '',
       releasesUrl: import.meta.env.VITE_HOMEPAGE + '/releases',
       activeMenu: 'general',
       appVersion: import.meta.env.VITE_APP_VERSION || '1.0.0',
@@ -2297,6 +2314,17 @@ export default {
   color: var(--accent);
   text-decoration: none;
   cursor: pointer;
+}
+.about-links {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.menu-src {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .about-link:hover {
   text-decoration: underline;
