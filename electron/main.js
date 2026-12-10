@@ -153,6 +153,28 @@ function clampedZoom(v) {
   return Number.isFinite(n) ? Math.min(200, Math.max(50, n)) : 100;
 }
 /**
+ * 快捷键绑定只收「动作 id → 组合键数组」这种形状：动作 id 与合法性由渲染端定义，
+ * 主进程只做边界收敛（键名格式、条数上限），避免配置文件被写坏后渲染端拿到一团脏数据。
+ */
+function sanitizeShortcuts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  let count = 0;
+  for (const [id, value] of Object.entries(raw)) {
+    if (count >= 80) break;
+    if (!/^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+){1,2}$/.test(id)) continue;
+    if (!Array.isArray(value)) continue;
+    const keys = value
+      .slice(0, 12)
+      .map((combo) => String(combo == null ? '' : combo).trim().slice(0, 40))
+      .filter(Boolean);
+    if (!keys.length) continue;
+    out[id] = keys;
+    count += 1;
+  }
+  return out;
+}
+/**
  * 设置项的取值集合。字体不在这里收敛：可选项在渲染端 src/constants.js 的 UI_FONTS，
  * 主进程复制一份 id 列表会变成第二处真相，而 i18n 的 applyFont 认不出 id 时本来就回落系统字体。
  */
@@ -1233,8 +1255,8 @@ function registerIpc() {
     if ('closeAction' in clean && !SETTING_CLOSE_ACTIONS.includes(clean.closeAction)) clean.closeAction = 'ask';
     if ('autoUpdateCheck' in clean) clean.autoUpdateCheck = !!clean.autoUpdateCheck;
     if ('skippedUpdateVersion' in clean) clean.skippedUpdateVersion = String(clean.skippedUpdateVersion || '').trim().slice(0, 60);
-    const s = unwrap(store.updateSettings(clean));
-    if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
+    if ('shortcuts' in clean) clean.shortcuts = sanitizeShortcuts(clean.shortcuts);
+    const s = unwrap(store.updateSettings(clean));    if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();
     rebuildTrayMenu();
     // 落盘后按设置值广播一次，已打开的子窗口才会跟着换（预览是临时的，这条才是永久生效）
@@ -1250,6 +1272,7 @@ function registerIpc() {
       closeAction: clean.closeAction,
       recentLimit: clean.recentLimit,
       logTotalMb: clean.logTotalMb,
+      shortcuts: clean.shortcuts ? Object.keys(clean.shortcuts).length : undefined,
       logDir: logStore.dir,
       aiEnabled: ai ? ai.enabled : undefined,
       aiPermission: ai ? ai.permission : undefined,
@@ -1290,6 +1313,43 @@ function registerIpc() {
       doMinimizeToTray();
     }
     return true;
+  }, true);
+  /** 快捷键：最小化当前窗口 */
+  handle('app:minimize-window', async (sender) => {
+    const w = BrowserWindow.fromWebContents(sender);
+    if (!w || w.isDestroyed()) return { ok: false };
+    w.minimize();
+    return { ok: true };
+  }, true);
+  /** 快捷键：窗口最大化 / 还原（不是网页全屏） */
+  handle('app:toggle-maximize', async (sender) => {
+    const w = BrowserWindow.fromWebContents(sender) || BrowserWindow.getFocusedWindow();
+    if (!w || w.isDestroyed()) return { ok: false };
+    if (w.isMaximized()) w.unmaximize();
+    else w.maximize();
+    return { ok: true, maximized: w.isMaximized() };
+  }, true);
+  /** 快捷键：在主窗口与各独立窗口之间循环，按创建顺序取下一个可见窗口 */
+  handle('app:cycle-window', async (sender, dir) => {
+    const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible());
+    if (wins.length < 2) return { ok: false };
+    const current = BrowserWindow.fromWebContents(sender) || BrowserWindow.getFocusedWindow();
+    const at = Math.max(0, wins.indexOf(current));
+    const step = Number(dir) < 0 ? -1 : 1;
+    const next = wins[(at + step + wins.length) % wins.length];
+    if (!next || next.isDestroyed()) return { ok: false };
+    if (next.isMinimized()) next.restore();
+    next.focus();
+    return { ok: true };
+  }, true);
+  /** 快捷键：页面放大/缩小/重置。落盘走 settings.zoom，与设置页滑块同一条链路 */
+  handle('app:zoom-step', async (_sender, payload) => {
+    const current = clampedZoom(store.getSettings().zoom);
+    const request = payload && typeof payload === 'object' ? payload : {};
+    const next = request.reset ? 100 : clampedZoom(current + (Number(request.delta) || 0));
+    store.updateSettings({ zoom: next });
+    applyZoom();
+    return { zoom: next };
   }, true);
   /** 密码长度是主进程边界：渲染端表单校验不构成安全保证。 */
   function checkBackupPassword(password) {

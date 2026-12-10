@@ -13,6 +13,8 @@ export const store = reactive({
   activeAssetId: null,
   activeGroupId: null,
   settingsDialog: false,
+  /** 资产树侧栏是否收起；由侧栏按钮和快捷键共同控制 */
+  treeHidden: false,
   credentialDialog: false,
   /** 更新检查结果 { current, latest, notes, url }；弹窗开关独立，关闭结果仍保留 */
   update: null,
@@ -234,6 +236,7 @@ export function refreshSessionTab(id) {
 export function focusSessionTab(tabId) {
   const tab = findTab(tabId);
   if (!tab) return;
+  tab.activity = false;
   store.activeTab = tabId;
   // 分屏窗口里让页签所在区域切到它，否则视图停在别的页签上看不见。
   if (store.layout) {
@@ -384,6 +387,7 @@ export function applyGroupTabs(tabs) {
       detached: false,
       port: tab.port === '' ? undefined : tab.port,
       connState: held ? held.connState : tab.connState || 'idle',
+      activity: held ? !!held.activity : false,
       liveSessionId: held ? held.liveSessionId || null : tab.liveSessionId || null,
     };
   });
@@ -748,6 +752,53 @@ export function layoutSplitTab(tabId, regionId, zone) {
   store.activeTab = tabId;
 }
 
+/** 页签所在的分屏区域 id；不在布局里（未落位/已停放）返回空串。 */
+export function layoutRegionOfTab(tabId) {
+  const g = store.layout && regionOfTab(store.layout, tabId);
+  return g ? g.id : '';
+}
+
+/** 同区域内页签顺序：快捷键的「上/下一个页签」在栏内循环，不在布局里时退回全局页签顺序。 */
+export function layoutRegionTabs(tabId) {
+  const g = store.layout && regionOfTab(store.layout, tabId);
+  return g ? g.tabs.slice() : store.tabs.filter((tab) => !tab.detached).map((tab) => tab.id);
+}
+
+/**
+ * 取消分屏：其它区域的页签按栏内顺序并回主栏，空区域由 pruneLayout 收拢。
+ * 只改布局不动连接，所以先登记交接，重建视图时按 tail 回放。
+ */
+export function layoutUnsplit() {
+  if (!store.layout) return;
+  const leaves = layoutLeaves(store.layout);
+  const main = leaves[0];
+  if (!main || leaves.length < 2) return;
+  handoverAllLive();
+  const moving = [];
+  leaves.slice(1).forEach((g) => {
+    g.tabs.forEach((id) => moving.push(id));
+    g.tabs = [];
+  });
+  main.tabs.push(...moving);
+  pruneLayout();
+  if (!store.tabs.some((tab) => tab.id === store.activeTab)) store.activeTab = main.active || main.tabs[0] || '';
+}
+
+/** 同资产同方式再开一条会话；非 SSH 的页签 id 稳定，会命中原页签而不是新开。 */
+export function duplicateSessionTab(tabId) {
+  const tab = store.tabs.find((t) => t.id === tabId);
+  if (!tab || !tab.assetId || !tab.kind) return '';
+  const hit = findAsset(tab.assetId);
+  if (!hit) return '';
+  const method = enabledMethods(hit.asset).find((m) => m.id === (tab.methodId || tab.kind));
+  if (!method) return '';
+  const protocol = getProtocol(method.id);
+  if (!protocol || !protocol.component || method.id === 'sftp') return '';
+  const next = buildSessionTab(hit.asset, method, protocol);
+  openTab(next, tabId);
+  return next.id;
+}
+
 export function moveTab(id, beforeId) {
   const from = store.tabs.findIndex((tab) => tab.id === id);
   const before = beforeId === null ? store.tabs.length : store.tabs.findIndex((tab) => tab.id === beforeId);
@@ -936,6 +987,8 @@ function buildSessionTab(asset, method, protocol) {
     port: method.port || protocol.defaultPort,
     assetName,
     connState: 'idle',
+    /** 不在看这个页签时收到了输出：状态点转蓝提示有变动，切回来即清除 */
+    activity: false,
     detached: false,
     liveSessionId: null,
   };

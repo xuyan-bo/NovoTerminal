@@ -14,6 +14,9 @@ const mockState = {
   recent: [],
 };
 
+/** 预览模式下的缩放值：没有主进程，只能记在内存里给渲染端做 CSS 缩放兜底 */
+let previewZoom = 100;
+
 function mockSettings() {
   return {
     theme: 'system',
@@ -26,6 +29,8 @@ function mockSettings() {
     skippedUpdateVersion: '',
     recentLimit: 20,
     logTotalMb: 20,
+    // 空对象＝全部沿用出厂绑定，见 src/lib/shortcuts.js 的 resolveBindings
+    shortcuts: {},
     ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
   };
 }
@@ -387,6 +392,24 @@ const mockBridge = new Proxy({
       },
       onStoreChanged() {
         return () => {};
+      },
+      // 预览模式没有主进程窗口与缩放：缩放返回内存值（渲染端用 CSS zoom 兜底），
+      // 窗口类操作明确回不可用，避免快捷键按下去毫无反馈
+      async zoomStep(payload) {
+        const request = payload && typeof payload === 'object' ? payload : {};
+        previewZoom = request.reset
+          ? 100
+          : Math.min(200, Math.max(50, previewZoom + (Number(request.delta) || 0)));
+        return { zoom: previewZoom };
+      },
+      async toggleMaximize() {
+        return { ok: false, code: 'NO_BRIDGE' };
+      },
+      async appMinimize() {
+        return { ok: false, code: 'NO_BRIDGE' };
+      },
+      async cycleWindow() {
+        return { ok: false, code: 'NO_BRIDGE' };
       },
       platform: 'browser',
     }, {

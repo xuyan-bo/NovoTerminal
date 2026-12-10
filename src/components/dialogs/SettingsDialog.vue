@@ -426,6 +426,106 @@
           </el-form-item>
         </div>
 
+        <div v-show="activeMenu === 'shortcuts'" class="set-section">
+          <div class="sc-toolbar">
+            <el-input
+              v-model="scSearch"
+              class="sc-search"
+              :placeholder="$t('shortcuts.search')"
+              clearable
+            />
+            <el-tag v-if="scErrorCount" type="danger" size="small" effect="dark">
+              {{ $t('shortcuts.conflictCount', { n: scErrorCount }) }}
+            </el-tag>
+            <div class="sc-toolbar-right">
+              <el-button link type="primary" @click="detectScConflicts">{{ $t('shortcuts.detect') }}</el-button>
+              <el-button size="small" @click="resetScAll">{{ $t('shortcuts.resetAll') }}</el-button>
+            </div>
+          </div>
+
+          <div v-for="group in scGroups" :key="group.id" class="sc-group">
+            <div class="sc-group-head">
+              <span class="sc-group-title">{{ $t('shortcuts.group.' + group.id) }}</span>
+              <span class="sc-group-count">{{ group.items.length }}</span>
+              <span class="sc-group-scope">{{ $t('shortcuts.scope.' + group.id) }}</span>
+            </div>
+
+            <div
+              v-for="item in group.items"
+              :key="item.id"
+              class="sc-row"
+              :class="scRowClass(item.id)"
+            >
+              <div class="sc-main">
+                <div class="sc-name">{{ $t('shortcuts.' + item.id) }}</div>
+                <div
+                  v-if="scConflictText(item.id)"
+                  class="sc-conflict-text"
+                  :class="{ warn: !scHardConflict(item.id) }"
+                >{{ scConflictText(item.id) }}</div>
+              </div>
+
+              <div class="sc-keys">
+                <template v-if="item.grid">
+                  <button
+                    type="button"
+                    class="sc-key-btn"
+                    :title="$t('shortcuts.recordPrefix')"
+                    @click="startScRecord(item.id, 'prefix')"
+                  >
+                    <span v-if="isScRecording(item.id, 'prefix')" class="sc-rec">{{ $t('shortcuts.recording') }}</span>
+                    <template v-else>
+                      <template v-for="(part, i) in scParts(scGridPrefix)" :key="i">
+                        <span v-if="i" class="sc-plus">+</span>
+                        <kbd class="sc-kbd">{{ part }}</kbd>
+                      </template>
+                    </template>
+                  </button>
+                  <span class="sc-grid">
+                    <span v-for="n in 9" :key="n" class="sc-slot">
+                      <kbd class="sc-kbd">{{ n }}</kbd>
+                    </span>
+                  </span>
+                </template>
+
+                <template v-else>
+                  <button
+                    v-for="(combo, slot) in form.shortcuts[item.id]"
+                    :key="slot"
+                    type="button"
+                    class="sc-key-btn"
+                    :disabled="scLocked(item.id)"
+                    :title="scLocked(item.id) ? $t('shortcuts.locked') : combo"
+                    @click="startScRecord(item.id, slot)"
+                  >
+                    <span v-if="isScRecording(item.id, slot)" class="sc-rec">{{ $t('shortcuts.recording') }}</span>
+                    <span v-else-if="!scParts(combo).length" class="sc-unset">{{ $t('shortcuts.unset') }}</span>
+                    <template v-else>
+                      <template v-for="(part, i) in scParts(combo)" :key="i">
+                        <span v-if="i" class="sc-plus">+</span>
+                        <kbd class="sc-kbd">{{ part }}</kbd>
+                      </template>
+                    </template>
+                  </button>
+                  <span v-if="item.altKeys && item.altKeys.length" class="sc-alts">
+                    <span class="sc-alt-label">{{ $t('shortcuts.alt') }}</span>
+                    <kbd v-for="(alt, i) in item.altKeys" :key="i" class="sc-kbd">{{ alt }}</kbd>
+                  </span>
+                </template>
+
+                <el-button
+                  link
+                  class="sc-reset"
+                  :title="$t('shortcuts.reset')"
+                  @click="resetScItem(item.id)"
+                >↺</el-button>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="!scGroups.length" class="sc-empty">{{ $t('shortcuts.noMatch') }}</div>
+        </div>
+
         <div v-show="activeMenu === 'about'" class="set-section">
           <div class="about-hero">
             <div class="about-logo">
@@ -641,6 +741,19 @@ import {
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,
 } from '../../constants';
+import {
+  SHORTCUT_GROUPS,
+  shortcutItems,
+  resolveBindings,
+  defaultBindings,
+  detectConflicts,
+  countConflicts,
+  comboFromEvent,
+  modifiersFromEvent,
+  expandPrefix,
+  prefixOfBindings,
+  splitCombo,
+} from '../../lib/shortcuts';
 
 /** 上下文窗口：界面按 k token 输入（1k = 1000 token），落盘仍是 token。 */
 const K_UNIT = 1000;
@@ -772,6 +885,7 @@ export default {
         { id: 'general', icon: 'Setting' },
         { id: 'data', icon: 'Folder' },
         { id: 'ai', icon: '', svg: 'ai' },
+        { id: 'shortcuts', icon: 'Operation' },
         { id: 'about', icon: 'InfoFilled' },
       ],
       themes: [{ id: 'dark' }, { id: 'light' }, { id: 'system' }],
@@ -787,7 +901,11 @@ export default {
         recentLimit: RECENT_LIMIT_DEFAULT,
         logTotalMb: LOG_TOTAL_DEFAULT_MB,
         fileEditor: '',
+        shortcuts: defaultBindings(),
       },
+      /** 快捷键分区的临时状态：搜索词与「正在录制」的键位位置 */
+      scSearch: '',
+      scRecorder: null,
       rules: {
         theme: [
           {
@@ -818,6 +936,7 @@ export default {
       set(v) {
         store.settingsDialog = v;
         if (!v) {
+          this.stopScRecord();
           this.picker.visible = false;
           this.modelDlg.visible = false;
           // 没保存就不该留下预览效果：按已落盘的设置重新应用一遍（保存路径里 snapshot 已刷新，等于保持新外观）
@@ -847,6 +966,30 @@ export default {
     },
     persistedSettings() {
       return store.snapshot.settings;
+    },
+    /** 快捷键分组：动作定义来自 lib/shortcuts.js，这里只做按搜索词过滤 */
+    scGroups() {
+      void store.localeTick;
+      const kw = String(this.scSearch || '').trim().toLowerCase();
+      return SHORTCUT_GROUPS.map((group) => ({
+        id: group.id,
+        items: shortcutItems().filter((item) => {
+          if (item.group !== group.id) return false;
+          if (!kw) return true;
+          const keys = (this.form.shortcuts[item.id] || []).join(' ');
+          return (t('shortcuts.' + item.id) + ' ' + keys).toLowerCase().indexOf(kw) >= 0;
+        }),
+      })).filter((group) => group.items.length);
+    },
+    scConflicts() {
+      return detectConflicts(this.form.shortcuts);
+    },
+    scErrorCount() {
+      return this.scConflicts.errors;
+    },
+    /** 「第 N 个页签」只暴露修饰键前缀，数字 1–9 是固定的 */
+    scGridPrefix() {
+      return prefixOfBindings(this.form.shortcuts['tab.switchTo']);
     },
     /** 搜索地址的占位提示：跟随当前所选服务商的默认地址，留空即生效。 */
     searchBaseUrlPlaceholder() {
@@ -947,6 +1090,7 @@ export default {
         recentLimit: this.clampedRecentLimit(s.recentLimit),
         logTotalMb: this.clampedLogTotalMb(s.logTotalMb),
         fileEditor: s.fileEditor || '',
+        shortcuts: resolveBindings(s.shortcuts),
       };
       const ai = s.ai || {};
       const services = (Array.isArray(ai.services) ? ai.services : []).map(cleanService);
@@ -991,6 +1135,152 @@ export default {
       this.form.lang = lang;
       this.applyAppearance(this.form);
       if (this.$refs.form) this.$refs.form.validateField('lang', () => {});
+    },
+    /* ---------------- 快捷键分区 ---------------- */
+
+    scParts(combo) {
+      // 显示层把方向键换回箭头，存的值仍是 ASCII 名字（Up/Down…），只影响展示
+      const view = { Up: '↑', Down: '↓', Left: '←', Right: '→' };
+      return splitCombo(combo).map((part) => view[part] || part);
+    },
+    isScRecording(id, slot) {
+      return !!this.scRecorder && this.scRecorder.id === id && this.scRecorder.slot === slot;
+    },
+    /** Esc 无法录制（录制中按 Esc 表示取消），所以这个键位固定不可改 */
+    scLocked(id) {
+      return id === 'content.dismiss';
+    },
+    scBucket(id) {
+      return this.scConflicts.byItem.get(id) || null;
+    },
+    scHardConflict(id) {
+      const bucket = this.scBucket(id);
+      return !!(bucket && bucket.error.length);
+    },
+    scConflictText(id) {
+      void store.localeTick;
+      const bucket = this.scBucket(id);
+      if (!bucket) return '';
+      const list = bucket.error.length ? bucket.error : bucket.warn;
+      if (!list.length) return '';
+      const names = list[0].others.map((oid) => t('shortcuts.' + oid)).join(t('shortcuts.listSep'));
+      return t(bucket.error.length ? 'shortcuts.conflictHard' : 'shortcuts.conflictSoft', {
+        key: list[0].combo,
+        names,
+      });
+    },
+    scRowClass(id) {
+      const bucket = this.scBucket(id);
+      if (!bucket) return '';
+      if (bucket.error.length) return 'conflict-error';
+      if (bucket.warn.length) return 'conflict-warn';
+      return '';
+    },
+    /** 点键位开始录制：窗口捕获阶段拦键，避免落到输入框或终端里 */
+    startScRecord(id, slot) {
+      if (this.scLocked(id)) return;
+      this.stopScRecord();
+      this.scRecorder = { id, slot };
+      this._scKeyHandler = (e) => this.onScRecordKey(e);
+      this._scKeyUpHandler = (e) => this.onScRecordKeyUp(e);
+      window.addEventListener('keydown', this._scKeyHandler, true);
+      window.addEventListener('keyup', this._scKeyUpHandler, true);
+      // 点到键位以外就放弃录制，否则下一次按键会被录制器吃掉
+      this._scClickHandler = (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('.sc-keys')) return;
+        this.stopScRecord();
+      };
+      document.addEventListener('pointerdown', this._scClickHandler, true);
+    },
+    stopScRecord() {
+      if (this._scKeyHandler) window.removeEventListener('keydown', this._scKeyHandler, true);
+      if (this._scKeyUpHandler) window.removeEventListener('keyup', this._scKeyUpHandler, true);
+      if (this._scClickHandler) document.removeEventListener('pointerdown', this._scClickHandler, true);
+      this._scKeyHandler = null;
+      this._scKeyUpHandler = null;
+      this._scClickHandler = null;
+      this._scLastMods = '';
+      this.scRecorder = null;
+    },
+    onScRecordKey(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        this.stopScRecord();
+        return;
+      }
+      if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        this.stopScRecord();
+        return;
+      }
+      const rec = this.scRecorder;
+      // 前缀模式：只取修饰键。纯修饰键按下时先不停手，否则 Ctrl 一按就定稿，Alt 永远加不进去
+      if (rec && rec.slot === 'prefix') {
+        if (['Control', 'Shift', 'Alt', 'Meta'].indexOf(e.key) >= 0) {
+          this._scLastMods = modifiersFromEvent(e);
+          return;
+        }
+        const mods = modifiersFromEvent(e) || this._scLastMods;
+        if (!mods) {
+          this.$message.warning(t('shortcuts.needModifier'));
+          return;
+        }
+        this.applyScPrefix(mods);
+        return;
+      }
+      const combo = comboFromEvent(e);
+      if (combo) this.setScCombo(combo);
+    },
+    applyScPrefix(prefix) {
+      const rec = this.scRecorder;
+      if (!rec) return;
+      const expanded = expandPrefix(prefix);
+      if (!expanded.length) return;
+      this.form.shortcuts = { ...this.form.shortcuts, [rec.id]: expanded };
+      this.stopScRecord();
+      if (countConflicts(this.form.shortcuts)) this.$message.warning(t('shortcuts.conflictWarn'));
+    },
+    /** 松开最后一个修饰键即确认前缀，这样「按下 Ctrl+Alt 再松手」就能完成录制 */
+    onScRecordKeyUp(e) {
+      const rec = this.scRecorder;
+      if (!rec || rec.slot !== 'prefix') return;
+      if (['Control', 'Shift', 'Alt', 'Meta'].indexOf(e.key) < 0) return;
+      if (e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+      const mods = this._scLastMods || modifiersFromEvent(e);
+      if (!mods) return;
+      e.preventDefault();
+      this.applyScPrefix(mods);
+    },
+    setScCombo(combo) {
+      const rec = this.scRecorder;
+      if (!rec) return;
+      const next = (this.form.shortcuts[rec.id] || []).slice();
+      next[rec.slot] = combo;
+      this.form.shortcuts = { ...this.form.shortcuts, [rec.id]: next };
+      this.stopScRecord();
+      if (countConflicts(this.form.shortcuts)) this.$message.warning(t('shortcuts.conflictWarn'));
+    },
+    resetScItem(id) {
+      this.stopScRecord();
+      const base = defaultBindings();
+      this.form.shortcuts = { ...this.form.shortcuts, [id]: base[id] };
+    },
+    resetScAll() {
+      this.stopScRecord();
+      this.form.shortcuts = defaultBindings();
+      this.$message.success(t('shortcuts.resetDone'));
+    },
+    detectScConflicts() {
+      const result = detectConflicts(this.form.shortcuts);
+      if (result.errors) {
+        this.$message.error(t('shortcuts.conflictCount', { n: result.errors }));
+        return;
+      }
+      let soft = 0;
+      result.byItem.forEach((bucket) => {
+        soft += bucket.warn.length;
+      });
+      this.$message.success(t(soft ? 'shortcuts.conflictSoftOnly' : 'shortcuts.conflictNone', { n: soft }));
     },
     async browse() {
       if (!api.browseDataPath) {
@@ -1463,6 +1753,12 @@ export default {
           this.activeMenu = 'ai';
           return;
         }
+        // 硬冲突（同一组合键落在会同时生效的两个动作上）不允许保存，先让用户改掉
+        if (countConflicts(this.form.shortcuts)) {
+          this.activeMenu = 'shortcuts';
+          this.$message.error(t('shortcuts.conflictBlock'));
+          return;
+        }
         this.saving = true;
         try {
           unwrap(
@@ -1476,6 +1772,7 @@ export default {
               recentLimit: this.clampedRecentLimit(this.form.recentLimit),
               logTotalMb: this.clampedLogTotalMb(this.form.logTotalMb),
               fileEditor: this.form.fileEditor,
+              shortcuts: this.form.shortcuts,
               ai: this.aiPayload(),
             })
           );
@@ -1528,6 +1825,190 @@ export default {
   background: var(--bg-hover);
   color: var(--accent);
   font-weight: 600;
+}
+/* ---------- 快捷键分区 ---------- */
+.sc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.sc-search {
+  max-width: 260px;
+}
+.sc-toolbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sc-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 2px;
+  padding: 0 4px;
+}
+.sc-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.sc-group-count {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+.sc-group-scope {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-3);
+  font-size: 10px;
+}
+.sc-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  min-height: 44px;
+}
+.sc-row:hover {
+  background: var(--bg-hover);
+}
+.sc-row.conflict-error {
+  background: rgba(245, 108, 108, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(245, 108, 108, 0.5);
+}
+.sc-row.conflict-warn {
+  background: rgba(230, 162, 60, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(230, 162, 60, 0.42);
+}
+.sc-main {
+  flex: 1;
+  min-width: 0;
+}
+.sc-name {
+  font-size: 13px;
+  color: var(--text);
+}
+.sc-conflict-text {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--danger);
+}
+.sc-conflict-text.warn {
+  color: var(--warning);
+}
+.sc-keys {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 420px;
+}
+.sc-key-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.sc-key-btn:hover {
+  border-color: var(--border);
+  background: var(--bg-elevated);
+}
+.sc-key-btn:disabled {
+  cursor: default;
+}
+.sc-kbd {
+  min-width: 20px;
+  padding: 2px 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--text-2);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 14px;
+  text-align: center;
+}
+.sc-plus {
+  color: var(--text-3);
+  font-size: 10px;
+}
+.sc-unset {
+  padding: 2px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+.sc-rec {
+  min-width: 108px;
+  padding: 3px 10px;
+  border: 1px dashed var(--accent);
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  text-align: center;
+}
+.sc-alts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  margin-left: 2px;
+  border-left: 1px dashed var(--border);
+}
+.sc-alt-label {
+  font-size: 10px;
+  color: var(--text-3);
+}
+.sc-grid {
+  display: grid;
+  grid-template-columns: repeat(5, auto);
+  gap: 4px;
+}
+.sc-grid .sc-key-btn {
+  padding: 1px 3px;
+}
+.sc-slot {
+  display: inline-flex;
+  align-items: center;
+}
+.sc-slot .sc-kbd {
+  color: var(--text-3);
+}
+.sc-grid .sc-kbd {
+  min-width: 18px;
+  padding: 1px 4px;
+  font-size: 10px;
+}
+.sc-reset {
+  margin-left: 2px;
+  color: var(--text-3);
+}
+.sc-empty {
+  padding: 32px 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12px;
 }
 .settings-body {
   flex: 1;

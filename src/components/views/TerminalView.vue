@@ -174,6 +174,7 @@ import SshThemeDialog from '../dialogs/SshThemeDialog.vue';
 import CtxMenu from '../common/CtxMenu.vue';
 import AiSelectionPopover from '../common/AiSelectionPopover.vue';
 import createFullscreenMixin from '../session/fullscreen';
+import { setContentTarget, clearContentTarget } from '../../lib/shortcuts';
 
 const FIT_DEBOUNCE_MS = 120;
 const REMOTE_RESIZE_DEBOUNCE_MS = 220;
@@ -330,6 +331,7 @@ export default {
     // Tab switched back → layout is visible again; refit only, do NOT reconnect
     active(v) {
       if (v) {
+        this.clearTabActivity();
         this._lastW = 0;
         this._lastH = 0;
         this.$nextTick(() => {
@@ -372,6 +374,8 @@ export default {
     this._offSearchResults = null;
     this._findDebounce = 0;
     this._xtermTheme = null;
+    this._watched = false;
+    this._watchAt = 0;
   },
   mounted() {
     this._fitTimer = null;
@@ -386,10 +390,12 @@ export default {
     if (this.attachSessionId && api.sshAttach) this.attachTo(this.attachSessionId);
     else this.connect();
     window.addEventListener('resize', this.scheduleFit);
+    window.addEventListener('focus', this.onWindowFocus);
   },
   beforeUnmount() {
     this._disposed = true;
     window.removeEventListener('resize', this.scheduleFit);
+    window.removeEventListener('focus', this.onWindowFocus);
     if (this._fitTimer) clearTimeout(this._fitTimer);
     if (this._rsTimer) clearTimeout(this._rsTimer);
     if (this._aiUnreadTimer) clearTimeout(this._aiUnreadTimer);
@@ -504,6 +510,15 @@ export default {
       this._inputSubscriptions.push(term.onData((data) => this.sendInput(data)));
       this._inputSubscriptions.push(term.onBinary((data) => this.sendInput(data, true)));
 
+      // 终端拿到焦点时成为快捷键「内容操作」的目标视图；失焦即让位给别的视图
+      this._contentTarget = this.buildContentTarget();
+      this._onTaFocus = () => setContentTarget(this._contentTarget);
+      this._onTaBlur = () => clearContentTarget(this._contentTarget);
+      if (term.textarea) {
+        term.textarea.addEventListener('focus', this._onTaFocus);
+        term.textarea.addEventListener('blur', this._onTaBlur);
+      }
+
       // 终端区右键弹操作面板（复制/粘贴/全选/清屏/查找）
       this._onTermCtx = (e) => this.onTermContextmenu(e);
       const termEl = this.$refs.termEl;
@@ -538,6 +553,43 @@ export default {
       }
     },
 
+    /**
+     * 快捷键「内容操作」在终端上的实现。返回 false 表示这次没消费该按键，
+     * 分发层就不会拦下它，按键继续走 xterm 自己的处理。
+     */
+    buildContentTarget() {
+      return {
+        copy: () => {
+          const term = this.term;
+          if (!term || !term.hasSelection || !term.hasSelection()) return false;
+          this.copySelection(term.getSelection());
+          return true;
+        },
+        paste: () => {
+          this.pasteFromClipboard();
+          return true;
+        },
+        selectAll: () => {
+          if (!this.term) return false;
+          this.term.selectAll();
+          return true;
+        },
+        clear: () => {
+          if (!this.term) return false;
+          this.term.clear();
+          return true;
+        },
+        find: () => {
+          this.openFind();
+          return true;
+        },
+        dismiss: () => {
+          if (!this.findOpen) return false;
+          this.closeFind();
+          return true;
+        },
+      };
+    },
     async sendInput(data, binary = false) {
       // 回放历史期间 xterm 会重新解析其中的设备查询（DA/DSR/OSC 颜色、DECRQM），
       // 应答经 onData 回流就成了「凭空输入」，必须在回放窗口内丢掉
@@ -932,6 +984,17 @@ export default {
         } catch (_) {}
       }
       this._onTermCtx = null;
+      if (this._contentTarget) {
+        clearContentTarget(this._contentTarget);
+        this._contentTarget = null;
+      }
+      const taEl = this.term && this.term.textarea;
+      if (taEl) {
+        if (this._onTaFocus) taEl.removeEventListener('focus', this._onTaFocus);
+        if (this._onTaBlur) taEl.removeEventListener('blur', this._onTaBlur);
+      }
+      this._onTaFocus = null;
+      this._onTaBlur = null;
       if (this._findDebounce) {
         clearTimeout(this._findDebounce);
         this._findDebounce = 0;
@@ -994,12 +1057,48 @@ export default {
       return payload;
     },
 
+    /**
+     * 输出到达时如果页签没在看（切到别的页签、所在区域没显示、窗口失焦），把页签状态点标成「有变动」。
+     * 用户切回来、点它或窗口重新聚焦即清除；只改点的颜色，不加感叹号。
+     */
+    markTabActivity() {
+      const tab = store.tabs.find((t) => t.id === this.sessionId);
+      if (!tab || tab.activity || this.isWatched()) return;
+      tab.activity = true;
+    },
+
+    /** 判定「正在看」要读一次 DOM 可见性，每个数据分片都读会打断渲染，按 250ms 缓存结果。 */
+    isWatched() {
+      const now = Date.now();
+      if (this._watchAt && now - this._watchAt < 250) return this._watched;
+      this._watchAt = now;
+      const el = this.$el;
+      // v-show 隐藏与所在区域未激活时都没有 client rect；fixed 定位的全屏根节点仍有，所以不用 offsetParent
+      const shown = !!(el && el.getClientRects && el.getClientRects().length);
+      this._watched = shown && document.hasFocus();
+      return this._watched;
+    },
+
+    clearTabActivity() {
+      this._watchAt = 0;
+      const tab = store.tabs.find((t) => t.id === this.sessionId);
+      if (tab && tab.activity) tab.activity = false;
+    },
+
+    /** 窗口重新聚焦时，正在看的这条页签不再算「有变动」。 */
+    onWindowFocus() {
+      this._watchAt = 0;
+      if (this.isWatched()) this.clearTabActivity();
+    },
+
     /** Subscribe before the shell starts so the first output cannot be lost. */
     bindSession(sid, isCurrent) {
       this.offData = api.onSshData(sid, (payload) => {
         if (!isCurrent() || !this.term) return;
         const chunk = this.chunkToWrite(payload);
-        if (chunk != null) this.term.write(chunk);
+        if (chunk == null) return;
+        this.term.write(chunk);
+        this.markTabActivity();
       });
       this.offState = api.onSshState((ev) => {
         if (!isCurrent() || !ev || ev.sessionId !== sid) return;

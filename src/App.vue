@@ -62,6 +62,7 @@ import UpdateDialog from './components/dialogs/UpdateDialog.vue';
 import SshAuthDialog from './components/dialogs/SshAuthDialog.vue';
 import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates } from './store';
 import { t, applySettings, applyTheme, elementLocale } from './i18n';
+import { installShortcuts } from './lib/shortcuts';
 
 const MIN_SIDEBAR_W = 180;
 const MAX_SIDEBAR_W = 640;
@@ -119,13 +120,21 @@ export default {
     return {
       sidebarWidth: defaultSidebarWidth(),
       resizing: false,
-      treeHidden: false,
       isSftpRoute: !!parseHashRoute('sftp'),
       groupQuery: parseHashRoute('window') || {},
       isGroupRoute: !!parseHashRoute('window'),
     };
   },
   computed: {
+    /** 资产树的显隐放在 store 里，侧栏按钮与快捷键共用同一状态 */
+    treeHidden: {
+      get() {
+        return store.treeHidden;
+      },
+      set(value) {
+        store.treeHidden = value;
+      },
+    },
     sidebarStyle() {
       return {
         width: this.sidebarWidth + 'px',
@@ -150,6 +159,8 @@ export default {
       this.isGroupRoute = !!g;
     };
     window.addEventListener('hashchange', this._onHash);
+    // 快捷键分发挂在这个根组件上：主窗口、独立会话窗口、SFTP 面板窗口都渲染 App
+    this._offShortcuts = installShortcuts();
     try {
       const saved = Number(localStorage.getItem(SIDEBAR_W_KEY));
       if (saved >= MIN_SIDEBAR_W && saved <= MAX_SIDEBAR_W) this.sidebarWidth = saved;
@@ -214,6 +225,7 @@ export default {
   },
   beforeUnmount() {
     if (this._onHash) window.removeEventListener('hashchange', this._onHash);
+    if (this._offShortcuts) this._offShortcuts();
     if (this._updateTimer) clearTimeout(this._updateTimer);
     if (this._off) this._off();
     if (this._offDetached) this._offDetached();

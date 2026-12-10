@@ -60,6 +60,11 @@ const api = {
   clipboardReadText: () => ipcRenderer.invoke('clipboard:read-text'),
   clipboardWriteText: (text) => ipcRenderer.invoke('clipboard:write-text', text),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
+  // 快捷键用到的窗口级操作：最小化当前窗口、在多窗口之间循环、按步长调整页面缩放
+  appMinimize: () => ipcRenderer.invoke('app:minimize-window'),
+  toggleMaximize: () => ipcRenderer.invoke('app:toggle-maximize'),
+  cycleWindow: (dir) => ipcRenderer.invoke('app:cycle-window', dir),
+  zoomStep: (payload) => ipcRenderer.invoke('app:zoom-step', payload),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
 
   // Logs
