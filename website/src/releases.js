@@ -1,0 +1,196 @@
+import { SITE, LINKS } from './config.js';
+
+const API_URL = `https://api.github.com/repos/${SITE.github.owner}/${SITE.github.repo}/releases?per_page=8`;
+const GITEE_API_URL = SITE.gitee.enabled && LINKS.gitee
+  ? `https://gitee.com/api/v5/repos/${SITE.gitee.owner}/${SITE.gitee.repo}/releases?page=1&per_page=8`
+  : '';
+const CACHE_KEY = 'novoterminal-site-releases';
+const CACHE_TTL = 10 * 60 * 1000;
+const REQUEST_TIMEOUT = 6000;
+
+// 各平台安装包的优先级：数值越高越适合作为主下载按钮
+const PLATFORM_SCORE = {
+  win: { exe: 30, zip: 18 },
+  mac: { dmg: 30, zip: 20, pkg: 16 },
+  linux: { appimage: 30, deb: 26, rpm: 22, 'tar.xz': 18 },
+};
+
+export function detectPlatform() {
+  const ua = (navigator.userAgent || '').toLowerCase();
+  if (ua.includes('windows')) return 'win';
+  if (ua.includes('mac os') || ua.includes('macintosh')) return 'mac';
+  if (ua.includes('linux') || ua.includes('x11')) return 'linux';
+  return '';
+}
+
+export function detectArch() {
+  const ua = (navigator.userAgent || '').toLowerCase();
+  if (ua.includes('arm64') || ua.includes('aarch64') || ua.includes('arm')) return 'arm64';
+  return 'x64';
+}
+
+function pickExtension(name) {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.tar.xz')) return 'tar.xz';
+  const dot = lower.lastIndexOf('.');
+  return dot === -1 ? '' : lower.slice(dot + 1);
+}
+
+// electron-builder 的产物名没有统一模板，按扩展名与文件名关键字归类，避免写死完整文件名。
+export function classifyAsset(name) {
+  const lower = name.toLowerCase();
+  const ext = pickExtension(lower);
+  let platform = '';
+  if (ext === 'exe' || ext === 'msi') platform = 'win';
+  else if (ext === 'dmg' || ext === 'pkg') platform = 'mac';
+  else if (ext === 'deb' || ext === 'rpm' || ext === 'appimage' || ext === 'tar.xz') platform = 'linux';
+  else if (ext === 'zip') {
+    if (lower.includes('win')) platform = 'win';
+    else if (lower.includes('mac') || lower.includes('darwin')) platform = 'mac';
+    else if (lower.includes('linux')) platform = 'linux';
+  }
+
+  let arch = 'any';
+  if (lower.includes('arm64') || lower.includes('aarch64')) arch = 'arm64';
+  else if (lower.includes('universal')) arch = 'universal';
+  else if (lower.includes('x64') || lower.includes('amd64') || lower.includes('x86_64')) arch = 'x64';
+  else if (lower.includes('ia32') || lower.includes('x86')) arch = 'x86';
+
+  return { platform, arch, ext };
+}
+
+function scoreAsset(asset, platform, arch) {
+  if (asset.platform !== platform) return -1;
+  const base = (PLATFORM_SCORE[platform] || {})[asset.ext] || 0;
+  if (!base) return -1;
+  let bonus = 0;
+  if (asset.arch === arch) bonus += 6;
+  else if (asset.arch === 'universal') bonus += 4;
+  else if (asset.arch === 'any') bonus += 2;
+  return base + bonus;
+}
+
+export function recommendedAsset(assets, platform, arch) {
+  let best = null;
+  let bestScore = 0;
+  assets.forEach((asset) => {
+    const score = scoreAsset(asset, platform, arch);
+    if (score > bestScore) {
+      best = asset;
+      bestScore = score;
+    }
+  });
+  return best;
+}
+
+// 两个平台的下载路径结构一致，按选中的源拼直链，不依赖接口返回的地址。
+export function assetDownloadUrl(asset, source) {
+  const base = source === 'gitee' && SITE.gitee.enabled && LINKS.gitee ? LINKS.gitee : LINKS.github;
+  return `${base}/releases/download/${encodeURIComponent(asset.tag)}/${encodeURIComponent(asset.name)}`;
+}
+
+export function formatSize(bytes) {
+  if (!bytes || bytes < 1024) return bytes ? `${bytes} B` : '';
+  const units = ['KB', 'MB', 'GB'];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[index]}`;
+}
+
+function normalizeRelease(raw) {
+  const tag = raw.tag_name || raw.name || '';
+  const assets = (raw.assets || [])
+    .map((asset) => {
+      const meta = classifyAsset(asset.name || '');
+      return {
+        name: asset.name,
+        size: asset.size,
+        url: asset.browser_download_url,
+        tag,
+        ...meta,
+      };
+    })
+    .filter((asset) => asset.platform);
+  return {
+    tag,
+    version: tag.replace(/^v/i, ''),
+    name: raw.name || tag,
+    url: raw.html_url || LINKS.githubReleases,
+    publishedAt: raw.published_at || raw.released_at || raw.created_at || '',
+    body: raw.body || '',
+    assets,
+  };
+}
+
+function normalize(list) {
+  const releases = list.map(normalizeRelease);
+  const latest = releases.find((release) => release.assets.length) || releases[0] || null;
+  return {
+    version: latest ? latest.version : '',
+    tag: latest ? latest.tag : '',
+    assets: latest ? latest.assets : [],
+    releases,
+  };
+}
+
+function readCache() {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const cached = JSON.parse(raw);
+    if (!cached || typeof cached.at !== 'number') return null;
+    if (Date.now() - cached.at > CACHE_TTL) return null;
+    return cached.data;
+  } catch (error) {
+    return null;
+  }
+}
+
+function writeCache(data) {
+  try {
+    sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data }));
+  } catch (error) {
+    /* 缓存写入失败不影响展示 */
+  }
+}
+
+async function requestJson(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (!Array.isArray(data) || !data.length) throw new Error('empty releases');
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchReleaseList() {
+  if (GITEE_API_URL) {
+    try {
+      return { provider: 'gitee', list: await requestJson(GITEE_API_URL) };
+    } catch (error) {
+      // Gitee 不可达或尚未同步时回落 GitHub，两边资产文件名一致
+    }
+  }
+  return { provider: 'github', list: await requestJson(API_URL) };
+}
+
+export async function loadReleases() {
+  const cached = readCache();
+  if (cached) return cached;
+  const { provider, list } = await fetchReleaseList();
+  const data = { ...normalize(list), provider };
+  writeCache(data);
+  return data;
+}

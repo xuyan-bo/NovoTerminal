@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NovoTerminal — 会思考的运维终端</title>
+<meta name="description" content="NovoTerminal 是开源桌面运维终端：SSH、Telnet、SFTP、RDP、VNC 五种访问方式共用一套资产与凭证，内置 AI 运维助手、实时性能监控与可编排看板，数据保存在本机。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="NovoTerminal — 会思考的运维终端">
+<meta property="og:description" content="SSH、Telnet、SFTP、RDP、VNC 五种访问方式，内置 AI 运维助手、性能监控与可编排看板，资产与凭据保存在本机。">
+<meta name="theme-color" content="#0f1419">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<script>
+  (function () {
+    try {
+      var theme = localStorage.getItem('novoterminal-site-theme');
+      if (theme !== 'light' && theme !== 'dark') {
+        theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      }
+      document.documentElement.dataset.theme = theme;
+      var locale = localStorage.getItem('novoterminal-site-locale');
+      if (locale === 'zh' || locale === 'en') {
+        document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+      }
+    } catch (error) {
+      /* 隐私模式下 localStorage 不可用，保持默认主题与语言 */
+    }
+  })();
+</script>
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

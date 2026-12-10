@@ -1,0 +1,28 @@
+import { defineConfig } from 'vite';
+import vue from '@vitejs/plugin-vue';
+import path from 'path';
+
+// 官网是独立工程：root 指向本目录，产物为 website/dist，可直接静态托管。
+// 截图素材位于仓库根 screenshots/，开发期需要把文件访问范围放宽到仓库根。
+const websiteRoot = __dirname;
+const repoRoot = path.resolve(websiteRoot, '..');
+
+export default defineConfig({
+  plugins: [vue()],
+  root: websiteRoot,
+  base: './',
+  publicDir: 'public',
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    assetsDir: 'assets',
+    target: 'es2020',
+    chunkSizeWarningLimit: 900,
+  },
+  server: {
+    host: '127.0.0.1',
+    port: 5174,
+    strictPort: true,
+    fs: { allow: [repoRoot] },
+  },
+});
