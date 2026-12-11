@@ -1,5 +1,10 @@
 <template>
   <div ref="wrapEl" class="ssh-term-wrap">
+    <!-- 全屏时的底层：应用底色 + 背景图。原生全屏后元素脱离页面上下文，
+         靠真实 DOM 层铺底比依赖 :fullscreen 伪类稳定 -->
+    <div v-show="isFullscreen" ref="fsBgEl" class="fs-bg" aria-hidden="true"></div>
+    <!-- 终端底色层：窗口内叠在页面背景上；全屏时改由 xterm 自己画，避免依赖层是否渲染 -->
+    <div v-show="!isFullscreen" ref="tintEl" class="fs-tint" aria-hidden="true"></div>
     <div v-show="solePanel" class="ssh-toolbar">
       <span class="pill" :class="methodId === 'telnet' ? 'telnet' : 'ssh'">{{ shortLabel }}</span>
       <span class="ssh-status" :class="status">{{ statusText }}</span>
@@ -11,15 +16,6 @@
           @click="onToggleFullscreen"
         >
           <svg-icon :name="isFullscreen ? 'fullscreen-out' : 'fullscreen-in'" />
-        </button>
-      </el-tooltip>
-      <el-tooltip :content="$t('theme.tip')" placement="top">
-        <button
-          type="button"
-          class="gear-icon-btn"
-          @click="openThemeDialog"
-        >
-          <svg-icon name="palette" />
         </button>
       </el-tooltip>
       <el-tooltip v-if="methodId === 'ssh'" :content="$t('sftp.openTip')" placement="top">
@@ -76,7 +72,7 @@
           <svg-icon name="ai" :size="15" />
           <span v-if="aiUnread" class="ai-unread">{{ aiUnread > 9 ? '9+' : aiUnread }}</span>
         </button>
-        <div ref="termEl" class="ssh-term"></div>
+        <div ref="termEl" class="ssh-term" :class="{ 'fs-fill': isFullscreen }"></div>
         <div v-show="findOpen" class="find-bar">
           <input
             ref="findInput"
@@ -157,7 +153,6 @@
       :y="aiPopover.y"
       @close="aiPopover = null"
     />
-    <ssh-theme-dialog ref="themeDialog" :asset-id="assetId" :method-id="methodId" :in-fullscreen="isFullscreen" @saved="onThemeSaved" />
   </div>
 </template>
 
@@ -169,8 +164,8 @@ import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
 import { api, unwrap, refresh, findAsset, store, takeSessionHandover, connectionErrorMessage } from '../../store';
 import { t } from '../../i18n';
-import { sshThemeToXterm, resolveSshTheme, ADVANCED_DEFAULTS } from '../../constants';
-import SshThemeDialog from '../dialogs/SshThemeDialog.vue';
+import { sshThemeToXterm, resolveTerminalTheme, ADVANCED_DEFAULTS } from '../../constants';
+import { hexToRgba, UI_OPACITY_MIN } from '../../lib/appearance';
 import CtxMenu from '../common/CtxMenu.vue';
 import AiSelectionPopover from '../common/AiSelectionPopover.vue';
 import createFullscreenMixin from '../session/fullscreen';
@@ -185,7 +180,6 @@ export default {
   name: 'TerminalView',
   emits: ['connection', 'session'],
   components: {
-    SshThemeDialog,
     CtxMenu,
     AiSelectionPopover,
     SshMonitorPanel: defineAsyncComponent(() => import('../panels/SshMonitorPanel.vue')),
@@ -255,6 +249,15 @@ export default {
       const ai = (store.snapshot.settings || {}).ai;
       return !ai || ai.enabled !== false;
     },
+    /** 全局终端配色：设置保存或其它窗口广播回来后，靠它触发终端重贴主题 */
+    terminalTheme() {
+      return (store.snapshot.settings || {}).terminalTheme || null;
+    },
+    /** 全局不透明度：变化时终端背景的 alpha 也要跟着改 */
+    uiOpacity() {
+      const raw = Number((store.snapshot.settings || {}).uiOpacity);
+      return Number.isFinite(raw) ? raw : 1;
+    },
     /** 右键菜单里的 AI 项只在助手开启且配置了模型服务时出现。 */
     aiConfigured() {
       const ai = (store.snapshot.settings || {}).ai;
@@ -314,6 +317,18 @@ export default {
     },
   },
   watch: {
+    terminalTheme: {
+      deep: true,
+      handler() {
+        if (this.term) this.syncSurface(this.getAssetTheme());
+      },
+    },
+    uiOpacity() {
+      if (this.term) this.syncSurface(this.getAssetTheme());
+    },
+    isFullscreen(val) {
+      this.applyTermSurface(val);
+    },
     status(val) {
       const connected = val === 'connecting' || val === 'ready';
       const tab = store.tabs.find((t) => t.id === this.sessionId);
@@ -438,33 +453,93 @@ export default {
       const methods = hit && hit.asset.methods;
       return (methods && methods[this.methodId] && methods[this.methodId].advanced) || {};
     },
-    /** Read this asset's saved terminal color scheme (or defaults if unset) */
+    /** 终端配色已统一到设置里，所有会话共用一套（旧资产级配色不再读取） */
     getAssetTheme() {
-      return resolveSshTheme(this.methodAdvanced().colors || null);
+      return resolveTerminalTheme((store.snapshot.settings || {}).terminalTheme);
+    },
+    /**
+     * 终端实际使用的配色（不含透明度折算）。
+     * 背景只由 .ssh-term 画一层（带设置里的不透明度），xterm 自身背景全透明：
+     * 否则画布 / viewport / 外层容器会叠出多层半透明，顶部 fit 余量（画布之外）
+     * 会比终端主体浅一截，看起来像终端上面空了一块。
+     */
+    surfaceTheme(colors) {
+      const theme = sshThemeToXterm(colors || this.getAssetTheme());
+      const rawOpacity = Number((store.snapshot.settings || {}).uiOpacity);
+      const base = Math.min(1, Math.max(UI_OPACITY_MIN, Number.isFinite(rawOpacity) ? rawOpacity : 1));
+      this._surfaceBg = hexToRgba(theme.background, base);
+      return theme;
+    },
+    /** 交给 xterm 的主题：底色透明，避免和容器背景叠成两层 */
+    xtermTheme(theme) {
+      return { ...theme, background: 'rgba(0,0,0,0)' };
     },
     /** Sync CSS background + xterm theme so both render surfaces match */
     syncSurface(colors) {
-      const theme = sshThemeToXterm(colors);
+      const theme = this.surfaceTheme(colors);
       this._xtermTheme = theme;
-      const bg = theme.background || '#000000';
+      const bg = this._surfaceBg || '#000000';
       const el = this.$refs.wrapEl;
       if (el) el.style.setProperty('--ssh-bg', bg);
+      // 底色层直接写内联色值，不依赖 CSS 变量继承：全屏后变量在个别环境下取不到
+      const tint = this.$refs.tintEl;
+      if (tint) tint.style.backgroundColor = bg;
       if (this.term) {
         try {
           // xterm 5.5: assigning options.theme triggers a repaint; setOption('theme') does not
-          this.term.options.theme = theme;
+          const xt = this.xtermTheme(theme);
+          // 全屏时底色由 xterm 画，这里不能又还原成透明
+          if (this.isFullscreen) xt.background = bg;
+          this.term.options.theme = xt;
         } catch (_) {}
       }
+      if (this.isFullscreen) this.applyFsBackground();
       return theme;
     },
-    applyTheme(colors) {
-      this.syncSurface(colors || this.getAssetTheme());
+    /**
+     * 全屏时把终端底色交给 xterm 自己画：全屏元素进入 top layer 后，
+     * 靠外层/兄弟节点铺的底色层在部分环境下不渲染，xterm 一定在渲染树里。
+     * 全屏同时让 xterm 铺满整个终端区域，这样 fit 余量与网格区是同一层底色。
+     */
+    applyTermSurface(on) {
+      if (!this.term || !this._xtermTheme) return;
+      const theme = this._xtermTheme;
+      const bg = on ? (this._surfaceBg || theme.background) : 'rgba(0, 0, 0, 0)';
+      try {
+        this.term.options.theme = { ...theme, background: bg };
+      } catch (_) {}
+      if (on) this.applyFsBackground();
+      // 进出全屏都会改 .xterm 的高度策略，下一帧重新 fit，否则行数与可见高度对不上
+      this.$nextTick(() => {
+        try { this.fit && this.fit.fit(); } catch (_) {}
+      });
     },
-    openThemeDialog() {
-      this.$refs.themeDialog && this.$refs.themeDialog.open();
-    },
-    onThemeSaved(colors) {
-      this.applyTheme(colors);
+    /**
+     * 全屏底层按窗口内的实际叠加链重建：窗口内终端区域下面是
+     * 「背景图 → 祖先链各层半透明底色 → 终端底色」，全屏元素脱离页面后这些祖先层都不在了，
+     * 只铺一张背景图会少掉几层半透明，看起来比窗口内更透。
+     * 这里把祖先链上带背景的层逐个拍成渐变层，按原顺序叠在背景图之上。
+     */
+    applyFsBackground() {
+      const bgEl = this.$refs.fsBgEl;
+      const termEl = this.$refs.termEl;
+      if (!bgEl || !termEl) return;
+      const layers = [];
+      let el = termEl.parentElement;
+      while (el) {
+        const color = getComputedStyle(el).backgroundColor;
+        if (color && color !== 'rgba(0, 0, 0, 0)' && color !== 'transparent') layers.push(color);
+        if (el === document.body) break;
+        el = el.parentElement;
+      }
+      // 收集顺序是从内到外，background-image 的第一层在最上，正好保持原有的叠放次序
+      const images = layers.map((c) => `linear-gradient(${c}, ${c})`);
+      images.push('var(--app-bg-image, none)');
+      const count = layers.length;
+      bgEl.style.backgroundImage = images.join(', ');
+      bgEl.style.backgroundSize = [...Array(count).fill('100% 100%'), 'cover'].join(', ');
+      bgEl.style.backgroundPosition = [...Array(count).fill('center'), 'center'].join(', ');
+      bgEl.style.backgroundRepeat = [...Array(count).fill('no-repeat'), 'no-repeat'].join(', ');
     },
     initTerm() {
       if (this.term) return;
@@ -474,11 +549,13 @@ export default {
         fontFamily: 'Consolas, "Courier New", monospace',
         cursorBlink: true,
         convertEol: false,
+        // 背景透明度由设置控制，xterm 需显式允许透明才肯按 rgba 绘制
+        allowTransparency: true,
         // SearchAddon 的全量命中高亮走 registerDecoration，需要开放 proposed API
         allowProposedApi: true,
         // A big buffer makes every resize reflow expensive; the saved default stays modest on purpose
         scrollback: Number(this.methodAdvanced().scrollback) || (ADVANCED_DEFAULTS[this.methodId] || ADVANCED_DEFAULTS.ssh).scrollback,
-        theme: sshThemeToXterm(this.getAssetTheme()),
+        theme: this.xtermTheme(this.surfaceTheme()),
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
@@ -1556,7 +1633,37 @@ export default {
   width: 100%;
   min-height: 0;
   overflow: hidden;
+  background: transparent;
+}
+/* 全屏底层：背景图 + 应用底色（见模板里的 .fs-bg）。
+   应用底色必须和窗口内一样带透明度并压在背景图之上：窗口内终端区域是
+   「背景图 → --bg-app 半透明 → 终端底色」两层叠加，全屏若只铺不透明底色，
+   就少了一层半透明，看起来比窗口内更透。 */
+.fs-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: var(--bg-app-solid, #0f1419);
+  background-image:
+    linear-gradient(var(--bg-app, transparent), var(--bg-app, transparent)),
+    var(--app-bg-image, none);
+  background-size: 100% 100%, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+}
+/* 终端底色层：带设置里的透明度，压在背景图之上、内容之下 */
+.fs-tint {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
   background: var(--ssh-bg, #000000);
+}
+.ssh-toolbar,
+.ssh-body {
+  position: relative;
+  z-index: 1;
 }
 /* Fallback fullscreen when the Fullscreen API is unavailable:
    cover the whole app root and hide sidebar/statusbar chrome. */
@@ -1579,7 +1686,7 @@ export default {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   pointer-events: none;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
@@ -1590,7 +1697,7 @@ export default {
   border: 1px solid var(--border);
   color: var(--text);
   font-family: Consolas, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 .fs-hint-enter-active,
 .fs-hint-leave-active {
@@ -1625,7 +1732,7 @@ export default {
 }
 .ssh-meta {
   font-family: Consolas, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2, #9aa7b8);
   flex: 1;
   overflow: hidden;
@@ -1633,7 +1740,7 @@ export default {
   white-space: nowrap;
 }
 .ssh-status {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3, #6b7789);
   white-space: nowrap;
 }
@@ -1655,7 +1762,8 @@ export default {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  background: var(--ssh-bg, #000000);
+  /* 底色由 .fs-tint 统一画一层，这里透明才不会叠出深浅不一致的色块 */
+  background: transparent;
 }
 .ssh-body {
   flex: 1;
@@ -1716,7 +1824,7 @@ export default {
   background: rgba(21, 27, 35, 0.55);
   backdrop-filter: blur(2px);
   color: var(--accent, #409eff);
-  font-size: 15px;
+  font-size: calc(15px * var(--fs-scale));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1768,7 +1876,7 @@ export default {
   border-radius: 999px;
   background: var(--danger, #f56c6c);
   color: #fff;
-  font-size: 9px;
+  font-size: calc(9px * var(--fs-scale));
   line-height: 13px;
   text-align: center;
   pointer-events: none;
@@ -1819,7 +1927,12 @@ export default {
 .ssh-term :deep(.xterm-viewport) {
   overflow-y: auto !important;
   overflow-x: hidden !important;
-  background-color: var(--ssh-bg, #000000);
+  background-color: transparent;
+}
+/* 全屏时 xterm 铺满整个终端区域：底色由 xterm 的 viewport 按主题画一层，
+   fit 取整的余量与网格区同属这一层，不会再出现"终端上面空一块"的色差 */
+.ssh-term.fs-fill :deep(.xterm) {
+  height: 100%;
 }
 .ssh-term :deep(.xterm-screen) {
   background: transparent;
@@ -1852,7 +1965,7 @@ export default {
   border: 1px solid var(--border, #2a3544);
   border-radius: 3px;
   color: var(--text, #e6edf3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   outline: none;
 }
 .find-input:focus {
@@ -1864,7 +1977,7 @@ export default {
 .find-count {
   min-width: 52px;
   text-align: center;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-3, #5c6b80);
   user-select: none;
 }
@@ -1882,7 +1995,7 @@ export default {
   border: 1px solid transparent;
   border-radius: 3px;
   color: var(--text-2, #8b9bb0);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   cursor: pointer;
   user-select: none;
 }

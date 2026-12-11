@@ -13,9 +13,8 @@ const ASSET_SVG = {
 /** Payload type a dragged tab carries: 栏内重排与独立窗口拖回共用它，落点按它识别本页签拖放。 */
 export const TAB_DRAG_TYPE = 'application/x-novoterminal-tab';
 
-/** 最近连接保存数量上限，与 electron/store/assetStore.js 的 RECENT_LIMIT_* 保持一致 */
-export const RECENT_LIMIT_DEFAULT = 20;
-export const RECENT_LIMIT_MAX = 100;
+/** 最近连接保存数量，与 electron/store/assetStore.js 的 RECENT_LIMIT 保持一致 */
+export const RECENT_LIMIT = 50;
 
 /** 日志总量（MB）范围，与 electron/store/assetStore.js 的 LOG_TOTAL_* 保持一致 */
 export const LOG_TOTAL_DEFAULT_MB = 20;
@@ -482,6 +481,86 @@ export function sshThemeToXterm(colors) {
     brightBlack: a[8], brightRed: a[9], brightGreen: a[10], brightYellow: a[11],
     brightBlue: a[12], brightMagenta: a[13], brightCyan: a[14], brightWhite: a[15],
   };
+}
+
+/**
+ * 内置终端配色。id 持久化在设置里，custom 项由用户自定义覆盖。
+ * 每套结构都兼容 resolveSshTheme（background / foreground / cursor / ansi[16]）。
+ */
+export const TERMINAL_THEMES = [
+  { id: 'xshell', zh: 'Xshell 经典', en: 'Xshell Classic', ...SSH_THEME_DEFAULT, ansi: SSH_THEME_DEFAULT.ansi.slice() },
+  {
+    id: 'night3024', zh: 'Night 3024 夜晚', en: 'Night 3024',
+    background: '#090300', foreground: '#a5a2a2', cursor: '#a5a2a2',
+    ansi: ['#090300', '#db2d20', '#01a252', '#fded02', '#01a0e4', '#a16a94', '#b5e4f4', '#a5a2a2',
+      '#5c5855', '#e8bbd0', '#3a3432', '#4a4543', '#807d7c', '#d6d5d4', '#cdab53', '#f7f7f7'],
+  },
+  {
+    id: 'dracula', zh: 'Dracula 德古拉', en: 'Dracula',
+    background: '#282a36', foreground: '#f8f8f2', cursor: '#f8f8f2',
+    ansi: ['#21222c', '#ff5555', '#50fa7b', '#f1fa8c', '#bd93f9', '#ff79c6', '#8be9fd', '#f8f8f2',
+      '#6272a4', '#ff6e6e', '#69ff94', '#ffffa5', '#d6acff', '#ff92df', '#a4ffff', '#ffffff'],
+  },
+  {
+    id: 'solarized-dark', zh: 'Solarized 深色', en: 'Solarized Dark',
+    background: '#002b36', foreground: '#839496', cursor: '#839496',
+    ansi: ['#073642', '#dc322f', '#859900', '#b58900', '#268bd2', '#d33682', '#2aa198', '#eee8d5',
+      '#002b36', '#cb4b16', '#586e75', '#657b83', '#839496', '#6c71c4', '#93a1a1', '#fdf6e3'],
+  },
+  {
+    id: 'solarized-light', zh: 'Solarized 浅色', en: 'Solarized Light',
+    background: '#fdf6e3', foreground: '#657b83', cursor: '#657b83',
+    ansi: ['#073642', '#dc322f', '#859900', '#b58900', '#268bd2', '#d33682', '#2aa198', '#eee8d5',
+      '#002b36', '#cb4b16', '#586e75', '#657b83', '#839496', '#6c71c4', '#93a1a1', '#fdf6e3'],
+  },
+  {
+    id: 'one-dark', zh: 'One Dark', en: 'One Dark',
+    background: '#282c34', foreground: '#abb2bf', cursor: '#528bff',
+    ansi: ['#282c34', '#e06c75', '#98c379', '#e5c07b', '#61afef', '#c678dd', '#56b6c2', '#abb2bf',
+      '#5c6370', '#e06c75', '#98c379', '#e5c07b', '#61afef', '#c678dd', '#56b6c2', '#ffffff'],
+  },
+  {
+    id: 'nord', zh: 'Nord 北境', en: 'Nord',
+    background: '#2e3440', foreground: '#d8dee9', cursor: '#d8dee9',
+    ansi: ['#3b4252', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#88c0d0', '#e5e9f0',
+      '#4c566a', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#8fbcbb', '#eceff4'],
+  },
+  {
+    id: 'gruvbox-dark', zh: 'Gruvbox 复古', en: 'Gruvbox Dark',
+    background: '#282828', foreground: '#ebdbb2', cursor: '#ebdbb2',
+    ansi: ['#282828', '#cc241d', '#98971a', '#d79921', '#458588', '#b16286', '#689d6a', '#a89984',
+      '#928374', '#fb4934', '#b8bb26', '#fabd2f', '#83a598', '#d3869b', '#8ec07c', '#ebdbb2'],
+  },
+  {
+    id: 'monokai', zh: 'Monokai 莫诺凯', en: 'Monokai',
+    background: '#272822', foreground: '#f8f8f2', cursor: '#f8f8f0',
+    ansi: ['#272822', '#f92672', '#a6e22e', '#f4bf75', '#66d9ef', '#ae81ff', '#a1efe4', '#f8f8f2',
+      '#75715e', '#f92672', '#a6e22e', '#f4bf75', '#66d9ef', '#ae81ff', '#a1efe4', '#f9f8f5'],
+  },
+  {
+    id: 'afterglow', zh: 'Afterglow 余晖', en: 'Afterglow',
+    background: '#222222', foreground: '#d0d0d0', cursor: '#d0d0d0',
+    ansi: ['#151515', '#ac4142', '#7e8e50', '#e5b567', '#6c99bb', '#9f4e85', '#7dd6cf', '#d0d0d0',
+      '#505050', '#ac4142', '#7e8e50', '#e5b567', '#6c99bb', '#9f4e85', '#7dd6cf', '#f5f5f5'],
+  },
+  {
+    id: 'atom', zh: 'Atom 原子', en: 'Atom',
+    background: '#161719', foreground: '#c5c8c6', cursor: '#c5c8c6',
+    ansi: ['#000000', '#fd5ff1', '#87c38a', '#ffd7b1', '#85befd', '#b9b6fc', '#85befd', '#e0e0e0',
+      '#000000', '#fd5ff1', '#94fa36', '#f5ffa8', '#96cbfe', '#b9b6fc', '#85befd', '#e0e0e0'],
+  },
+];
+
+export function findTerminalTheme(id) {
+  return TERMINAL_THEMES.find((t) => t.id === id) || null;
+}
+
+/** 设置里的终端配色：{ id: '内置 id' | 'custom', custom }，custom 缺失时按内置方案解析 */
+export function resolveTerminalTheme(saved) {
+  const s = saved && typeof saved === 'object' ? saved : {};
+  if (s.id === 'custom' && s.custom) return resolveSshTheme(s.custom);
+  const hit = findTerminalTheme(s.id);
+  return resolveSshTheme(hit || null);
 }
 
 /**

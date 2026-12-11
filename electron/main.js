@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, clipboard, Tray, Menu, nativeImage, shell, screen, net, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, clipboard, Tray, Menu, nativeImage, shell, screen, net, nativeTheme, protocol } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -10,14 +10,13 @@ const {
   AssetStore,
   authKindsFor,
   CREDENTIAL_SECRET_MAX,
-  RECENT_LIMIT_DEFAULT,
-  RECENT_LIMIT_MAX,
   LOG_TOTAL_DEFAULT_MB,
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,
 } = require('./store/assetStore');
 const { migrateSideData } = require('./store/dataMigration');
 const { packBackup, unpackBackup, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = require('./store/backup');
+const { prepareBackgroundUpload } = require('./store/backgroundImage');
 const { SessionManager } = require('./session/SessionManager');
 const { SshSessionManager } = require('./ssh/SshSessionManager');
 const { TelnetSessionManager } = require('./telnet/TelnetSessionManager');
@@ -39,7 +38,7 @@ const { createHostKeyVerifier } = require('./ssh/hostKeys');
 const { SshPrompts } = require('./ssh/SshPrompts');
 const { AuthRequests } = require('./session/AuthRequests');
 const { probeRemoteCwd, sanitizeRemotePath } = require('./ssh/cwdProbe');
-const { fileURLToPath } = require('url');
+const { fileURLToPath, pathToFileURL } = require('url');
 const { VncSessionManager } = require('./vnc/VncSessionManager');
 const { RdpSessionManager } = require('./rdp/RdpSessionManager');
 const { SftpManager } = require('./sftp/SftpManager');
@@ -61,6 +60,15 @@ const giteeUrl = pkg.gitee ? new URL(pkg.gitee) : null;
 const GITEE_BASE = giteeUrl ? giteeUrl.origin + giteeUrl.pathname.replace(/\/+$/, '') : '';
 const GITEE_API = giteeUrl ? 'https://gitee.com/api/v5/repos' + giteeUrl.pathname.replace(/\/+$/, '') + '/releases?page=1&per_page=10' : '';
 const GITEE_TIMEOUT_MS = 5000;
+
+/**
+ * 背景图协议：必须在 app ready 之前登记，渲染端 CSS 才能直接引用 novo-bg://local/<文件名>。
+ * 不把图片转 base64 塞进设置，否则快照广播与备份文件都会被图片撑大。
+ */
+const BG_SCHEME = 'novo-bg';
+protocol.registerSchemesAsPrivileged([
+  { scheme: BG_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
+]);
 
 /** Advanced defaults mirrored from renderer constants — used when method.advanced is missing */
 const ADVANCED_DEFAULTS = {
@@ -186,6 +194,64 @@ function sanitizeShortcuts(raw) {
  */
 const SETTING_THEMES = ['dark', 'light', 'system'];
 const SETTING_CLOSE_ACTIONS = ['ask', 'minimize', 'quit'];
+/** 界面字体档位：标准 / 较大 / 加粗，具体缩放与字重在渲染端 */
+const SETTING_FONT_SIZES = ['normal', 'large', 'bold'];
+
+/** 从十六进制色值里取规范化小写形式，非法值一律回空串（渲染端据此回落预设色） */
+function cleanHexColor(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(s)) {
+    return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
+  }
+  return '';
+}
+
+/** 透明度夹到 0~1；0 是合法值（完全透明），不能用 `|| 1` 兜底 */
+function cleanOpacity(v) {
+  const n = Number(v);
+  return Math.min(1, Math.max(0, Number.isFinite(n) ? n : 1));
+}
+
+/** 终端配色：内置 id 或 custom + 一份颜色对象，颜色值逐项校验，坏值直接丢弃 */
+function sanitizeTerminalTheme(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const id = String(src.id || '').trim().slice(0, 40) || 'xshell';
+  const c = src.custom && typeof src.custom === 'object' ? src.custom : null;
+  // 自定义配色要跟着设置一起留着：选中内置方案时也不能丢，
+  // 否则保存一次再点「编辑自定义配色」就只剩当前内置方案的值了
+  const custom = c ? sanitizeCustomColors(c) : null;
+  // 选了自定义却没有可用配色：回落内置默认，避免终端应用一份空配色
+  if (id === 'custom' && !custom) return { id: 'xshell', custom: null };
+  return { id, custom };
+}
+
+/** 自定义配色的颜色项逐个校验：非法色值回落到默认，ANSI 不满 16 项就留空（渲染端回落默认色板） */
+function sanitizeCustomColors(c) {
+  const ansi = Array.isArray(c.ansi) ? c.ansi.slice(0, 16).map(cleanHexColor) : [];
+  return {
+    background: cleanHexColor(c.background) || '#000000',
+    foreground: cleanHexColor(c.foreground) || '#c0c0c0',
+    cursor: cleanHexColor(c.cursor) || '#ffffff',
+    ansi: ansi.length === 16 ? ansi : [],
+  };
+}
+
+/** 广播用的外观快照：三扇窗口都靠它同步主题色、背景与终端配色 */
+function appearanceOf(settings) {
+  const s = settings || {};
+  return {
+    theme: SETTING_THEMES.includes(s.theme) ? s.theme : 'system',
+    bgPreset: String(s.bgPreset || '').slice(0, 40),
+    bgCustom: cleanHexColor(s.bgCustom),
+    accentColor: cleanHexColor(s.accentColor),
+    bgImage: String(s.bgImage || '').slice(0, 120),
+    fontSize: SETTING_FONT_SIZES.includes(s.fontSize) ? s.fontSize : 'normal',
+    uiOpacity: cleanOpacity(s.uiOpacity),
+    // 终端配色也随外观广播：其它窗口不重新拉设置，只能靠这条同步
+    terminalTheme: sanitizeTerminalTheme(s.terminalTheme),
+  };
+}
 
 /** 发行版标签只认数字版本前缀，V/v 前缀均可且缺位补 0（V1.0.0 与 1.0 等价），杂字符（v3.9.2last 之类）按可比部分处理 */
 function parseVersion(tag) {
@@ -1118,10 +1184,32 @@ function applyNativeTheme(theme) {
  * 自己那一份。这里只广播主题，不落盘——设置页的预览和保存都走这条，取消时把已保存的值再发一次
  * 就退回去了。
  */
-function publishTheme(theme) {
+function publishTheme(theme, appearance) {
   const source = applyNativeTheme(theme);
-  send('theme:changed', { theme: source });
+  const settings = store && store.getSettings ? store.getSettings() : {};
+  send('theme:changed', {
+    theme: source,
+    // 预览时外观字段来自设置页表单，保存时直接读已落盘的设置
+    appearance: appearance || { ...appearanceOf(settings), theme: source },
+  });
   return source;
+}
+
+/**
+ * 开机自启写进系统登录项。Linux 下 Electron 不支持该能力，直接跳过；
+ * 启动与设置保存各同步一次，保证登录项与设置值不会长期分叉。
+ */
+function applyAutoLaunch(enabled) {
+  // 开发态注册登录项会指向 electron.exe，只有在打包产物里才有意义
+  if (!app.isPackaged || process.platform === 'linux') return;
+  try {
+    const openAtLogin = !!enabled;
+    if (app.getLoginItemSettings().openAtLogin !== openAtLogin) {
+      app.setLoginItemSettings({ openAtLogin });
+    }
+  } catch (e) {
+    logger.warn('settings', 'auto launch update failed', { message: e.message });
+  }
 }
 
 function registerIpc() {
@@ -1136,9 +1224,42 @@ function registerIpc() {
   });
   // 设置页的主题是「先预览、保存才落盘」：预览只把系统标题栏和已开窗口切过去，不写库，
   // 关掉弹窗时页面再发一次已保存的值就退回去了。只认主窗口，别处不能改全局外观。
-  handle('theme:preview', (sender, theme) => {
+  // payload 可以是主题字符串（旧调用），也可以是 { theme, appearance }（带主题色/背景的完整预览）。
+  handle('theme:preview', (sender, payload) => {
     if (!isMainWindow(sender)) throw untrustedSenderError();
-    return publishTheme(theme);
+    const p = payload && typeof payload === 'object' ? payload : { theme: payload };
+    return publishTheme(p.theme, p.appearance ? { ...p.appearance, theme: p.theme } : null);
+  }, true);
+  /**
+   * 背景图上传：渲染端把文件字节传过来，这里只落盘到数据目录的 backgrounds/。
+   * 文件名由主进程生成，渲染端给的原始文件名只用来取扩展名，杜绝路径穿越。
+   */
+  handle('appearance:upload-bg-image', async (sender, payload) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    const prepared = prepareBackgroundUpload(payload);
+    const dir = store.backgroundsDir();
+    const target = path.join(dir, prepared.name);
+    await fs.promises.writeFile(target, prepared.bytes);
+    // 旧图不再被引用就清掉，避免 backgrounds 目录越攒越大
+    const prev = String(store.getSettings().bgImage || '');
+    for (const f of await fs.promises.readdir(dir).catch(() => [])) {
+      if (f !== prepared.name) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+    }
+    logger.info('settings', 'background image uploaded', {
+      name: prepared.name,
+      bytes: prepared.bytes.length,
+      replaced: !!prev,
+    });
+    return { name: prepared.name };
+  }, true);
+  /** 清除背景图：删文件并清设置（设置本身由渲染端随后保存） */
+  handle('appearance:clear-bg-image', async (sender) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    const dir = store.backgroundsDir();
+    for (const f of await fs.promises.readdir(dir).catch(() => [])) {
+      await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+    }
+    return true;
   }, true);
   handle('clipboard:read-text', () => {
     try {
@@ -1335,12 +1456,6 @@ function registerIpc() {
     delete clean.dataPath;
     // AI 配置由主进程收敛类型与取值范围，渲染端递来的对象不直接落盘
     if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
-    if ('recentLimit' in clean) {
-      clean.recentLimit = Math.min(
-        RECENT_LIMIT_MAX,
-        Math.max(1, Math.floor(Number(clean.recentLimit)) || RECENT_LIMIT_DEFAULT)
-      );
-    }
     if ('logTotalMb' in clean) clean.logTotalMb = clampedLogTotalMb(clean.logTotalMb);
     if ('fileEditor' in clean) {
       const editor = String(clean.fileEditor == null ? '' : clean.fileEditor).trim().slice(0, 1000);
@@ -1357,13 +1472,28 @@ function registerIpc() {
     if ('lang' in clean) clean.lang = clean.lang === 'en' ? 'en' : 'zh';
     if ('closeAction' in clean && !SETTING_CLOSE_ACTIONS.includes(clean.closeAction)) clean.closeAction = 'ask';
     if ('autoUpdateCheck' in clean) clean.autoUpdateCheck = !!clean.autoUpdateCheck;
+    if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
+    // 外观：预设 id 只做长度收敛，具体配色表在渲染端；主题色只认十六进制
+    if ('bgPreset' in clean) clean.bgPreset = String(clean.bgPreset || '').trim().slice(0, 40);
+    if ('bgCustom' in clean) clean.bgCustom = cleanHexColor(clean.bgCustom);
+    if ('fontSize' in clean) {
+      clean.fontSize = SETTING_FONT_SIZES.includes(clean.fontSize) ? clean.fontSize : 'normal';
+    }
+    if ('accentColor' in clean) clean.accentColor = cleanHexColor(clean.accentColor);
+    if ('bgImage' in clean) clean.bgImage = String(clean.bgImage || '').trim().slice(0, 120);
+    if ('uiOpacity' in clean) clean.uiOpacity = cleanOpacity(clean.uiOpacity);
+    if ('terminalTheme' in clean) clean.terminalTheme = sanitizeTerminalTheme(clean.terminalTheme);
     if ('skippedUpdateVersion' in clean) clean.skippedUpdateVersion = String(clean.skippedUpdateVersion || '').trim().slice(0, 60);
     if ('shortcuts' in clean) clean.shortcuts = sanitizeShortcuts(clean.shortcuts);
     const s = unwrap(store.updateSettings(clean));    if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();
+    if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
     rebuildTrayMenu();
     // 落盘后按设置值广播一次，已打开的子窗口才会跟着换（预览是临时的，这条才是永久生效）
-    if ('theme' in clean) publishTheme(clean.theme);
+    if ('theme' in clean || 'bgPreset' in clean || 'bgCustom' in clean || 'accentColor' in clean
+      || 'fontSize' in clean || 'uiOpacity' in clean || 'bgImage' in clean || 'terminalTheme' in clean) {
+      publishTheme(clean.theme || undefined);
+    }
     // AI 只记汇总，服务清单里有 baseUrl 与凭证，不进日志
     const ai = clean.ai;
     logger.info('settings', 'settings updated', {
@@ -1373,7 +1503,7 @@ function registerIpc() {
       zoom: clean.zoom,
       font: clean.font,
       closeAction: clean.closeAction,
-      recentLimit: clean.recentLimit,
+      autoLaunch: clean.autoLaunch,
       logTotalMb: clean.logTotalMb,
       shortcuts: clean.shortcuts ? Object.keys(clean.shortcuts).length : undefined,
       logDir: logStore.dir,
@@ -1382,8 +1512,8 @@ function registerIpc() {
       aiServices: ai ? ai.services.length : undefined,
       aiModels: ai ? ai.services.reduce((n, sv) => n + sv.models.length, 0) : undefined,
     });
-    // 回包里带着 AI Key，所以与 store:settings 共用同一道闸门：只有宿主窗口拿得到完整设置
-    return isMainWindow(sender) ? s : withoutAiKeys(s);
+    // 回包里带着 AI Key，所以与 store:settings 共用同一道闸门：只有宿主窗口拿得到完整设置。
+    return isMainWindow(sender) ? { ...s } : withoutAiKeys(s);
   }, true);
   /** Get the current main window HWND so the native auth dialog can be parented to it */
   function mainWindowHwnd() {
@@ -2889,6 +3019,17 @@ app.whenReady().then(() => {
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   // 日志目录跟随「存储位置」，因此数据仓库必须先于 LogStore 建立
   store = new AssetStore(logger);
+  // 背景图协议：只暴露 backgrounds 目录下的文件名，任何路径穿越都被 basename 掐掉
+  protocol.handle(BG_SCHEME, (request) => {
+    try {
+      const u = new URL(request.url);
+      const name = path.basename(decodeURIComponent(u.pathname));
+      if (!name || name === '.' || name === '..') return new Response('', { status: 404 });
+      return net.fetch(pathToFileURL(path.join(store.backgroundsDir(), name)).toString());
+    } catch (_) {
+      return new Response('', { status: 404 });
+    }
+  });
   logStore = new LogStore({
     dir: store.logsDir(),
     totalBytes: clampedLogTotalMb(store.getSettings().logTotalMb) * MB,
@@ -2936,6 +3077,7 @@ app.whenReady().then(() => {
   }
   // 先进主题再建窗口：首帧的窗口底色与系统标题栏都要按同一份设置渲染，否则会先闪一次深/浅
   applyNativeTheme();
+  applyAutoLaunch(store.getSettings().autoLaunch);
   createWindow();
   createTray();
 

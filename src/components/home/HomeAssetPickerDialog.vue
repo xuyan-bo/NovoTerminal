@@ -293,7 +293,7 @@ export default {
   align-items: center;
   gap: 14px;
   margin-bottom: 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
 }
 
@@ -306,7 +306,7 @@ export default {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
 }
 
@@ -349,7 +349,7 @@ export default {
   align-items: center;
   justify-content: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 
 /* 行尾也画线：列表比框短时，最后一行下面还有一块空白，没有这条线看着像被截断 */
@@ -373,7 +373,7 @@ export default {
 .row-index {
   width: 18px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -404,7 +404,7 @@ export default {
 }
 
 .row-name {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -412,7 +412,7 @@ export default {
 }
 
 .row-host {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -459,13 +459,13 @@ export default {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text);
 }
 
 .p-host {
   color: var(--text-3);
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 
 .empty-tip {
@@ -474,6 +474,6 @@ export default {
   justify-content: center;
   min-height: 340px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 </style>

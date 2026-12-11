@@ -283,7 +283,7 @@ export default {
 .a-time {
   flex-shrink: 0;
   width: 52px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -304,7 +304,7 @@ export default {
 }
 
 .a-text {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -313,7 +313,7 @@ export default {
 
 .a-sub {
   margin-top: 1px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -322,7 +322,7 @@ export default {
 
 .a-act {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: #fff;
   border-radius: 4px;
   padding: 1px 6px;
@@ -330,7 +330,7 @@ export default {
 
 .loading-more {
   text-align: center;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-3);
   padding: 4px 0 2px;
 }
@@ -405,6 +405,6 @@ export default {
   align-items: center;
   justify-content: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 </style>

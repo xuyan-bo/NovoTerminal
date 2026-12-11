@@ -501,18 +501,18 @@ export default {
   background: var(--bg-panel);
 }
 .head-logo { color: var(--accent); }
-.panel-title { font-size: 13px; font-weight: 700; letter-spacing: .5px; white-space: nowrap; }
+.panel-title { font-size: calc(13px * var(--fs-scale)); font-weight: 700; letter-spacing: .5px; white-space: nowrap; }
 .panel-host {
   flex: 1;
   min-width: 0;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .refresh-set { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
-.refresh-label { font-size: 10.5px; color: var(--text-3); white-space: nowrap; }
+.refresh-label { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
 /* small + controls-position=right 的左右内边距各 31px，留够两位数的文字区 */
 .refresh-set :deep(.el-input-number--small) { width: 100px; }
 .panel-close {
@@ -524,7 +524,7 @@ export default {
   width: 22px;
   height: 22px;
   border-radius: 4px;
-  font-size: 14px;
+  font-size: calc(14px * var(--fs-scale));
   line-height: 1;
 }
 .panel-close:hover { background: var(--bg-hover); color: var(--text); }
@@ -541,7 +541,7 @@ export default {
 .panel-body::-webkit-scrollbar-track { background: transparent; }
 .panel-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .panel-body::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
-.panel-note { padding: 18px 8px; text-align: center; font-size: 12px; color: var(--text-2); }
+.panel-note { padding: 18px 8px; text-align: center; font-size: calc(12px * var(--fs-scale)); color: var(--text-2); }
 .panel-note.warn { color: var(--warning); }
 
 .card {
@@ -562,19 +562,19 @@ export default {
   border-radius: 10px;
   background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
   color: var(--accent);
-  font-size: 20px;
+  font-size: calc(20px * var(--fs-scale));
 }
 .card-mask .el-icon { animation: monitor-spin 1s linear infinite; }
 @keyframes monitor-spin { to { transform: rotate(360deg); } }
 
 .sec-head { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
-.sec-icon { color: var(--accent); font-size: 14px; }
-.sec-name { font-size: 13px; font-weight: 700; letter-spacing: .5px; }
-.sec-note { font-size: 10.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sec-icon { color: var(--accent); font-size: calc(14px * var(--fs-scale)); }
+.sec-name { font-size: calc(13px * var(--fs-scale)); font-weight: 700; letter-spacing: .5px; }
+.sec-note { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sec-badge {
   margin-left: auto;
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--accent);
   background: var(--accent-soft);
   border-radius: 999px;
@@ -583,10 +583,10 @@ export default {
 }
 
 .sys-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 8px; }
-.os-badge { font-size: 10.5px; font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 1px 7px; }
-.sys-main { font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.os-badge { font-size: calc(10.5px * var(--fs-scale)); font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 1px 7px; }
+.sys-main { font-size: calc(11.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sys-grid { display: grid; grid-template-columns: 1fr; gap: 4px; }
-.sys-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; border-bottom: 1px dashed var(--border); padding-bottom: 3px; min-width: 0; }
+.sys-kv { display: flex; justify-content: space-between; gap: 8px; font-size: calc(11px * var(--fs-scale)); border-bottom: 1px dashed var(--border); padding-bottom: 3px; min-width: 0; }
 .sys-kv .k { color: var(--text-3); flex: 0 0 auto; }
 .sys-kv .v {
   font-family: Consolas, monospace;
@@ -603,11 +603,11 @@ export default {
 
 .mem-flex { display: flex; align-items: center; gap: 10px; }
 .mem-legend { flex: 1; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.mem-item { display: flex; align-items: center; gap: 7px; font-size: 11px; }
+.mem-item { display: flex; align-items: center; gap: 7px; font-size: calc(11px * var(--fs-scale)); }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
 .mem-item .lbl { color: var(--text-2); width: 36px; flex: 0 0 auto; }
-.mem-item .val { color: var(--text); font-size: 12px; }
-.mem-item .pct { margin-left: 3px; color: var(--text-3); font-size: 10px; }
+.mem-item .val { color: var(--text); font-size: calc(12px * var(--fs-scale)); }
+.mem-item .pct { margin-left: 3px; color: var(--text-3); font-size: calc(10px * var(--fs-scale)); }
 .mem-donut { width: 118px; height: 118px; flex: 0 0 auto; }
 .disk-list { display: flex; flex-direction: column; gap: 8px; }
 .disk-row {
@@ -618,14 +618,14 @@ export default {
 }
 .disk-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .disk-id { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.disk-mount { font-size: 12px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.disk-fs { font-size: 9.5px; color: var(--accent); background: var(--accent-soft); border-radius: 3px; padding: 1px 4px; flex: 0 0 auto; white-space: nowrap; }
-.io-line { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); font-family: Consolas, monospace; min-width: 0; white-space: nowrap; }
+.disk-mount { font-size: calc(12px * var(--fs-scale)); font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.disk-fs { font-size: calc(9.5px * var(--fs-scale)); color: var(--accent); background: var(--accent-soft); border-radius: 3px; padding: 1px 4px; flex: 0 0 auto; white-space: nowrap; }
+.io-line { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-2); font-family: Consolas, monospace; min-width: 0; white-space: nowrap; }
 .io-line > span { flex: 0 0 auto; }
-.io-line b { color: var(--text); font-size: 12px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.io-line b { color: var(--text); font-size: calc(12px * var(--fs-scale)); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .disk-side { flex: 0 0 auto; min-width: 80px; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 2px; }
-.disk-pct { font-size: 15px; font-weight: 600; color: var(--text); line-height: 1.1; white-space: nowrap; }
-.disk-cap { font-size: 11px; color: var(--text-2); line-height: 1.2; white-space: nowrap; }
+.disk-pct { font-size: calc(15px * var(--fs-scale)); font-weight: 600; color: var(--text); line-height: 1.1; white-space: nowrap; }
+.disk-cap { font-size: calc(11px * var(--fs-scale)); color: var(--text-2); line-height: 1.2; white-space: nowrap; }
 .disk-tank {
   width: 22px; flex: 0 0 auto; align-self: stretch; min-height: 46px;
   border: 1px solid var(--border); border-radius: 4px;

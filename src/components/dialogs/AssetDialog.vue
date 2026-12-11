@@ -117,7 +117,7 @@
     </el-form>
 
     <template #footer>
-      <span style="float:left;color:var(--text-3);font-size:11px;line-height:28px" v-if="!isView">{{ summary }}</span>
+      <span style="float:left;color:var(--text-3);font-size: calc(11px * var(--fs-scale));line-height:28px" v-if="!isView">{{ summary }}</span>
       <el-button @click="visible = false">
         {{ isView ? $t('settings.close') : $t('settings.cancel') }}
       </el-button>
@@ -693,7 +693,7 @@ export default {
 .section-divider :deep(.el-divider__text) {
   background: var(--bg-panel);
   color: var(--text);
-  font-size: 13px;
+  font-size: calc(13px * var(--fs-scale));
   font-weight: 600;
 }
 /* 图标格正方形、不带文字，名称走悬停 tooltip；tooltip 不额外包一层元素，格子仍是表单内容的直接子节点 */
@@ -730,7 +730,7 @@ export default {
   color: inherit;
 }
 .icon-cell .glyph {
-  font-size: 20px;
+  font-size: calc(20px * var(--fs-scale));
   line-height: 20px;
   color: var(--text-2);
 }

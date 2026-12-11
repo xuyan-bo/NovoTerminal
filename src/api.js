@@ -27,7 +27,14 @@ function mockSettings() {
     closeAction: 'ask',
     autoUpdateCheck: true,
     skippedUpdateVersion: '',
-    recentLimit: 20,
+    autoLaunch: false,
+    bgPreset: '',
+    bgCustom: '',
+    accentColor: '',
+    bgImage: '',
+    fontSize: 'normal',
+    uiOpacity: 1,
+    terminalTheme: { id: 'xshell', custom: null },
     logTotalMb: 20,
     // 空对象＝全部沿用出厂绑定，见 src/lib/shortcuts.js 的 resolveBindings
     shortcuts: {},
@@ -101,6 +108,14 @@ function guardBridge(bridge) {
 const mockBridge = new Proxy({
       getPathForFile(file) {
         return (file && file.path) || '';
+      },
+      /** 浏览器预览没有主进程：data URL 直接当文件名回传，背景图链路照样能走通 */
+      async uploadBackgroundImage(payload) {
+        const dataUrl = String((payload && payload.dataUrl) || '');
+        if (!dataUrl.startsWith('data:image/')) {
+          throw Object.assign(new Error('unsupported background image'), { code: 'BG_TYPE' });
+        }
+        return { name: dataUrl };
       },
       async clipboardReadText() {
         return '';

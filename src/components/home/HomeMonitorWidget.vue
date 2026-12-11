@@ -607,7 +607,7 @@ export default {
 }
 
 .d-name {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -618,7 +618,7 @@ export default {
 .d-host {
   flex: 1;
   min-width: 0;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -627,7 +627,7 @@ export default {
 
 .d-uptime {
   flex-shrink: 0;
-  font-size: 14px;
+  font-size: calc(14px * var(--fs-scale));
   font-weight: 700;
   color: var(--text);
   letter-spacing: 0.3px;
@@ -635,7 +635,7 @@ export default {
 
 .d-up-lbl {
   margin-right: 4px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   font-weight: 500;
   color: var(--text-3);
   letter-spacing: 0;
@@ -643,13 +643,13 @@ export default {
 
 .d-wait {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
 }
 
 .d-down {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: #f56c6c;
 }
 
@@ -663,7 +663,7 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 
 .mk {
@@ -698,7 +698,7 @@ export default {
 
 .mx {
   color: var(--text-3);
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--fs-scale));
   max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -710,7 +710,7 @@ export default {
   align-items: center;
   gap: 8px;
   margin-top: 12px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
 }
 
 .net-dev {
@@ -752,14 +752,14 @@ export default {
   justify-content: center;
   gap: 8px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   border: 1px dashed var(--border);
   border-radius: 8px;
   margin-top: 2px;
 }
 
 .state-placeholder .el-icon {
-  font-size: 20px;
+  font-size: calc(20px * var(--fs-scale));
 }
 
 .state-placeholder.fail {
@@ -777,7 +777,7 @@ export default {
   }
 
   .d-uptime {
-    font-size: 11px;
+    font-size: calc(11px * var(--fs-scale));
   }
 
   .d-up-lbl {
@@ -793,7 +793,7 @@ export default {
   }
 
   .state-placeholder .el-icon {
-    font-size: 16px;
+    font-size: calc(16px * var(--fs-scale));
   }
 }
 
@@ -853,7 +853,7 @@ export default {
 }
 
 .pg-btn .el-icon {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 
 .pg-dot {
@@ -877,6 +877,6 @@ export default {
   align-items: center;
   justify-content: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 </style>

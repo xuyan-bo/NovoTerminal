@@ -260,7 +260,7 @@ export default {
 
 .aiu-m b {
   display: block;
-  font-size: 17px;
+  font-size: calc(17px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -269,7 +269,7 @@ export default {
 .m-lab {
   display: block;
   margin-top: 1px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -277,7 +277,7 @@ export default {
 .m-sub {
   display: block;
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   line-height: 1.35;
   color: var(--text-2);
   white-space: normal;
@@ -325,7 +325,7 @@ export default {
 }
 
 .aiu-sec {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -400,7 +400,7 @@ export default {
   height: 16px;
   display: flex;
   gap: 4px;
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -419,7 +419,7 @@ export default {
   border: none;
   background: transparent;
   color: var(--text-2);
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   padding: 2px 10px;
   border-radius: 4px;
   cursor: pointer;
@@ -439,7 +439,7 @@ export default {
   align-items: center;
   justify-content: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 
 /* 窄长方形（三分之一屏）：指标 2×2 */
@@ -448,7 +448,7 @@ export default {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .aiu-m b {
-    font-size: 19px;
+    font-size: calc(19px * var(--fs-scale));
   }
   .lg {
     display: none;
@@ -458,10 +458,10 @@ export default {
 /* 矮长方形（全屏）：数字再大一点 */
 @container (min-width: 780px) {
   .aiu-m b {
-    font-size: 19px;
+    font-size: calc(19px * var(--fs-scale));
   }
   .m-sub {
-    font-size: 11px;
+    font-size: calc(11px * var(--fs-scale));
   }
 }
 </style>

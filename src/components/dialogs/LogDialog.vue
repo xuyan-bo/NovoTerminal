@@ -281,7 +281,7 @@ export default {
   text-align: center;
   font-weight: 600;
   border-radius: 3px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   line-height: 16px;
 }
 .log-level.lv-error {

@@ -2,6 +2,7 @@
 
 import { ref } from 'vue';
 import { UI_FONTS } from './constants';
+import { applyAppearance } from './lib/appearance';
 import zhLocale from 'element-plus/es/locale/lang/zh-cn';
 import enLocale from 'element-plus/es/locale/lang/en';
 
@@ -75,6 +76,8 @@ export function applySettings(settings) {
   applyTheme(settings.theme || 'system');
   setLocale(settings.lang || 'zh');
   applyFont(settings.font || 'default');
+  // 主题色、背景预设、不透明度、背景图与主题同一条路径落地，避免各窗口各贴一半
+  applyAppearance(settings);
   // In Electron the main process owns real zoom; CSS zoom only approximates it in browser preview
   if (!window.novoTerminal) {
     const z = Number(settings.zoom) || 100;

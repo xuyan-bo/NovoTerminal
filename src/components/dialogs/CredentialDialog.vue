@@ -592,7 +592,7 @@ export default {
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--text-2);
-  font-size: 13px;
+  font-size: calc(13px * var(--fs-scale));
 }
 .el-button.ibtn + .el-button.ibtn {
   margin-left: 0;
@@ -675,7 +675,7 @@ html.theme-light .cred-card:hover {
   display: inline-flex;
   color: var(--text-3);
   cursor: grab;
-  font-size: 15px;
+  font-size: calc(15px * var(--fs-scale));
 }
 .card-grip:active {
   cursor: grabbing;
@@ -691,7 +691,7 @@ html.theme-light .cred-card:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
+  font-size: calc(15px * var(--fs-scale));
   background: var(--accent-soft);
   color: var(--accent);
 }
@@ -718,7 +718,7 @@ html.theme-light .cred-card:hover {
   min-width: 0;
 }
 .card-title {
-  font-size: 14px;
+  font-size: calc(14px * var(--fs-scale));
   font-weight: 600;
   line-height: 1.3;
   color: var(--text);
@@ -736,7 +736,7 @@ html.theme-light .cred-card:hover {
   align-items: center;
   gap: 18px;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 .card-user {
   display: inline-flex;
@@ -747,7 +747,7 @@ html.theme-light .cred-card:hover {
   max-width: 40%;
 }
 .card-user .el-icon {
-  font-size: 13px;
+  font-size: calc(13px * var(--fs-scale));
   color: var(--text-3);
 }
 .card-user span {
@@ -767,12 +767,12 @@ html.theme-light .cred-card:hover {
   align-items: center;
   gap: 6px;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .card-time .el-icon {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 .card-acts {
   display: flex;
@@ -813,7 +813,7 @@ html.theme-light .card-confirm {
 .card-confirm .confirm-text {
   flex: 1;
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   line-height: 1.4;
 }
 .card-confirm .confirm-acts {
@@ -829,10 +829,10 @@ html.theme-light .card-confirm {
   justify-content: center;
   gap: 10px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 .cred-empty .el-icon {
-  font-size: 42px;
+  font-size: calc(42px * var(--fs-scale));
 }
 
 .cred-pick + .el-textarea {

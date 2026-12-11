@@ -472,6 +472,6 @@ export default {
   cursor: pointer;
 }
 .gear-icon {
-  font-size: 16px;
+  font-size: calc(16px * var(--fs-scale));
 }
 </style>

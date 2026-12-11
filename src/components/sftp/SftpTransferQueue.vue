@@ -269,7 +269,7 @@ export default {
 }
 .tasks-head {
   padding: 8px 2px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   color: var(--text-2);
   flex: 0 0 auto;
@@ -282,7 +282,7 @@ export default {
   line-height: 34px;
   border-bottom: 1px solid var(--el-border-color);
   background: var(--el-fill-color-light);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   font-weight: 500;
   color: var(--el-text-color-regular);
   box-sizing: border-box;
@@ -335,7 +335,7 @@ export default {
   height: 40px;
   border-bottom: 1px solid var(--el-border-color-lighter);
   box-sizing: border-box;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--el-text-color-regular);
   will-change: transform;
 }
@@ -400,7 +400,7 @@ export default {
 }
 .folder-count {
   color: var(--text-3);
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   flex: 0 0 auto;
   margin-left: 4px;
 }
@@ -427,13 +427,13 @@ export default {
 }
 .prog-num {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   min-width: 36px;
   text-align: right;
 }
 .err-line {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: #f56c6c;
   overflow: hidden;
   text-overflow: ellipsis;

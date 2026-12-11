@@ -38,7 +38,7 @@
 <script>
 import { store, findAsset, enabledMethods, connectAsset, connectionErrorMessage, removeRecent } from '../../store';
 import { protocolLabel } from '../../protocols';
-import { assetIcon, assetIconGlyph, RECENT_LIMIT_DEFAULT, RECENT_LIMIT_MAX } from '../../constants';
+import { assetIcon, assetIconGlyph, RECENT_LIMIT } from '../../constants';
 import { formatTime } from '../../i18n';
 
 export default {
@@ -54,8 +54,7 @@ export default {
       return store.snapshot.recent || [];
     },
     recentLimit() {
-      const n = Number((store.snapshot.settings || {}).recentLimit);
-      return n > 0 ? Math.min(RECENT_LIMIT_MAX, Math.floor(n)) : RECENT_LIMIT_DEFAULT;
+      return RECENT_LIMIT;
     },
     /** 名称、主机、端口都取资产现值，连接当时存下的快照会随改名、改端口一起过期 */
     recentRows() {
@@ -174,7 +173,7 @@ export default {
 }
 
 .ri-name {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -182,7 +181,7 @@ export default {
 }
 
 .ri-sub {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -191,7 +190,7 @@ export default {
 
 .ri-time {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -241,7 +240,7 @@ export default {
 
 .recent-foot {
   padding: 8px 0 2px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   text-align: center;
 }
@@ -252,6 +251,6 @@ export default {
   align-items: center;
   justify-content: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 </style>

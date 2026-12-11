@@ -43,7 +43,6 @@ const protocols = loadModule('src/protocols.js');
 const constants = loadModule('src/constants.js', protocols);
 const translations = loadModule('src/i18n.js', { document: { documentElement: {} } }, ['dict']);
 const advancedComponent = readComponent('MethodAdvancedDialog.vue');
-const themeComponent = readComponent('SshThemeDialog.vue');
 
 function instantiate(options, initial = {}) {
   const instance = { ...options.data(), ...initial };
@@ -84,7 +83,6 @@ function harness({ methodId = 'ssh', advanced = {}, detail = false, update, refr
   const logs = [];
   const errors = [];
   const successes = [];
-  const emissions = [];
   const bindings = {
     ...constants, t: translations.t, store, window: { novoTerminal: { platform: 'win32' } },
     findAsset: () => hit,
@@ -104,7 +102,7 @@ function harness({ methodId = 'ssh', advanced = {}, detail = false, update, refr
   const options = evaluate(advancedComponent.script, advancedComponent.filename, bindings);
   const initial = {
     $message: { error: (message) => errors.push(message), success: (message) => successes.push(message) },
-    $emit: (...args) => emissions.push(args),
+    $emit: () => {},
     // The dialog only reaches for $refs/$nextTick to drive el-form visuals; empty refs skips that path
     $refs: {},
     $nextTick: () => Promise.resolve(),
@@ -112,13 +110,9 @@ function harness({ methodId = 'ssh', advanced = {}, detail = false, update, refr
   const dialog = instantiate(options, initial);
   dialog.loadForm();
   return {
-    dialog, options, store, writes, logs, errors, successes, emissions,
+    dialog, options, store, writes, logs, errors, successes,
     get hit() { return hit; },
     setHit(value) { hit = freeze(value); },
-    theme() {
-      const themeOptions = evaluate(themeComponent.script, themeComponent.filename, bindings);
-      return instantiate(themeOptions, { ...initial, assetId: 'offline-asset' });
-    },
   };
 }
 
@@ -330,7 +324,7 @@ test('validation translates at invocation time, with complete bilingual SSH text
   }
   const keys = constants.ADVANCED_FIELDS.ssh.flatMap((f) =>
     [f.labelKey, f.placeholderKey, f.hintKey, ...(f.options || []).map((o) => o.labelKey)].filter(Boolean));
-  keys.push('adv.ssh.keepAliveInvalid', 'adv.ssh.invalidOption', 'adv.ssh.privateKeyRequired', 'theme.boldUnsupported');
+  keys.push('adv.ssh.keepAliveInvalid', 'adv.ssh.invalidOption', 'adv.ssh.privateKeyRequired');
   for (const locale of ['zh', 'en']) {
     for (const key of keys) assert.equal(typeof translations.dict[locale][key], 'string', `${locale}: ${key}`);
     assert.equal(translations.dict[locale]['adv.rdp.mstscTip'], undefined);
@@ -426,24 +420,4 @@ test('xterm theme omits unsupported bold while preserving foreground/background/
   assert.equal(theme.brightWhite, colors.ansi[15]);
   resolved.ansi[0] = '#000001';
   assert.deepEqual(colors, before);
-  assert.ok(!themeComponent.template.includes('form.bold'));
-});
-
-test('theme reset/save preserves legacy bold data and other advanced settings without applying it', async () => {
-  const h = harness({ advanced: { keepAlive: 75, colors: { foreground: '#123456', bold: '#654321', extra: 'legacy' } } });
-  const theme = h.theme();
-  theme.open();
-  assert.equal(theme.form.foreground, '#123456');
-  assert.ok(!theme.basicRows.some((row) => row.key === 'bold'));
-  theme.reset();
-  assert.equal(h.writes.length, 0);
-  await theme.confirm();
-  const advanced = h.writes[0].payload.methods.ssh.advanced;
-  assert.equal(advanced.keepAlive, 75);
-  assert.equal(advanced.colors.bold, '#654321');
-  assert.equal(advanced.colors.extra, 'legacy');
-  assert.equal(advanced.colors.foreground, constants.SSH_THEME_DEFAULT.foreground);
-  assert.equal(constants.sshThemeToXterm(advanced.colors).bold, undefined);
-  assert.equal(h.hit.asset.methods.ssh.advanced.colors.foreground, '#123456');
-  assert.equal(h.emissions[0][0], 'saved');
 });

@@ -233,7 +233,7 @@ export default {
   justify-content: center;
   color: var(--think);
 }
-.ai-sel-title { font-size: 13px; font-weight: 600; }
+.ai-sel-title { font-size: calc(13px * var(--fs-scale)); font-weight: 600; }
 .ai-sel-close {
   margin-left: auto;
   width: 24px;
@@ -246,7 +246,7 @@ export default {
   color: var(--text-3);
 }
 .ai-sel-close:hover { background: var(--bg-hover); color: var(--text); }
-.ai-sel-close .el-icon { font-size: 13px; }
+.ai-sel-close .el-icon { font-size: calc(13px * var(--fs-scale)); }
 .ai-sel-quote {
   flex: 0 0 auto;
   max-height: 92px;
@@ -256,7 +256,7 @@ export default {
   background: var(--bg-panel);
   border-radius: 0 6px 6px 0;
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   line-height: 1.6;
   color: var(--text-2);
   white-space: pre-wrap;
@@ -272,7 +272,7 @@ export default {
   min-height: 0;
   padding: 12px;
   overflow: auto;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
   line-height: 1.75;
   color: var(--text);
   white-space: pre-wrap;
@@ -282,7 +282,7 @@ export default {
 .ai-sel-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .ai-sel-body::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
 .ai-sel-body::-webkit-scrollbar-track { background: transparent; }
-.ai-sel-loading { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 12px; }
+.ai-sel-loading { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: calc(12px * var(--fs-scale)); }
 .ai-sel-spinner {
   width: 15px;
   height: 15px;
@@ -311,7 +311,7 @@ export default {
   animation: ai-sel-blink 0.9s steps(1) infinite;
 }
 @keyframes ai-sel-blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
-.ai-sel-error { margin-top: 8px; color: var(--danger); font-size: 12px; }
+.ai-sel-error { margin-top: 8px; color: var(--danger); font-size: calc(12px * var(--fs-scale)); }
 .ai-sel-resize {
   position: absolute;
   right: 0;

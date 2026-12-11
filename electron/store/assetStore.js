@@ -9,8 +9,7 @@ function newId(prefix) {
   return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
 }
 
-const RECENT_LIMIT_DEFAULT = 20;
-const RECENT_LIMIT_MAX = 100;
+const RECENT_LIMIT = 50;
 const LOG_TOTAL_DEFAULT_MB = 20;
 const LOG_TOTAL_MIN_MB = 10;
 const LOG_TOTAL_MAX_MB = 200;
@@ -192,7 +191,16 @@ function defaultData() {
       fileEditor: defaultFileEditor(),
       // 用户勾选「忽略此版本」后记住的发行版标签；同版本不再提示更新
       skippedUpdateVersion: '',
-      recentLimit: RECENT_LIMIT_DEFAULT,
+      autoLaunch: false,
+      // 外观：背景预设、主题色、背景图片文件名、应用内不透明度
+      bgPreset: '',
+      bgCustom: '',
+      accentColor: '',
+      bgImage: '',
+      fontSize: 'normal',
+      uiOpacity: 1,
+      // 终端配色全局统一：内置方案 id 或 custom + 自定义配色
+      terminalTheme: { id: 'xshell', custom: null },
       logTotalMb: LOG_TOTAL_DEFAULT_MB,
       // AI 助手配置：结构与取值范围由 electron/ai/aiSettings.js 收敛，这里只给持久化默认值
       ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
@@ -946,11 +954,9 @@ class AssetStore {
     return this.snapshot();
   }
 
-  /** 最近连接上限：设置值越界或缺失都回落到默认 20。 */
+  /** 最近连接固定保留 50 条，不再开放设置 */
   recentCap() {
-    const n = Number(this.data.settings && this.data.settings.recentLimit);
-    if (!Number.isFinite(n) || n <= 0) return RECENT_LIMIT_DEFAULT;
-    return Math.min(RECENT_LIMIT_MAX, Math.floor(n));
+    return RECENT_LIMIT;
   }
 
   pushRecent(asset, method) {
@@ -996,10 +1002,18 @@ class AssetStore {
     return path.join(path.dirname(this.file), 'logs');
   }
 
+  /** 背景图片放在数据目录下，跟「存储位置」一起搬，不进设置文件本体 */
+  backgroundsDir() {
+    const dir = path.join(path.dirname(this.file), 'backgrounds');
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (_) {}
+    return dir;
+  }
+
   /** 存储位置不在这里改：换路径必须走主进程的 switchDataPath，它同时搬日志与 AI 会话目录 */
   updateSettings(patch) {
     this.data.settings = Object.assign({}, this.data.settings, patch);
-    if ('recentLimit' in patch) this.data.recent = (this.data.recent || []).slice(0, this.recentCap());
     this.persist();
     return this.snapshot().settings;
   }
@@ -1039,8 +1053,7 @@ module.exports = {
   AssetStore,
   authKindsFor,
   CREDENTIAL_SECRET_MAX,
-  RECENT_LIMIT_DEFAULT,
-  RECENT_LIMIT_MAX,
+  RECENT_LIMIT,
   LOG_TOTAL_DEFAULT_MB,
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,

@@ -347,7 +347,7 @@ export default {
 }
 
 .os-badge {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 4px;
@@ -358,7 +358,7 @@ export default {
 .sys-main {
   flex: 1;
   min-width: 0;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -367,7 +367,7 @@ export default {
 
 .uptime-hero {
   margin: 6px 0;
-  font-size: 21px;
+  font-size: calc(21px * var(--fs-scale));
   font-weight: 700;
   line-height: 1.2;
   color: var(--text);
@@ -376,7 +376,7 @@ export default {
 
 .uptime-lbl {
   margin-right: 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   font-weight: 500;
   color: var(--text-3);
   letter-spacing: 0;
@@ -393,7 +393,7 @@ export default {
   align-items: baseline;
   gap: 6px;
   min-width: 0;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 
 .sys-kv .k {
@@ -442,7 +442,7 @@ export default {
 
 .sec-name {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
 }
@@ -450,7 +450,7 @@ export default {
 .sec-badge {
   margin-left: auto;
   min-width: 0;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;

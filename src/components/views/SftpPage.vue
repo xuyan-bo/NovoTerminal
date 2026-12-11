@@ -1243,7 +1243,7 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-3);
 }
 .sftp-session-error {
@@ -1258,7 +1258,7 @@ export default {
   background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
 }
 .sftp-session-error .err-text {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: #f56c6c;
   max-width: 70%;
   text-align: center;
@@ -1313,13 +1313,13 @@ export default {
 .conn-host {
   margin-left: 6px;
   font-weight: 400;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
 }
 .conn-tag {
   margin-left: 8px;
   font-weight: 400;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
 }
 .conn-tag.ready {
@@ -1335,7 +1335,7 @@ export default {
   position: fixed;
   z-index: 3000;
   min-width: 120px;
-  background: var(--bg-elevated, #1c2430);
+  background: var(--bg-elevated-solid, #1c2430);
   border: 1px solid var(--border, #2a3544);
   border-radius: 6px;
   padding: 4px 0;
@@ -1346,7 +1346,7 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 7px 14px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   cursor: pointer;
 }

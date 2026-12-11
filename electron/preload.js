@@ -41,6 +41,11 @@ const api = {
   updateSettings: (patch) => ipcRenderer.invoke('store:update-settings', patch),
   /** 设置页的主题预览：只切外观不落盘，取消时再用已保存的值调一次 */
   previewTheme: (theme) => ipcRenderer.invoke('theme:preview', theme),
+  /** 外观预览：主题色/背景预设/不透明度/背景图一起预览，payload = { theme, appearance } */
+  previewAppearance: (payload) => ipcRenderer.invoke('theme:preview', payload),
+  /** 背景图上传：渲染端把文件字节传过来，主进程写入数据目录并返回文件名 */
+  uploadBackgroundImage: (payload) => ipcRenderer.invoke('appearance:upload-bg-image', payload),
+  clearBackgroundImage: () => ipcRenderer.invoke('appearance:clear-bg-image'),
   onThemeChanged: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('theme:changed', handler);

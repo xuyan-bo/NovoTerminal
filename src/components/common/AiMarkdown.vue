@@ -142,16 +142,16 @@ export default {
   line-height: 1.6;
 }
 .md-h1 {
-  font-size: 14.5px;
+  font-size: calc(14.5px * var(--fs-scale));
 }
 .md-h2 {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--fs-scale));
 }
 .md-h3,
 .md-h4,
 .md-h5,
 .md-h6 {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
 }
 .md:first-child .md-h:first-child {
   margin-top: 0;
@@ -186,7 +186,7 @@ export default {
   border: 1px solid var(--border);
   border-radius: 6px;
   font-family: Consolas, "Courier New", monospace;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   line-height: 1.6;
   white-space: pre;
   overflow-x: auto;
@@ -209,7 +209,7 @@ export default {
   width: 100%;
   margin: 0 0 7px;
   border-collapse: collapse;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   table-layout: auto;
 }
 .md-table th,
@@ -249,7 +249,7 @@ export default {
 }
 .md code.md-i-code {
   font-family: Consolas, "Courier New", monospace;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   padding: 0 4px;
   border-radius: 3px;
   background: var(--bg-elevated);

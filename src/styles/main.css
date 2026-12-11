@@ -3,6 +3,11 @@
   --bg-app: #0f1419;
   --bg-panel: #151b23;
   --bg-elevated: #1c2430;
+  /* 浮层专用：始终不透明。这里要给出默认值，否则脚本还没跑或变量缺失时
+     弹窗会回落到带透明度的 --bg-panel，看起来像被全局不透明度控制了 */
+  --bg-app-solid: #0f1419;
+  --bg-panel-solid: #151b23;
+  --bg-elevated-solid: #1c2430;
   --bg-hover: #243041;
   --border: #2a3544;
   --text: #e6edf3;
@@ -18,16 +23,27 @@
   --linux: #34d399;
   --think: #b48af0;
   --think-soft: rgba(180, 138, 240, 0.12);
+  /* 界面字体缩放：所有 font-size 都乘这个系数，布局与图标尺寸不变 */
+  --fs-scale: 1;
+  /* 正文字重：默认 400，「加粗」档由脚本改成 600 */
+  --fs-weight: 400;
+  --el-font-size-extra-large: calc(20px * var(--fs-scale));
+  --el-font-size-large: calc(18px * var(--fs-scale));
+  --el-font-size-medium: calc(16px * var(--fs-scale));
+  --el-font-size-base: calc(14px * var(--fs-scale));
+  --el-font-size-small: calc(13px * var(--fs-scale));
+  --el-font-size-extra-small: calc(12px * var(--fs-scale));
 }
 
-html.theme-light,
-html.theme-light body,
-html.theme-light .app-root,
-#app.theme-light,
-#app.theme-light body {
+/* 浅色 token 只挂在 html 上：若同时声明在 body/.app-root 上，
+   会盖掉 applyAppearance 写在 html 内联样式里的半透明背景色，导致不透明度失效 */
+html.theme-light {
   --bg-app: #f5f7fa;
   --bg-panel: #ffffff;
   --bg-elevated: #f0f3f8;
+  --bg-app-solid: #f5f7fa;
+  --bg-panel-solid: #ffffff;
+  --bg-elevated-solid: #f0f3f8;
   --bg-hover: #e8eef6;
   --border: #dcdfe6;
   --text: #303133;
@@ -99,14 +115,14 @@ html.theme-light {
 }
 
 html.theme-light,
-html.theme-light body {
-  background: var(--bg-app);
+html.theme-light body {  background: var(--bg-app);
   color: var(--text);
 }
 
 html.theme-light .el-dialog,
 html.theme-light .el-message-box {
-  background: var(--bg-panel) !important;
+  /* 用不透明版本：弹窗不跟全局不透明度走 */
+  background: var(--bg-panel-solid) !important;
 }
 
 * {
@@ -126,7 +142,37 @@ body {
   font-family: var(--app-font, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif);
   background: var(--bg-app);
   color: var(--text);
-  font-size: 13px;
+  font-size: calc(13px * var(--fs-scale));
+  /* 正文字重跟随字体档位：「加粗」档只提字重，不放大字号 */
+  font-weight: var(--fs-weight, 400);
+}
+
+/* 背景图片铺在最底层；面板背景留了透明度时才会透出来 */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background-image: var(--app-bg-image, none);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+/* 有背景图时，根容器不能再刷一层不透明底色，否则会把图片挡住 */
+html.has-bg-image body,
+html.has-bg-image .app-root {
+  background: transparent;
+}
+
+/* 下拉/气泡等浮层同样用不透明底色；弹窗本身在 .el-dialog 规则里已经处理 */
+.el-popover.el-popper,
+.el-popper.is-light,
+.el-select-dropdown,
+.el-dropdown-menu,
+.el-picker-panel {
+  background-color: var(--bg-elevated-solid, var(--bg-elevated)) !important;
 }
 
 button {
@@ -150,7 +196,8 @@ button {
 }
 
 .el-dialog {
-  background: var(--bg-elevated) !important;
+  /* 不透明底色：否则全局不透明度会把弹窗一起调透 */
+  background: var(--bg-elevated-solid) !important;
   border: 1px solid var(--border);
   margin: 0 !important;
   max-height: calc(100vh - 40px);
@@ -312,14 +359,14 @@ button {
   align-items: center;
   gap: 8px;
   padding-right: 28px;
-  font-size: 18px;
+  font-size: calc(18px * var(--fs-scale));
   line-height: 24px;
   color: var(--text);
 }
 
 .dlg-icon {
   color: var(--accent);
-  font-size: 16px;
+  font-size: calc(16px * var(--fs-scale));
 }
 
 .el-dialog__header {
@@ -578,7 +625,7 @@ button {
 .tn-folder {
   color: var(--text-2);
   font-weight: 600;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 
 .tn-folder .tn-label {
@@ -586,7 +633,7 @@ button {
 }
 
 .tn-asset {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
 }
 
 .cdot {
@@ -619,7 +666,7 @@ button {
 }
 
 .tn-host {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   font-family: Consolas, monospace;
   white-space: nowrap;
@@ -637,7 +684,7 @@ button {
 
 .tn-pills .pill {
   flex: 0 0 auto;
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--fs-scale));
   padding: 0 4px;
   border-radius: 7px;
   line-height: 12px;
@@ -647,7 +694,7 @@ button {
   padding: 24px 12px;
   text-align: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   line-height: 1.7;
 }
 
@@ -675,7 +722,7 @@ button {
 }
 
 .pill {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   padding: 1px 6px;
   border-radius: 8px;
   background: var(--bg-elevated);
@@ -747,7 +794,7 @@ button {
   justify-content: center;
   background: transparent;
   color: var(--text-3);
-  font-size: 14px;
+  font-size: calc(14px * var(--fs-scale));
   line-height: 1;
   cursor: pointer;
 }
@@ -765,7 +812,7 @@ button {
 
 .tab-toggle {
   width: 32px;
-  font-size: 16px;
+  font-size: calc(16px * var(--fs-scale));
 }
 
 .tabbar-wrap {
@@ -799,7 +846,7 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   border-radius: 6px 6px 0 0;
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
@@ -897,7 +944,7 @@ button {
   display: flex;
   align-items: center;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   border-bottom: 1px dashed var(--accent);
   white-space: nowrap;
@@ -1006,7 +1053,7 @@ button {
 }
 
 .dash-card h3 {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   font-weight: 600;
   margin-bottom: 12px;
@@ -1018,7 +1065,7 @@ button {
 
 .dash-card h3 .tag {
   margin-left: auto;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   padding: 1px 7px;
   border-radius: 8px;
   background: var(--bg-elevated);
@@ -1036,14 +1083,14 @@ button {
 }
 
 .stat-big .num {
-  font-size: 36px;
+  font-size: calc(36px * var(--fs-scale));
   font-weight: 700;
   line-height: 1;
   font-family: Consolas, monospace;
 }
 
 .stat-big .unit {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   padding-bottom: 4px;
 }
@@ -1072,7 +1119,7 @@ button {
   border-radius: 6px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   color: var(--text-2);
 }
 
@@ -1105,7 +1152,7 @@ button {
   align-items: center;
   gap: 6px;
   padding: 1px 0;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -1158,7 +1205,7 @@ button {
 
 .recent-foot {
   padding: 10px 2px 2px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   opacity: 0.75;
   text-align: center;
@@ -1221,12 +1268,12 @@ button {
 }
 
 .recent-delete-btn .el-icon {
-  font-size: 14px;
+  font-size: calc(14px * var(--fs-scale));
   line-height: 1;
 }
 
 .recent-item .ri-name {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
   font-weight: 550;
   white-space: nowrap;
   overflow: hidden;
@@ -1234,7 +1281,7 @@ button {
 }
 
 .recent-item .ri-sub {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-3);
   font-family: Consolas, monospace;
   white-space: nowrap;
@@ -1244,7 +1291,7 @@ button {
 
 .recent-item .ri-time {
   margin-left: auto;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   flex-shrink: 0;
 }
@@ -1255,7 +1302,7 @@ button {
   align-items: center;
   justify-content: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   text-align: center;
 }
 
@@ -1300,7 +1347,7 @@ button {
 }
 
 .set-row .lab {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
   color: var(--text-2);
   text-align: right;
 }
@@ -1321,7 +1368,7 @@ button {
   border-radius: 6px;
   background: var(--bg-app);
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
 }
 
@@ -1342,7 +1389,7 @@ button {
 }
 
 .about-box .meta {
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs-scale));
   color: var(--text-2);
   line-height: 1.65;
 }
@@ -1369,7 +1416,8 @@ button {
   position: fixed;
   z-index: 3000;
   min-width: 150px;
-  background: var(--bg-elevated);
+  /* 右键菜单是浮层，不跟随全局透明度 */
+  background: var(--bg-elevated-solid);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 4px;
@@ -1387,7 +1435,7 @@ button {
   gap: 8px;
   padding: 7px 10px;
   border-radius: 4px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
   cursor: pointer;
 }
 
@@ -1399,7 +1447,7 @@ button {
   flex: 0 0 auto;
   width: 16px;
   text-align: center;
-  font-size: 14px;
+  font-size: calc(14px * var(--fs-scale));
   color: var(--text-2);
 }
 
@@ -1434,13 +1482,13 @@ button {
 }
 
 .ctx-title {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
   padding: 6px 10px 4px;
 }
 
 .hint {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -1451,5 +1499,5 @@ button {
   background: rgba(103, 194, 58, 0.1);
   border: 1px solid rgba(103, 194, 58, 0.35);
   color: var(--success);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }

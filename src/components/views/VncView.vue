@@ -542,7 +542,7 @@ export default {
 }
 .vnc-meta {
   font-family: Consolas, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2, #9aa7b8);
   flex: 1;
   overflow: hidden;
@@ -550,7 +550,7 @@ export default {
   white-space: nowrap;
 }
 .vnc-status {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3, #6b7789);
   white-space: nowrap;
 }
@@ -591,7 +591,7 @@ export default {
   background: rgba(20, 28, 38, 0.92);
   border: 1px solid var(--border, #2a3544);
   color: var(--text-2, #9aa7b8);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   pointer-events: none;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
@@ -602,7 +602,7 @@ export default {
   border: 1px solid #3a4657;
   color: #d7dde8;
   font-family: Consolas, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 .fs-hint-enter-active,
 .fs-hint-leave-active {

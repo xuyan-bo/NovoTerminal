@@ -209,7 +209,7 @@ export default {
   gap: 8px;
 }
 .bk-label {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
 }
 .bk-gap {
@@ -235,7 +235,7 @@ export default {
 .bk-file-name {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;

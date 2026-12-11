@@ -50,7 +50,7 @@ function harness() {
     async sshWriteBinary(id, value) { sent.push({ id, value, binary: true }); return true; },
   };
   const options = component('TerminalView.vue', {
-    api, store: { tabs: [] }, t: (key) => key, SshThemeDialog: {},
+    api, store: { tabs: [] }, t: (key) => key,
     createFullscreenMixin: () => ({}),
     refresh: async () => { refreshed += 1; },
     unwrap: (result) => {

@@ -243,7 +243,7 @@ export default {
   flex: 0 0 auto;
 }
 .panel-title {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   color: var(--text-2);
 }
@@ -288,7 +288,7 @@ export default {
   grid-template-columns: 1fr 90px 150px;
   gap: 6px;
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   align-items: center;
 }
 .file-head {
@@ -313,7 +313,7 @@ export default {
   color: var(--accent);
 }
 .sort-ico {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   opacity: 0.45;
 }
 .file-head span.sort-on .sort-ico {

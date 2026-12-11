@@ -299,7 +299,7 @@ export default {
 }
 
 .stat-big .num {
-  font-size: 28px;
+  font-size: calc(28px * var(--fs-scale));
   font-weight: 700;
   color: var(--text);
   font-family: Consolas, monospace;
@@ -307,7 +307,7 @@ export default {
 }
 
 .stat-big .unit {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -333,7 +333,7 @@ export default {
   padding: 3px 7px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -351,7 +351,7 @@ export default {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   padding: 2px 0;
 }
 

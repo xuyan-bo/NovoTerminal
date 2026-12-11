@@ -188,7 +188,7 @@ export default {
 .update-notes-title {
   margin: 14px 0 6px;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 .update-notes {
   max-height: 240px;
@@ -208,7 +208,7 @@ export default {
 .update-progress-text {
   margin-top: 6px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   line-height: 1.5;
 }
 .update-footer {

@@ -36,20 +36,11 @@
           @submit.prevent
         >
         <div v-show="activeMenu === 'general'" class="set-section">
+          <el-form-item :label="$t('settings.autoLaunch')">
+            <el-switch v-model="form.autoLaunch" />
+          </el-form-item>
           <el-form-item :label="$t('settings.autoUpdateCheck')">
             <el-switch v-model="form.autoUpdateCheck" />
-          </el-form-item>
-          <el-form-item :label="$t('settings.theme')" prop="theme">
-            <div class="theme-picks">
-              <button
-                v-for="th in themes"
-                :key="th.id"
-                type="button"
-                class="theme-pick"
-                :class="{ on: form.theme === th.id }"
-                @click="onTheme(th.id)"
-              >{{ $t('settings.theme.' + th.id) }}</button>
-            </div>
           </el-form-item>
           <el-form-item :label="$t('settings.lang')" prop="lang">
             <div class="theme-picks">
@@ -67,46 +58,12 @@
               >English</button>
             </div>
           </el-form-item>
-          <el-form-item :label="$t('settings.zoom')">
-            <div class="zoom-row">
-              <el-slider v-model="form.zoom" :min="50" :max="200" :step="10" />
-              <span class="zoom-val">{{ form.zoom }}%</span>
-            </div>
-          </el-form-item>
-          <el-form-item :label="$t('settings.font')">
-            <el-select v-model="form.font" style="width: 100%; max-width: 240px" @change="onFont">
-              <el-option
-                v-for="f in fonts"
-                :key="f.id"
-                :label="$t('settings.font.' + f.id)"
-                :value="f.id"
-              />
-            </el-select>
-          </el-form-item>
           <el-form-item :label="$t('settings.closeAction')">
-            <el-radio-group v-model="form.closeAction">
+            <el-radio-group v-model="form.closeAction" class="radio-row">
               <el-radio value="ask">{{ $t('settings.closeActionAsk') }}</el-radio>
               <el-radio value="minimize">{{ $t('settings.closeActionMin') }}</el-radio>
               <el-radio value="quit">{{ $t('settings.closeActionQuit') }}</el-radio>
             </el-radio-group>
-          </el-form-item>
-        </div>
-
-        <div v-show="activeMenu === 'data'" class="set-section">
-          <el-form-item>
-            <template #label>
-              {{ $t('settings.recentLimit') }}
-              <el-tooltip :content="$t('settings.recentLimitTip')" placement="top">
-                <el-icon><InfoFilled /></el-icon>
-              </el-tooltip>
-            </template>
-            <el-input-number
-              v-model="form.recentLimit"
-              :min="1"
-              :max="RECENT_LIMIT_MAX"
-              :step="1"
-              controls-position="right"
-            />
           </el-form-item>
           <el-form-item>
             <template #label>
@@ -123,13 +80,7 @@
               controls-position="right"
             />
           </el-form-item>
-          <el-form-item>
-            <template #label>
-              {{ $t('settings.dataPath') }}
-              <el-tooltip :content="$t('settings.dataPathTip')" placement="top">
-                <el-icon><InfoFilled /></el-icon>
-              </el-tooltip>
-            </template>
+          <el-form-item :label="$t('settings.dataPath')">
             <div class="path-row">
               <el-input v-model="form.dataPath" readonly />
               <el-button :loading="browsing" @click="browse">{{ $t('settings.browse') }}</el-button>
@@ -153,12 +104,189 @@
           </el-form-item>
         </div>
 
+        <div v-show="activeMenu === 'personalize'" class="set-section">
+          <el-form-item :label="$t('settings.theme')" prop="theme">
+            <div class="theme-picks">
+              <button
+                v-for="th in themes"
+                :key="th.id"
+                type="button"
+                class="theme-pick"
+                :class="{ on: form.theme === th.id }"
+                @click="onTheme(th.id)"
+              >{{ $t('settings.theme.' + th.id) }}</button>
+            </div>
+          </el-form-item>
+          <el-form-item :label="$t('settings.zoom')">
+            <div class="zoom-row">
+              <el-slider v-model="form.zoom" :min="50" :max="200" :step="10" />
+              <span class="zoom-val">{{ form.zoom }}%</span>
+            </div>
+          </el-form-item>
+          <el-form-item :label="$t('settings.font')">
+            <el-select v-model="form.font" style="width: 100%; max-width: 240px" @change="onFont">
+              <el-option
+                v-for="f in fonts"
+                :key="f.id"
+                :label="$t('settings.font.' + f.id)"
+                :value="f.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="$t('settings.fontSize')">
+            <el-radio-group v-model="form.fontSize" class="radio-row" @change="onFontSize">
+              <el-radio value="normal">{{ $t('settings.fontSizeNormal') }}</el-radio>
+              <el-radio value="large">{{ $t('settings.fontSizeLarge') }}</el-radio>
+              <el-radio value="bold">{{ $t('settings.fontSizeBold') }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
+
+          <el-form-item :label="$t('settings.accent')">
+            <div class="accent-row">
+              <button
+                v-for="c in accentPresets"
+                :key="c"
+                type="button"
+                class="accent-dot"
+                :class="{ on: (form.accentColor || '').toLowerCase() === c }"
+                :style="{ background: c }"
+                :title="c"
+                @click="onAccent(c)"
+              ></button>
+              <el-color-picker
+                v-model="form.accentColor"
+                size="small"
+                :predefine="accentPresets"
+                @change="onAccent"
+              />
+            </div>
+          </el-form-item>
+
+          <el-form-item :label="$t('settings.bgColor')">
+            <div class="bg-grid">
+              <button
+                v-for="p in visiblePresets"
+                :key="p.id"
+                type="button"
+                class="bg-cell"
+                :class="{ on: currentPresetId === p.id }"
+                :title="presetName(p)"
+                @click="onBgPreset(p.id)"
+              >
+                <span class="bg-swatch" :style="{ background: p.bgApp, borderColor: p.border }">
+                  <span class="bg-swatch-inner" :style="{ background: p.bgPanel }"></span>
+                </span>
+                <span class="bg-name">{{ presetName(p) }}</span>
+              </button>
+              <div class="bg-cell bg-cell-custom" :class="{ on: form.bgPreset === 'custom' }">
+                <span class="bg-swatch" :style="{ background: form.bgCustom || '#151b23' }">
+                  <el-color-picker
+                    v-model="form.bgCustom"
+                    size="small"
+                    :predefine="bgCustomPredefine"
+                    @change="onBgCustom"
+                  />
+                </span>
+                <span class="bg-name">{{ $t('settings.bgCustom') }}</span>
+              </div>
+            </div>
+          </el-form-item>
+
+          <el-form-item :label="$t('settings.uiOpacity')">
+            <div class="zoom-row">
+              <el-slider
+                v-model="form.uiOpacity"
+                :min="UI_OPACITY_MIN"
+                :max="1"
+                :step="0.01"
+                @input="onAppearanceInput"
+              />
+              <span class="zoom-val">{{ Math.round(form.uiOpacity * 100) }}%</span>
+            </div>
+          </el-form-item>
+
+          <el-form-item :label="$t('settings.bgImage')">
+            <el-upload
+              v-model:file-list="bgFileList"
+              class="bg-uploader"
+              :class="{ 'bg-uploader-filled': !!form.bgImage }"
+              list-type="picture-card"
+              :limit="1"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+              :before-upload="beforeBgUpload"
+              :http-request="uploadBgImage"
+              :on-preview="openBgViewer"
+              :on-remove="clearBgImage"
+            >
+              <el-icon><Plus /></el-icon>
+            </el-upload>
+            <el-image-viewer
+              v-if="bgViewerVisible"
+              :url-list="[bgImageSrc]"
+              hide-on-click-modal
+              @close="bgViewerVisible = false"
+            />
+          </el-form-item>
+
+          <el-form-item :label="$t('settings.terminalTheme')">
+            <div class="term-list">
+              <div
+                class="term-item term-item-custom"
+                :class="{ on: form.terminalTheme.id === 'custom' }"
+                role="button"
+                tabindex="0"
+                @click="openTerminalCustom"
+                @keydown.enter.prevent="openTerminalCustom"
+              >
+                <span v-if="customTheme" class="term-preview" :style="{ background: customTheme.background }">
+                  <span
+                    v-for="(c, i) in customTheme.ansi"
+                    :key="i"
+                    class="term-chip"
+                    :style="{ background: c }"
+                  ></span>
+                </span>
+                <span v-else class="term-preview term-preview-empty">
+                  <el-icon><EditPen /></el-icon>
+                </span>
+                <span class="term-name">
+                  {{ customTheme ? $t('settings.termCustom') : $t('settings.termCustomEmpty') }}
+                </span>
+                <span class="term-act">{{ customTheme ? $t('settings.termEdit') : $t('settings.termCreate') }}</span>
+              </div>
+
+              <div
+                v-for="tt in terminalThemes"
+                :key="tt.id"
+                class="term-item"
+                :class="{ on: form.terminalTheme.id === tt.id }"
+                role="button"
+                tabindex="0"
+                @click="onTerminalScheme(tt.id)"
+                @keydown.enter.prevent="onTerminalScheme(tt.id)"
+              >
+                <span class="term-preview" :style="{ background: tt.background }">
+                  <span
+                    v-for="(c, i) in tt.ansi"
+                    :key="i"
+                    class="term-chip"
+                    :style="{ background: c }"
+                  ></span>
+                </span>
+                <span class="term-name">{{ terminalThemeName(tt) }}</span>
+                <el-icon v-if="form.terminalTheme.id === tt.id" class="term-check"><Check /></el-icon>
+              </div>
+            </div>
+          </el-form-item>
+          <terminal-theme-dialog
+            v-model="termDialogVisible"
+            :colors="termDialogSeed"
+            @save="saveTerminalCustom"
+          />
+        </div>
+
         <div v-show="activeMenu === 'ai'" class="set-section">
-          <el-form-item>
-            <template #label>
-              {{ $t('settings.ai.enabled') }}
-              <el-tooltip :content="$t('settings.ai.enabledTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
-            </template>
+          <el-form-item :label="$t('settings.ai.enabled')">
             <el-switch v-model="ai.enabled" />
           </el-form-item>
 
@@ -167,10 +295,9 @@
               {{ $t('settings.ai.permission') }}
               <el-tooltip :content="$t('settings.ai.permissionTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
             </template>
-            <el-radio-group :model-value="ai.permission" @change="setAiPermission">
+            <el-radio-group :model-value="ai.permission" class="radio-row" @change="setAiPermission">
               <el-radio v-for="p in permissions" :key="p.id" :value="p.id">
                 {{ $t('ai.perm.' + p.id) }}
-                <el-tooltip :content="$t('ai.permDesc.' + p.id)" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
               </el-radio>
             </el-radio-group>
           </el-form-item>
@@ -181,25 +308,13 @@
             </template>
             <el-switch v-model="ai.readScreen" />
           </el-form-item>
-          <el-form-item>
-            <template #label>
-              {{ $t('settings.ai.temperature') }}
-              <el-tooltip :content="$t('settings.ai.temperatureTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
-            </template>
+          <el-form-item :label="$t('settings.ai.temperature')">
             <el-input-number v-model="ai.temperature" :min="AI_LIMITS.temperature[0]" :max="AI_LIMITS.temperature[1]" :step="0.1" :precision="1" controls-position="right" />
           </el-form-item>
-          <el-form-item>
-            <template #label>
-              {{ $t('settings.ai.timeout') }}
-              <el-tooltip :content="$t('settings.ai.timeoutTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
-            </template>
+          <el-form-item :label="$t('settings.ai.timeout')">
             <el-input-number v-model="ai.commandTimeoutSec" :min="AI_LIMITS.commandTimeoutSec[0]" :max="AI_LIMITS.commandTimeoutSec[1]" :step="10" controls-position="right" />
           </el-form-item>
-          <el-form-item>
-            <template #label>
-              {{ $t('settings.ai.turns') }}
-              <el-tooltip :content="$t('settings.ai.turnsTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
-            </template>
+          <el-form-item :label="$t('settings.ai.turns')">
             <el-input-number v-model="ai.maxTurns" :min="AI_LIMITS.maxTurns[0]" :max="AI_LIMITS.maxTurns[1]" controls-position="right" />
           </el-form-item>
 
@@ -357,11 +472,7 @@
             </div>
           </el-form-item>
 
-          <el-form-item>
-            <template #label>
-              {{ $t('settings.ai.search') }}
-              <el-tooltip :content="$t('settings.ai.searchTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
-            </template>
+          <el-form-item :label="$t('settings.ai.search')">
             <el-switch v-model="ai.search.enabled" />
           </el-form-item>
           <el-form-item v-if="ai.search.enabled">
@@ -723,7 +834,7 @@
     </el-dialog>
 
     <template #footer>
-      <span style="float:left;color:var(--text-3);font-size:11px;line-height:28px">
+      <span style="float:left;color:var(--text-3);font-size: calc(11px * var(--fs-scale));line-height:28px">
         {{ $t('settings.summary', { theme: themeLabel, lang: form.lang === 'zh' ? '中文' : 'English' }) }}
       </span>
       <el-button @click="visible = false">{{ $t('settings.cancel') }}</el-button>
@@ -739,7 +850,21 @@ import { store, api, unwrap, refresh, checkForUpdates, connectionErrorMessage } 
 import { shallowReactive } from 'vue';
 import { applyTheme, applyFont, setLocale, t } from '../../i18n';
 import {
+  BG_PRESETS,
+  ACCENT_PRESETS,
+  UI_OPACITY_MIN,
+  defaultPresetId,
+  findBgPreset,
+  buildCustomPreset,
+  systemPrefersLight,
+  backgroundImageSrc,
+  applyAppearance as applyAppearanceVars,
+} from '../../lib/appearance';
+import {
   UI_FONTS,
+  TERMINAL_THEMES,
+  SSH_THEME_DEFAULT,
+  resolveSshTheme,
   AI_PERMISSIONS,
   AI_DEFAULTS,
   AI_LIMITS,
@@ -750,8 +875,6 @@ import {
   AI_CONTEXT_PRESETS,
   AI_CTX_IN_PRESETS,
   AI_CTX_OUT_PRESETS,
-  RECENT_LIMIT_DEFAULT,
-  RECENT_LIMIT_MAX,
   LOG_TOTAL_DEFAULT_MB,
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,
@@ -769,6 +892,31 @@ import {
   prefixOfBindings,
   splitCombo,
 } from '../../lib/shortcuts';
+import TerminalThemeDialog from './TerminalThemeDialog.vue';
+
+/** 把一份完整设置裁剪成外观字段：广播负载里绝不能带上 AI Key 与快捷键 */
+function appearanceOfSettings(s) {
+  return {
+    theme: s.theme || 'system',
+    bgPreset: s.bgPreset || '',
+    bgCustom: s.bgCustom || '',
+    accentColor: s.accentColor || '',
+    bgImage: s.bgImage || '',
+    fontSize: s.fontSize || 'normal',
+    uiOpacity: s.uiOpacity == null ? 1 : Number(s.uiOpacity),
+    terminalTheme: s.terminalTheme || { id: 'xshell', custom: null },
+  };
+}
+
+/** 把本地文件读成 data URL：字符串跨 contextBridge 传输比二进制稳定 */
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('read background image failed'));
+    reader.readAsDataURL(file);
+  });
+}
 
 /** 上下文窗口：界面按 k token 输入（1k = 1000 token），落盘仍是 token。 */
 const K_UNIT = 1000;
@@ -867,6 +1015,7 @@ function isEmptyService(svc) {
 
 export default {
   name: 'SettingsDialog',
+  components: { TerminalThemeDialog },
   data() {
     return {
       saving: false,
@@ -900,13 +1049,24 @@ export default {
       ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
       sections: [
         { id: 'general', icon: 'Setting' },
-        { id: 'data', icon: 'Folder' },
+        { id: 'personalize', icon: 'Brush' },
         { id: 'ai', icon: '', svg: 'ai' },
         { id: 'shortcuts', icon: 'Operation' },
         { id: 'about', icon: 'InfoFilled' },
       ],
       themes: [{ id: 'dark' }, { id: 'light' }, { id: 'system' }],
       fonts: UI_FONTS,
+      bgPresets: BG_PRESETS,
+      accentPresets: ACCENT_PRESETS,
+      terminalThemes: TERMINAL_THEMES,
+      UI_OPACITY_MIN,
+      bgCustomPredefine: ['#0f1419', '#151b23', '#1c2430', '#0c1a2b', '#1a1220', '#0e1f1c', '#f5f7fa', '#eef5fd', '#f1faf4', '#fdf8e9'],
+      uploadingBg: false,
+      bgViewerVisible: false,
+      bgFileList: [],
+      /** 终端配色编辑弹窗：seed 是打开时载入的初值 */
+      termDialogVisible: false,
+      termDialogSeed: null,
       form: {
         theme: 'system',
         lang: 'zh',
@@ -915,7 +1075,14 @@ export default {
         font: 'default',
         closeAction: 'ask',
         autoUpdateCheck: true,
-        recentLimit: RECENT_LIMIT_DEFAULT,
+        autoLaunch: false,
+        bgPreset: '',
+        bgCustom: '',
+        accentColor: '',
+        bgImage: '',
+        fontSize: 'normal',
+        uiOpacity: 1,
+        terminalTheme: { id: 'xshell', custom: null },
         logTotalMb: LOG_TOTAL_DEFAULT_MB,
         fileEditor: '',
         shortcuts: defaultBindings(),
@@ -957,10 +1124,11 @@ export default {
           this.picker.visible = false;
           this.modelDlg.visible = false;
           // 没保存就不该留下预览效果：按已落盘的设置重新应用一遍（保存路径里 snapshot 已刷新，等于保持新外观）
-          this.applyAppearance((store.snapshot && store.snapshot.settings) || {});
-          // 预览同时切了系统标题栏和其它已开窗口，退回也要走同一条广播
-          if (api.previewTheme) {
-            api.previewTheme((store.snapshot && store.snapshot.settings || {}).theme || 'system').catch(() => {});
+          const saved = (store.snapshot && store.snapshot.settings) || {};
+          this.applyAppearance(saved);
+          // 预览同时切了系统标题栏、窗口不透明度和其它已开窗口，退回也要走同一条广播
+          if (api.previewAppearance) {
+            api.previewAppearance({ theme: saved.theme || 'system', appearance: appearanceOfSettings(saved) }).catch(() => {});
           }
           if (this.$refs.form) this.$nextTick(() => this.$refs.form.clearValidate());
         }
@@ -968,6 +1136,31 @@ export default {
     },
     themeLabel() {
       return this.$t('settings.theme.' + this.form.theme);
+    },
+    /** 预设按当前明暗过滤：浅色主题下选深色背景会让文本色与背景打架 */
+    lightMode() {
+      return this.form.theme === 'light' || (this.form.theme === 'system' && systemPrefersLight());
+    },
+    visiblePresets() {
+      const mode = this.lightMode ? 'light' : 'dark';
+      return this.bgPresets.filter((p) => p.mode === mode);
+    },
+    /** 当前实际生效的预设：表单值缺失或明暗不匹配时回落该明暗下的默认项 */
+    currentPresetId() {
+      // 自定义色不走预设表：只要选了自定义就保持选中，明暗由底色的亮度决定
+      if (this.form.bgPreset === 'custom') return 'custom';
+      const hit = findBgPreset(this.form.bgPreset);
+      if (hit && hit.mode === (this.lightMode ? 'light' : 'dark')) return hit.id;
+      return defaultPresetId(this.lightMode);
+    },
+    /** 背景图预览地址：走 novo-bg 协议，和界面里实际使用的地址完全一致 */
+    bgImageSrc() {
+      return backgroundImageSrc(this.form.bgImage);
+    },
+    /** 用户自定义的终端配色：存在就说明「自定义」这一行已经有内容 */
+    customTheme() {
+      const cur = this.form.terminalTheme || {};
+      return cur.custom ? resolveSshTheme(cur.custom) : null;
     },
     /** 弹窗里的模型行，按用户输入的关键词过滤模型 ID。 */
     filteredPickRows() {
@@ -1041,18 +1234,18 @@ export default {
     this.AI_SEARCH_PROVIDERS = AI_SEARCH_PROVIDERS;
     this.AI_SEARCH_LIMITS = AI_SEARCH_LIMITS;
     this.AI_SEARCH_FRESHNESS = AI_SEARCH_FRESHNESS;
-    this.RECENT_LIMIT_MAX = RECENT_LIMIT_MAX;
     this.LOG_TOTAL_MIN_MB = LOG_TOTAL_MIN_MB;
     this.LOG_TOTAL_MAX_MB = LOG_TOTAL_MAX_MB;
   },
   methods: {
-    // 最近连接数量始终落在 1–100，与主进程 recentCap 的收敛一致
-    clampedRecentLimit(v) {
-      return Math.min(RECENT_LIMIT_MAX, Math.max(1, Number(v) || RECENT_LIMIT_DEFAULT));
-    },
     // 日志总量以 MB 表示，主进程按 5MB 单文件折算保留份数
     clampedLogTotalMb(v) {
       return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
+    },
+    /** 透明度 0 是合法值（完全透明），不能用 `|| 1` 兜底 */
+    clampedOpacity(v) {
+      const n = Number(v);
+      return Math.min(1, Math.max(UI_OPACITY_MIN, Number.isFinite(n) ? n : 1));
     },
     openUrl(url) {
       if (api.openExternal) api.openExternal(url).catch(() => {});
@@ -1104,11 +1297,26 @@ export default {
         font: s.font || 'default',
         closeAction: s.closeAction || 'ask',
         autoUpdateCheck: s.autoUpdateCheck !== false,
-        recentLimit: this.clampedRecentLimit(s.recentLimit),
+        autoLaunch: s.autoLaunch === true,
+        bgPreset: s.bgPreset || '',
+        bgCustom: s.bgCustom || '',
+        accentColor: s.accentColor || '',
+        bgImage: s.bgImage || '',
+        fontSize: ['normal', 'large', 'bold'].includes(s.fontSize) ? s.fontSize : 'normal',
+        uiOpacity: this.clampedOpacity(s.uiOpacity),
+        terminalTheme: {
+          id: (s.terminalTheme && s.terminalTheme.id) || 'xshell',
+          custom: (s.terminalTheme && s.terminalTheme.custom) || null,
+        },
         logTotalMb: this.clampedLogTotalMb(s.logTotalMb),
         fileEditor: s.fileEditor || '',
         shortcuts: resolveBindings(s.shortcuts),
       };
+      // 上传组件受控列表跟随已保存的背景图重建，打开设置时就能看到缩略图
+      this.bgFileList = this.form.bgImage
+        ? [{ name: 'background', url: backgroundImageSrc(this.form.bgImage), uid: -1, status: 'success' }]
+        : [];
+      this.bgViewerVisible = false;
       const ai = s.ai || {};
       const services = (Array.isArray(ai.services) ? ai.services : []).map(cleanService);
       const ref = ai.defaultRef;
@@ -1130,23 +1338,138 @@ export default {
         if (this.$refs.form) this.$refs.form.clearValidate();
       });
     },
-    /** 主题、字体、语言是「先预览、保存才落盘」，所以生效与回退都走同一条路径。 */
+    /** 主题、字体、语言、配色是「先预览、保存才落盘」，所以生效与回退都走同一条路径。 */
     applyAppearance(s) {
       const lang = s.lang || 'zh';
       applyTheme(s.theme || 'system');
       applyFont(s.font || 'default');
       setLocale(lang);
+      applyAppearanceVars(s);
       store.localeTick++;
+    },
+    /** 只挑外观字段：form 里还带着 AI Key 与快捷键，整包广播等于把凭证发给其它窗口 */
+    appearancePayload() {
+      return appearanceOfSettings(this.form);
+    },
+    /** 外观预览：本地立即生效，同时广播给其它已开窗口与系统标题栏；不落盘 */
+    previewAppearance() {
+      this.applyAppearance(this.form);
+      if (api.previewAppearance) {
+        api.previewAppearance({ theme: this.form.theme, appearance: this.appearancePayload() }).catch(() => {});
+      }
     },
     onFont(id) {
       this.applyAppearance(this.form);
     },
     onTheme(id) {
       this.form.theme = id;
-      this.applyAppearance(this.form);
-      // 预览同步到系统标题栏与其它已开窗口；不落盘，取消由关窗时的回退统一处理
-      if (api.previewTheme) api.previewTheme(id).catch(() => {});
+      // 主题切换后原来的预设可能明暗不符，这里不强行改写用户选择，交由 currentPresetId 回落默认
+      this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
+    },
+    onBgPreset(id) {
+      const preset = findBgPreset(id);
+      this.form.bgPreset = id;
+      // 预设自带明暗，选浅色预设就同时把主题切到浅色，避免文本色与背景打架
+      if (preset) this.form.theme = preset.mode;
+      this.previewAppearance();
+      if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
+    },
+    /** 自定义背景色：选中即切到「自定义」，主题明暗跟随底色亮度 */
+    onBgCustom(color) {
+      const hex = String(color || '').trim();
+      if (!hex) return;
+      this.form.bgCustom = hex;
+      this.form.bgPreset = 'custom';
+      this.form.theme = buildCustomPreset(hex).mode;
+      this.previewAppearance();
+      if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
+    },
+    onFontSize() {
+      this.previewAppearance();
+    },
+    onAccent(color) {
+      this.form.accentColor = color || '';
+      this.previewAppearance();
+    },
+    presetName(p) {
+      void store.localeTick;
+      return (store.snapshot.settings || {}).lang === 'en' ? p.en : p.zh;
+    },
+    terminalThemeName(tt) {
+      void store.localeTick;
+      return (store.snapshot.settings || {}).lang === 'en' ? tt.en : tt.zh;
+    },
+    /** 选中内置方案：保留已保存的自定义配色，切回自定义时不用重填 */
+    onTerminalScheme(id) {
+      const prev = this.form.terminalTheme || {};
+      this.form.terminalTheme = { id, custom: prev.custom || null };
+      this.previewAppearance();
+    },
+    /** 打开自定义配色编辑器：优先用已保存的自定义值，否则以当前选中的方案为初值 */
+    openTerminalCustom() {
+      const prev = this.form.terminalTheme || {};
+      this.termDialogSeed = prev.custom
+        ? resolveSshTheme(prev.custom)
+        : resolveSshTheme(TERMINAL_THEMES.find((x) => x.id === prev.id) || null);
+      this.termDialogVisible = true;
+    },
+    saveTerminalCustom(colors) {
+      this.form.terminalTheme = { id: 'custom', custom: colors };
+      this.previewAppearance();
+    },
+    /** 上传前拦截：类型与大小在这里挡掉，避免把 20MB 以上的图送进 IPC */
+    beforeBgUpload(file) {
+      const okType = /^image\/(png|jpeg|webp|gif|bmp)$/i.test(file.type || '')
+        || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name || '');
+      if (!okType) {
+        this.$message.error(t('settings.bgImageTypeInvalid'));
+        return false;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        this.$message.error(t('settings.bgImageTooLarge'));
+        return false;
+      }
+      return true;
+    },
+    /**
+     * el-upload 自定义上传：FileReader 读成 data URL 再交给主进程，
+     * 字符串能稳定穿过 contextBridge（裸 ArrayBuffer 在部分版本会丢数据）。
+     */
+    async uploadBgImage(option) {
+      const file = option && option.file;
+      if (!file) return;
+      this.uploadingBg = true;
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const r = unwrap(await api.uploadBackgroundImage({ name: file.name, dataUrl }));
+        if (!r || !r.name) throw new Error('empty upload result');
+        this.form.bgImage = r.name;
+        // 上传后默认把不透明度收到 0.9，否则背景图会被不透明面板完全挡住
+        if (Number(this.form.uiOpacity) >= 0.99) this.form.uiOpacity = 0.9;
+        this.bgFileList = [{ name: file.name, url: this.bgImageSrc, uid: file.uid, status: 'success' }];
+        this.previewAppearance();
+        this.$message.success(t('settings.bgImagePicked'));
+        if (option.onSuccess) option.onSuccess(r);
+      } catch (e) {
+        if (option.onError) option.onError(e);
+        this.$message.error(e && e.code === 'BG_TOO_LARGE' ? t('settings.bgImageTooLarge') : connectionErrorMessage(e));
+      } finally {
+        this.uploadingBg = false;
+      }
+    },
+    openBgViewer() {
+      if (this.form.bgImage) this.bgViewerVisible = true;
+    },
+    async clearBgImage() {
+      this.form.bgImage = '';
+      this.bgFileList = [];
+      this.bgViewerVisible = false;
+      if (api.clearBackgroundImage) api.clearBackgroundImage().catch(() => {});
+      this.previewAppearance();
+    },
+    onAppearanceInput() {
+      this.previewAppearance();
     },
     onLang(lang) {
       this.form.lang = lang;
@@ -1786,7 +2109,14 @@ export default {
               font: this.form.font,
               closeAction: this.form.closeAction,
               autoUpdateCheck: !!this.form.autoUpdateCheck,
-              recentLimit: this.clampedRecentLimit(this.form.recentLimit),
+              autoLaunch: !!this.form.autoLaunch,
+              bgPreset: this.currentPresetId,
+              bgCustom: this.form.bgCustom || '',
+              accentColor: this.form.accentColor || '',
+              bgImage: this.form.bgImage || '',
+              fontSize: this.form.fontSize || 'normal',
+              uiOpacity: this.clampedOpacity(this.form.uiOpacity),
+              terminalTheme: this.form.terminalTheme,
               logTotalMb: this.clampedLogTotalMb(this.form.logTotalMb),
               fileEditor: this.form.fileEditor,
               shortcuts: this.form.shortcuts,
@@ -1831,7 +2161,7 @@ export default {
   border: none;
   border-radius: 6px;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: calc(13px * var(--fs-scale));
   text-align: left;
   cursor: pointer;
 }
@@ -1868,7 +2198,7 @@ export default {
   padding: 0 4px;
 }
 .sc-group-title {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   color: var(--text-2);
 }
@@ -1878,7 +2208,7 @@ export default {
   border-radius: 8px;
   background: var(--bg-elevated);
   color: var(--text-3);
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   line-height: 16px;
   text-align: center;
 }
@@ -1888,7 +2218,7 @@ export default {
   border: 1px solid var(--border);
   border-radius: 3px;
   color: var(--text-3);
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
 }
 .sc-row {
   display: flex;
@@ -1914,12 +2244,12 @@ export default {
   min-width: 0;
 }
 .sc-name {
-  font-size: 13px;
+  font-size: calc(13px * var(--fs-scale));
   color: var(--text);
 }
 .sc-conflict-text {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--danger);
 }
 .sc-conflict-text.warn {
@@ -1960,20 +2290,20 @@ export default {
   border-radius: 4px;
   color: var(--text-2);
   font-family: ui-monospace, Consolas, monospace;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   line-height: 14px;
   text-align: center;
 }
 .sc-plus {
   color: var(--text-3);
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
 }
 .sc-unset {
   padding: 2px 8px;
   border: 1px dashed var(--border);
   border-radius: 4px;
   color: var(--text-3);
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
 }
 .sc-rec {
   min-width: 108px;
@@ -1982,7 +2312,7 @@ export default {
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   text-align: center;
 }
 .sc-alts {
@@ -1994,7 +2324,7 @@ export default {
   border-left: 1px dashed var(--border);
 }
 .sc-alt-label {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
   color: var(--text-3);
 }
 .sc-grid {
@@ -2015,7 +2345,7 @@ export default {
 .sc-grid .sc-kbd {
   min-width: 18px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs-scale));
 }
 .sc-reset {
   margin-left: 2px;
@@ -2025,7 +2355,7 @@ export default {
   padding: 32px 0;
   text-align: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 .settings-body {
   flex: 1;
@@ -2069,6 +2399,163 @@ export default {
   min-width: 0;
   max-width: 360px;
 }
+/* ---------- 个性化：背景预设 / 主题色 / 终端自定义配色 ---------- */
+.bg-grid {
+  display: grid;
+  /* 固定 5 列：深/浅各 9 套 + 自定义正好排满两行，第二行末尾是自定义色块 */
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 600px;
+}
+.bg-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 5px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: calc(11px * var(--fs-scale));
+  cursor: pointer;
+}
+.bg-cell:hover { background: var(--bg-hover); }
+.bg-cell.on { border-color: var(--accent); color: var(--accent); }
+.bg-swatch {
+  display: block;
+  width: 100%;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.bg-swatch-inner {
+  display: block;
+  width: 55%;
+  height: 100%;
+  margin-left: 45%;
+}
+.bg-name { line-height: 1.2; white-space: nowrap; }
+/* 自定义色块：色块本身就是取色器的触发区，点哪儿都能打开取色面板 */
+.bg-cell-custom { cursor: default; }
+.bg-cell-custom .bg-swatch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.bg-cell-custom :deep(.el-color-picker__trigger) {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.bg-cell-custom :deep(.el-color-picker__color) { display: none; }
+.bg-cell-custom :deep(.el-color-picker__icon) {
+  color: var(--text);
+  font-size: calc(12px * var(--fs-scale));
+  /* 默认只在 hover 时显示，自定义格需要常驻提示「可点开选色」 */
+  opacity: 1;
+}
+.accent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; max-width: 560px; }
+.accent-dot {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.accent-dot.on { box-shadow: 0 0 0 2px var(--bg-panel), 0 0 0 4px var(--accent); }
+.bg-uploader :deep(.el-upload--picture-card),
+.bg-uploader :deep(.el-upload-list--picture-card .el-upload-list__item) {
+  width: 96px;
+  height: 64px;
+}
+/* 只允许一张背景图：已有图时隐藏上传触发器，要换图先删 */
+.bg-uploader-filled :deep(.el-upload--picture-card) { display: none; }
+.bg-uploader :deep(.el-upload-list--picture-card) { display: flex; gap: 8px; }
+/* picture-card 的「按 Delete 键可删除」提示在 :focus:not(:hover) 时显示，
+   打开 viewer 或点击其他地方后容易残留；背景图已有删除按钮，直接隐藏 */
+.bg-uploader :deep(.el-icon--close-tip) { display: none !important; }
+/* ---------- 终端配色列表：色板缩略 + 名称，选中行描边 ---------- */
+.term-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.term-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.term-item:hover { border-color: var(--text-3); }
+.term-item:focus-visible { border-color: var(--accent); }
+.term-item.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+/* 缩略图底色用方案自身的背景色，色块是它的 16 个 ANSI 色（8 列两行） */
+.term-preview {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(8, 11px);
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.term-chip {
+  display: block;
+  width: 11px;
+  height: 9px;
+  border-radius: 2px;
+}
+.term-preview-empty {
+  /* 和其它缩略图同宽同高，列表左缘才对得齐 */
+  width: 112px;
+  height: 30px;
+  grid-template-columns: 1fr;
+  place-items: center;
+  color: var(--text-3);
+  border-style: dashed;
+  font-size: calc(14px * var(--fs-scale));
+}
+.term-name {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(12.5px * var(--fs-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.term-act {
+  flex: none;
+  font-size: calc(11.5px * var(--fs-scale));
+  color: var(--accent);
+}
+.term-check {
+  flex: none;
+  color: var(--accent);
+  font-size: calc(14px * var(--fs-scale));
+}
 .mono { font-family: Consolas, "Courier New", monospace; }
 .svc-list { display: flex; flex-direction: column; gap: 10px; width: 100%; min-width: 0; }
 /* 卡片要撑满整列，末尾的「添加服务商」按钮只按内容宽 */
@@ -2077,7 +2564,7 @@ export default {
 .svc-card.is-bad { border-color: var(--danger); }
 .svc-top { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
 .svc-name { max-width: 150px; flex: none; }
-.svc-tag { font-size: 10px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; flex: none; }
+.svc-tag { font-size: calc(10px * var(--fs-scale)); padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; flex: none; }
 .svc-tag.ok { background: rgba(103, 194, 58, 0.16); color: var(--success); }
 .svc-tag.bad { background: rgba(245, 108, 108, 0.16); color: var(--danger); }
 .svc-ops { margin-left: auto; display: flex; align-items: center; flex: none; gap: 6px; }
@@ -2100,11 +2587,11 @@ export default {
 }
 .svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .svc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.svc-field > span { font-size: 11px; color: var(--text-3); }
+.svc-field > span { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
 .svc-warn { color: var(--warning); }
 .svc-models { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
-.svc-models-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-3); margin-bottom: 2px; }
-.svc-models-head .el-button.head-plus { padding: 0; height: 18px; font-size: 13px; color: var(--accent); }
+.svc-models-head { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); margin-bottom: 2px; }
+.svc-models-head .el-button.head-plus { padding: 0; height: 18px; font-size: calc(13px * var(--fs-scale)); color: var(--accent); }
 /* 模型行列宽：拖拽柄 / ID / 别名 / 操作 */
 .model-cols,
 .model-row {
@@ -2112,11 +2599,11 @@ export default {
   grid-template-columns: 14px minmax(0, 1.5fr) minmax(0, 1fr) 118px;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
-.model-cols { padding: 0 0 5px; border-bottom: 1px solid var(--border); font-size: 10.5px; letter-spacing: 0.4px; color: var(--text-3); }
+.model-cols { padding: 0 0 5px; border-bottom: 1px solid var(--border); font-size: calc(10.5px * var(--fs-scale)); letter-spacing: 0.4px; color: var(--text-3); }
 .model-row { position: relative; padding: 3px 0; }
-.model-handle { cursor: grab; font-size: 12px; color: var(--text-3); }
+.model-handle { cursor: grab; font-size: calc(12px * var(--fs-scale)); color: var(--text-3); }
 .model-handle:hover { color: var(--accent); }
 .model-handle:active { cursor: grabbing; }
 .model-row.is-dragging { opacity: 0.5; }
@@ -2134,17 +2621,17 @@ export default {
 .model-row.drop-before::before { top: 0; }
 .model-row.drop-after::after { bottom: 0; }
 .model-id { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-alias { color: var(--text-2); font-size: 11.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-alias { color: var(--text-2); font-size: calc(11.5px * var(--fs-scale)); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 操作列四颗图标钮统一尺寸与间距，整组在列内居中；星星与其他按钮同规格 */
 .model-ops { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
-.model-op { width: 20px; height: 20px; margin: 0; padding: 0; font-size: 15px; color: var(--text-3); }
-.model-op :deep(.el-icon) { font-size: 15px; }
+.model-op { width: 20px; height: 20px; margin: 0; padding: 0; font-size: calc(15px * var(--fs-scale)); color: var(--text-3); }
+.model-op :deep(.el-icon) { font-size: calc(15px * var(--fs-scale)); }
 .model-star.on { color: #e6a23c; }
 /* hover 规则要压过 .model-op 的基础色，统一提亮；删除用警示色提示不可逆 */
 .model-op:hover, .model-star:hover { color: var(--accent); }
 .model-star.on, .model-star.on:hover { color: #e6a23c; }
 .model-op.model-del:hover { color: var(--danger); }
-.model-empty { font-size: 11.5px; color: var(--text-3); padding: 2px 0 4px; }
+.model-empty { font-size: calc(11.5px * var(--fs-scale)); color: var(--text-3); padding: 2px 0 4px; }
 .model-add { margin-top: 4px; }
 /* 三种状态共用固定高度：加载时不会只有一行、结果回来也不会突然撑开弹窗 */
 .pick-stage { height: 320px; display: flex; flex-direction: column; }
@@ -2160,14 +2647,14 @@ export default {
   grid-template-columns: 18px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   padding: 3px 0;
 }
 /* 列头与模型列表的 .model-cols 保持同一外观：只有一条下边框，不铺底色 */
 .pick-row.is-head {
   padding: 0 0 5px;
   border-bottom: 1px solid var(--border);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   letter-spacing: 0.4px;
   color: var(--text-3);
 }
@@ -2175,28 +2662,31 @@ export default {
 .pick-row :deep(.el-checkbox) { margin-right: 0; }
 .pick-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pick-id { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pick-added { font-size: 10px; color: var(--text-3); flex: none; }
-.pick-state { font-size: 12px; color: var(--text-3); padding: 10px 0; }
+.pick-added { font-size: calc(10px * var(--fs-scale)); color: var(--text-3); flex: none; }
+.pick-state { font-size: calc(12px * var(--fs-scale)); color: var(--text-3); padding: 10px 0; }
 .pick-state.bad { color: var(--danger); }
 .pick-stage > .pick-state { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }
-.pick-state.is-loading-state .el-icon { font-size: 18px; }
+.pick-state.is-loading-state .el-icon { font-size: calc(18px * var(--fs-scale)); }
 /* 编辑模型弹框：窄标签 + 控件的表单节奏，与设置页字段一致 */
 .mdlg-field { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.mdlg-field > span { flex: none; width: 72px; font-size: 12px; color: var(--text-2); }
+.mdlg-field > span { flex: none; width: 72px; font-size: calc(12px * var(--fs-scale)); color: var(--text-2); }
 .mdlg-section {
   display: flex; align-items: center; gap: 5px;
-  margin: 14px 0 8px; font-size: 12px; font-weight: 600; color: var(--text);
+  margin: 14px 0 8px; font-size: calc(12px * var(--fs-scale)); font-weight: 600; color: var(--text);
 }
 .mdlg-ctx-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-.mdlg-ctx-label { flex: none; width: 72px; font-size: 12px; color: var(--text-2); }
+.mdlg-ctx-label { flex: none; width: 72px; font-size: calc(12px * var(--fs-scale)); color: var(--text-2); }
 .mdlg-ctx-row .mdlg-select { width: 190px; }
-.mdlg-tip { margin: 2px 0 0; font-size: 11px; color: var(--text-3); line-height: 1.6; }
+.mdlg-tip { margin: 2px 0 0; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); line-height: 1.6; }
 /* 通用 radio-group 是竖排且 margin-right:0，这里提高特异性让两项横排并留出间距 */
 .el-radio-group.mdlg-radio-row { display: inline-flex; flex-direction: row; align-items: center; gap: 24px; }
 .el-radio-group.mdlg-radio-row .el-radio { margin-right: 0; }
+/* 需要横排的单选组：关闭行为、命令审批级别，窄窗口下也不折行 */
+.el-radio-group.radio-row { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 20px; }
+.el-radio-group.radio-row .el-radio { margin-right: 0; white-space: nowrap; }
 .mdlg-reason { display: flex; flex-direction: column; gap: 8px; }
 .mdlg-reason-param { display: flex; align-items: center; gap: 10px; }
-.mdlg-reason-param > span { flex: none; width: 72px; font-size: 12px; color: var(--text-2); }
+.mdlg-reason-param > span { flex: none; width: 72px; font-size: calc(12px * var(--fs-scale)); color: var(--text-2); }
 .mdlg-reason-param .el-input { flex: 1; min-width: 0; }
 .mdlg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .mdlg-tags .el-input { flex: 1; min-width: 150px; }
@@ -2213,7 +2703,7 @@ export default {
   flex: none;
   width: 44px;
   text-align: right;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
 }
 .about-hero {
@@ -2238,21 +2728,21 @@ export default {
   height: 30px;
 }
 .about-title {
-  font-size: 18px;
+  font-size: calc(18px * var(--fs-scale));
   font-weight: 600;
   letter-spacing: 0.3px;
   font-family: Consolas, "JetBrains Mono", monospace;
   color: var(--text);
 }
 .about-ver {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   margin-left: 6px;
   font-weight: 400;
 }
 .about-desc {
   margin-top: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
   color: var(--text-2);
   line-height: 1.6;
 }
@@ -2264,7 +2754,7 @@ export default {
   margin-top: 12px;
 }
 .about-card-title {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   font-weight: 600;
   color: var(--text-3);
   text-transform: uppercase;
@@ -2285,7 +2775,7 @@ export default {
   display: grid;
   grid-template-columns: 86px 1fr;
   gap: 7px 14px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 .about-info dt {
   color: var(--text-3);
@@ -2300,7 +2790,7 @@ export default {
 }
 .about-badge {
   display: inline-block;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs-scale));
   padding: 1.5px 6px;
   border-radius: 3px;
   background: var(--accent-soft);
@@ -2351,7 +2841,7 @@ html.theme-light .brand-github {
 .about-footer {
   margin-top: 14px;
   text-align: center;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   line-height: 1.7;
 }

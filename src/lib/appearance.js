@@ -1,0 +1,213 @@
+/**
+ * 外观系统：把「背景预设 + 主题色 + 应用内不透明度 + 背景图片」折算成一组 CSS 变量。
+ *
+ * 变量仍然写回 :root，与 main.css 里的默认 token 同名，因此既有组件不用改样式；
+ * 只是把「固定值」换成「设置驱动的内联变量」。深/浅两套文本色由 preset.mode 决定，
+ * 背景色则由 preset 给出，这样新增配色只需要往表里加一行。
+ */
+
+/** 深/浅两套文本与强调色的兜底值，预设只负责背景系 */
+const BASE_TEXT = {
+  dark: { text: '#e6edf3', text2: '#8b9bb0', text3: '#5c6b80' },
+  light: { text: '#303133', text2: '#606266', text3: '#909399' },
+};
+
+/**
+ * 背景预设：id 持久化在设置里，名称按语言在这里给，不走 i18n 表（允许缺省回退中文）。
+ * mode 决定文本色与「明亮/暗夜」归类。
+ */
+export const BG_PRESETS = [
+  // 深色 9 套（配合「自定义」正好排满两行，每行 5 个）
+  { id: 'night', zh: '深空', en: 'Deep Space', mode: 'dark', accent: '#409eff', bgApp: '#0f1419', bgPanel: '#151b23', bgElevated: '#1c2430', bgHover: '#243041', border: '#2a3544' },
+  { id: 'ink', zh: '曜石', en: 'Obsidian', mode: 'dark', accent: '#6ea8fe', bgApp: '#0a0a0b', bgPanel: '#121214', bgElevated: '#1a1a1d', bgHover: '#232328', border: '#2d2d33' },
+  { id: 'graphite', zh: '碳灰', en: 'Carbon', mode: 'dark', accent: '#8b9bb0', bgApp: '#14171a', bgPanel: '#1b1f23', bgElevated: '#24292e', bgHover: '#2e353b', border: '#3a424a' },
+  { id: 'navy', zh: '深海', en: 'Abyss', mode: 'dark', accent: '#4c9aff', bgApp: '#0c1a2b', bgPanel: '#12233a', bgElevated: '#19304c', bgHover: '#21405f', border: '#2b4f73' },
+  { id: 'indigo', zh: '星河', en: 'Nebula', mode: 'dark', accent: '#7b8cf0', bgApp: '#141529', bgPanel: '#1b1d35', bgElevated: '#242845', bgHover: '#2e3454', border: '#3b416b' },
+  { id: 'plum', zh: '桑葚', en: 'Mulberry', mode: 'dark', accent: '#b57bd6', bgApp: '#1a1220', bgPanel: '#241a2c', bgElevated: '#301f38', bgHover: '#3d2746', border: '#4e3159' },
+  { id: 'teal', zh: '松林', en: 'Pine', mode: 'dark', accent: '#2fbfa0', bgApp: '#0e1f1c', bgPanel: '#132b26', bgElevated: '#1b3a33', bgHover: '#234a41', border: '#2d5d51' },
+  { id: 'forest', zh: '苔原', en: 'Tundra', mode: 'dark', accent: '#5aa86a', bgApp: '#101a13', bgPanel: '#16231a', bgElevated: '#1e2f22', bgHover: '#273d2c', border: '#334f39' },
+  { id: 'scarlet', zh: '铁锈', en: 'Rust', mode: 'dark', accent: '#e06a6a', bgApp: '#1f1112', bgPanel: '#2a1618', bgElevated: '#371c1f', bgHover: '#452427', border: '#553033' },
+
+  // 浅色 9 套
+  { id: 'bright', zh: '象牙', en: 'Ivory', mode: 'light', accent: '#409eff', bgApp: '#f5f7fa', bgPanel: '#ffffff', bgElevated: '#f0f3f8', bgHover: '#e8eef6', border: '#dcdfe6' },
+  { id: 'snow', zh: '宣纸', en: 'Paper', mode: 'light', accent: '#409eff', bgApp: '#fbfcfd', bgPanel: '#ffffff', bgElevated: '#f4f7fa', bgHover: '#eaeff5', border: '#dde4ec' },
+  { id: 'silver', zh: '雾霾', en: 'Haze', mode: 'light', accent: '#5c6b80', bgApp: '#f4f5f7', bgPanel: '#fcfcfd', bgElevated: '#eceef1', bgHover: '#e3e6ea', border: '#d7dbe1' },
+  { id: 'sky', zh: '冰川', en: 'Glacier', mode: 'light', accent: '#2f7fd1', bgApp: '#eef5fd', bgPanel: '#f9fcff', bgElevated: '#e3eefb', bgHover: '#d5e5f8', border: '#c3d9f4' },
+  { id: 'mint', zh: '薄荷', en: 'Mint', mode: 'light', accent: '#1f9b8e', bgApp: '#eefaf7', bgPanel: '#f8fefc', bgElevated: '#e1f5ef', bgHover: '#d1ece5', border: '#bee3da' },
+  { id: 'emerald', zh: '嫩芽', en: 'Sprout', mode: 'light', accent: '#2f9e63', bgApp: '#f1faf4', bgPanel: '#fbfefc', bgElevated: '#e7f4ec', bgHover: '#d9ecdf', border: '#c7e0cf' },
+  { id: 'gold', zh: '奶油', en: 'Cream', mode: 'light', accent: '#c99a13', bgApp: '#fdf8e9', bgPanel: '#fffdf6', bgElevated: '#fbf1d6', bgHover: '#f6e7c0', border: '#efdca8' },
+  { id: 'rose', zh: '珊瑚', en: 'Coral', mode: 'light', accent: '#d94f6a', bgApp: '#fdeef1', bgPanel: '#fff8fa', bgElevated: '#fbe1e7', bgHover: '#f7d0da', border: '#f0c0cb' },
+  { id: 'violet', zh: '薰衣草', en: 'Lavender', mode: 'light', accent: '#7a5bd6', bgApp: '#f5f1fd', bgPanel: '#fbf9ff', bgElevated: '#ede5fa', bgHover: '#e1d6f6', border: '#d3c4f1' },
+];
+
+/** 用户自定义背景色：由底色亮度推出面板/悬浮层/描边，深浅文本色跟着亮度走 */
+export function buildCustomPreset(hex) {
+  const base = normalizeHex(hex) || '#151b23';
+  const { r, g, b } = hexToRgb(base);
+  const light = (0.299 * r + 0.587 * g + 0.114 * b) > 140;
+  return {
+    id: 'custom',
+    zh: '自定义',
+    en: 'Custom',
+    mode: light ? 'light' : 'dark',
+    accent: '#409eff',
+    bgApp: base,
+    bgPanel: light ? mixHex(base, '#ffffff', 0.55) : mixHex(base, '#ffffff', 0.06),
+    bgElevated: light ? mixHex(base, '#ffffff', 0.32) : mixHex(base, '#ffffff', 0.12),
+    bgHover: light ? mixHex(base, '#000000', 0.06) : mixHex(base, '#ffffff', 0.2),
+    border: light ? mixHex(base, '#000000', 0.14) : mixHex(base, '#ffffff', 0.26),
+  };
+}
+
+/** 主题色候选，与截图一致：绿、石墨、黑、雾蓝紫、蓝、棕、青、橙、粉、红、米 */
+export const ACCENT_PRESETS = [
+  '#3fb950', '#4b5563', '#111111', '#7f8fd6', '#3b82f6',
+  '#a8834f', '#0ea5c4', '#f59e0b', '#ec4899', '#ef4444', '#a8a29e',
+];
+
+export const UI_OPACITY_MIN = 0;
+
+/** 界面字体档位：scale 只放大文字（布局与图标不变），weight 是正文字重 */
+export const FONT_SCALES = {
+  normal: { scale: 1, weight: 400 },
+  large: { scale: 1.08, weight: 400 },
+  // 加粗：字号与「较大」一致，只把字重提上去，避免文字过大撑破布局
+  bold: { scale: 1.08, weight: 600 },
+};
+
+export function findBgPreset(id) {
+  return BG_PRESETS.find((p) => p.id === id) || null;
+}
+
+/** 默认预设：深色走「深空」、浅色走「象牙」 */
+export function defaultPresetId(light) {
+  return light ? 'bright' : 'night';
+}
+
+function clamp(v, min, max) {
+  return Math.min(max, Math.max(min, v));
+}
+
+function normalizeHex(hex) {
+  const s = String(hex || '').trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(s)) {
+    return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
+  }
+  return '';
+}
+
+export function hexToRgb(hex) {
+  const s = normalizeHex(hex) || '#000000';
+  return {
+    r: parseInt(s.slice(1, 3), 16),
+    g: parseInt(s.slice(3, 5), 16),
+    b: parseInt(s.slice(5, 7), 16),
+  };
+}
+
+export function hexToRgba(hex, alpha) {
+  const { r, g, b } = hexToRgb(hex);
+  const a = Math.round(clamp(alpha, 0, 1) * 1000) / 1000;
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+/** 两色线性混合，ratio 是 b 的占比（0 = a，1 = b） */
+export function mixHex(a, b, ratio) {
+  const x = hexToRgb(a);
+  const y = hexToRgb(b);
+  const r = Math.round(x.r + (y.r - x.r) * clamp(ratio, 0, 1));
+  const g = Math.round(x.g + (y.g - x.g) * clamp(ratio, 0, 1));
+  const bl = Math.round(x.b + (y.b - x.b) * clamp(ratio, 0, 1));
+  return '#' + [r, g, bl].map((n) => n.toString(16).padStart(2, '0')).join('');
+}
+
+/** 系统是否偏好浅色；system 主题靠它决定实际明暗 */
+export function systemPrefersLight() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+}
+
+/** 纯地址形式：<el-image> 的 src 直接用它，CSS 里再包一层 url() */
+export function backgroundImageSrc(name) {
+  const file = String(name || '').trim();
+  if (!file) return '';
+  // 浏览器预览没有自定义协议，mock 桥直接回 data URL，这里原样使用
+  if (file.startsWith('data:image/')) return file;
+  return `novo-bg://local/${encodeURIComponent(file)}`;
+}
+
+/** 背景图片走自定义协议，避免把 base64 塞进设置文件与快照 */
+export function backgroundImageUrl(name) {
+  const src = backgroundImageSrc(name);
+  return src ? `url("${src}")` : '';
+}
+
+/**
+ * 应用外观。返回实际生效的 { light, preset, accent }，设置页预览与启动恢复共用这一条路径。
+ * 不落盘、不广播，调用方负责决定是临时预览还是保存后生效。
+ */
+export function applyAppearance(settings) {
+  const s = settings || {};
+  const root = document.documentElement;
+  const theme = s.theme === 'light' || s.theme === 'dark' ? s.theme : 'system';
+  const light = theme === 'light' || (theme === 'system' && systemPrefersLight());
+
+  root.classList.toggle('theme-light', light);
+  const app = document.getElementById('app');
+  if (app) app.classList.toggle('theme-light', light);
+
+  let preset;
+  if (s.bgPreset === 'custom') {
+    // 自定义色自己决定明暗（文本色跟着底色亮度走），不参与下面的明暗一致性校验
+    preset = buildCustomPreset(s.bgCustom);
+  } else {
+    preset = findBgPreset(s.bgPreset);
+    // 预设的明暗必须与当前主题一致，否则浅色主题会套上一块深色面板
+    if (!preset || preset.mode !== (light ? 'light' : 'dark')) {
+      preset = findBgPreset(defaultPresetId(light)) || BG_PRESETS[0];
+    }
+  }
+
+  const image = backgroundImageUrl(s.bgImage);
+  // alpha 直接跟随滑块；上传背景图时设置页会把默认值收到 0.9，这里不要再压上限
+  // 0 是合法值（完全透明），不能用 `|| 1` 兜底，否则滑块拖到 0 会被当成不透明
+  const rawOpacity = Number(s.uiOpacity);
+  const opacity = clamp(Number.isFinite(rawOpacity) ? rawOpacity : 1, UI_OPACITY_MIN, 1);
+  const alpha = opacity;
+  const accent = normalizeHex(s.accentColor) || preset.accent;
+  const text = BASE_TEXT[preset.mode];
+
+  root.style.setProperty('--bg-app', hexToRgba(preset.bgApp, alpha));
+  root.style.setProperty('--bg-panel', hexToRgba(preset.bgPanel, alpha));
+  root.style.setProperty('--bg-elevated', hexToRgba(preset.bgElevated, alpha));
+  root.style.setProperty('--bg-hover', hexToRgba(preset.bgHover, alpha));
+  // 浮层（弹窗、下拉、气泡）不跟随不透明度，始终用不透明底色，否则内容会透过弹窗看到主界面
+  root.style.setProperty('--bg-app-solid', preset.bgApp);
+  root.style.setProperty('--bg-panel-solid', preset.bgPanel);
+  root.style.setProperty('--bg-elevated-solid', preset.bgElevated);
+  root.style.setProperty('--border', preset.border);
+  root.style.setProperty('--text', text.text);
+  root.style.setProperty('--text-2', text.text2);
+  root.style.setProperty('--text-3', text.text3);
+  root.style.setProperty('--accent', accent);
+  root.style.setProperty('--accent-soft', hexToRgba(accent, preset.mode === 'light' ? 0.12 : 0.15));
+
+  // Element Plus 的主色系是它自己的变量，不跟着 --accent 走，必须逐个映射
+  root.style.setProperty('--el-color-primary', accent);
+  root.style.setProperty('--el-color-primary-light-3', mixHex(preset.bgPanel, accent, 0.7));
+  root.style.setProperty('--el-color-primary-light-5', mixHex(preset.bgPanel, accent, 0.5));
+  root.style.setProperty('--el-color-primary-light-7', mixHex(preset.bgPanel, accent, 0.3));
+  root.style.setProperty('--el-color-primary-light-8', mixHex(preset.bgPanel, accent, 0.2));
+  root.style.setProperty('--el-color-primary-light-9', mixHex(preset.bgPanel, accent, 0.12));
+  root.style.setProperty('--el-color-primary-dark-2', mixHex(accent, '#000000', 0.2));
+
+  root.classList.toggle('has-bg-image', !!image);
+  root.style.setProperty('--app-bg-image', image || 'none');
+
+  // 字体档位：CSS 里所有 font-size 都写成 calc(Npx * var(--fs-scale))，字重走 --fs-weight
+  const fs = FONT_SCALES[s.fontSize] || FONT_SCALES.normal;
+  root.style.setProperty('--fs-scale', String(fs.scale));
+  root.style.setProperty('--fs-weight', String(fs.weight));
+
+  return { light, preset, accent };
+}

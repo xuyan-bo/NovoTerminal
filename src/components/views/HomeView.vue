@@ -455,13 +455,13 @@ export default {
 
 .tb-tip {
   flex-shrink: 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--fs-scale));
   color: var(--text-3);
 }
 
 .dash-hint {
   min-width: 0;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -569,7 +569,7 @@ export default {
 }
 
 .card-head h3 {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text);
   font-weight: 600;
   display: flex;
@@ -658,7 +658,7 @@ export default {
   padding: 22px 0;
   text-align: center;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 
 .press-ring {
@@ -690,7 +690,7 @@ export default {
 }
 
 .cat-group {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   font-weight: 600;
   margin: 14px 0 8px;
@@ -729,7 +729,7 @@ export default {
   border-radius: 8px;
   background: var(--bg-elevated);
   color: var(--text-2);
-  font-size: 15px;
+  font-size: calc(15px * var(--fs-scale));
 }
 
 .cat-item:hover .cat-icon {
@@ -742,7 +742,7 @@ export default {
 }
 
 .cat-name {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
   display: flex;
@@ -751,7 +751,7 @@ export default {
 }
 
 .cat-desc {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 

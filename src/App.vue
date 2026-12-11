@@ -61,7 +61,8 @@ import ClosePromptDialog from './components/dialogs/ClosePromptDialog.vue';
 import UpdateDialog from './components/dialogs/UpdateDialog.vue';
 import SshAuthDialog from './components/dialogs/SshAuthDialog.vue';
 import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from './store';
-import { t, applySettings, applyTheme, elementLocale } from './i18n';
+import { t, applySettings, elementLocale } from './i18n';
+import { applyAppearance } from './lib/appearance';
 import { installShortcuts } from './lib/shortcuts';
 
 const MIN_SIDEBAR_W = 180;
@@ -205,8 +206,13 @@ export default {
     this._offTheme =
       api.onThemeChanged &&
       api.onThemeChanged((payload) => {
-        if (!payload || !payload.theme) return;
-        applyTheme(payload.theme);
+        if (!payload || (!payload.theme && !payload.appearance)) return;
+        // 保存后的广播携带整组外观字段；老负载只带 theme 时也要能退回纯主题切换
+        applyAppearance(payload.appearance || { theme: payload.theme });
+        // 终端配色与不透明度也走外观广播落到本地快照，终端页据此重贴主题（其它窗口不会重新拉设置）
+        if (payload.appearance && store.snapshot.settings) {
+          Object.assign(store.snapshot.settings, payload.appearance);
+        }
         store.themeTick++;
       });
     // 更新进度由主进程广播，三个窗口都收：弹窗可能开在任一个窗口里

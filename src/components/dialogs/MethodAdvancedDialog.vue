@@ -390,7 +390,7 @@ export default {
 }
 .client-none {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs-scale));
 }
 .adv-select {
   width: 100%;

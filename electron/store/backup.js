@@ -13,8 +13,6 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const { normalize: normalizeAi } = require('../ai/aiSettings');
 const {
-  RECENT_LIMIT_DEFAULT,
-  RECENT_LIMIT_MAX,
   LOG_TOTAL_DEFAULT_MB,
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,
@@ -50,7 +48,13 @@ const RESTORE_SETTINGS_KEYS = [
   'closeAction',
   'autoUpdateCheck',
   'skippedUpdateVersion',
-  'recentLimit',
+  'autoLaunch',
+  'bgPreset',
+  'bgCustom',
+  'accentColor',
+  'fontSize',
+  'uiOpacity',
+  'terminalTheme',
   'logTotalMb',
   'ai',
 ];
@@ -262,10 +266,12 @@ function packBackup({ store, include, password, appVersion }) {
   const counts = {};
 
   if (cats.includes('settings') && snap.settings) {
-    // dataPath 与 fileEditor 都是本机路径，带到另一台机器只会指向不存在的目录或程序
+    // dataPath 与 fileEditor 都是本机路径，带到另一台机器只会指向不存在的目录或程序；
+    // 背景图同理：文件留在原机器的数据目录里，导出只带设置不带图
     const settings = { ...snap.settings };
     delete settings.dataPath;
     delete settings.fileEditor;
+    delete settings.bgImage;
     entries.push({ name: SETTINGS_ENTRY, data: Buffer.from(JSON.stringify(settings, null, 2), 'utf8') });
   }
   if (cats.includes('assets')) {
@@ -317,10 +323,6 @@ function unpackBackup({ data, password }) {
   return { manifest, entries };
 }
 
-function clampRecentLimit(v) {
-  return Math.min(RECENT_LIMIT_MAX, Math.max(1, Math.floor(Number(v)) || RECENT_LIMIT_DEFAULT));
-}
-
 function clampLogTotalMb(v) {
   return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
 }
@@ -366,7 +368,7 @@ function restoreBackup({ store, entries }) {
       }
     }
     if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
-    if ('recentLimit' in clean) clean.recentLimit = clampRecentLimit(clean.recentLimit);
+    if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
     if ('logTotalMb' in clean) clean.logTotalMb = clampLogTotalMb(clean.logTotalMb);
     store.updateSettings(clean);
     summary.settings = true;
