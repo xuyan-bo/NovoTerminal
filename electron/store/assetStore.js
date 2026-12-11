@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { app, safeStorage } = require('electron');
-const { AI_DEFAULTS } = require('../ai/aiSettings');
+const { AI_DEFAULTS, normalize: normalizeAi } = require('../ai/aiSettings');
 
 const CIPHER_PREFIX = 'novoterminal1:';
 
@@ -231,6 +231,52 @@ function sanitizeTerminalTheme(raw) {
   return { id, custom };
 }
 
+/** 设置项取值集合；字体 id 不在这里收敛，可选项由渲染端 UI_FONTS 定义 */
+const SETTING_THEMES = ['dark', 'light', 'system'];
+const SETTING_CLOSE_ACTIONS = ['ask', 'minimize', 'quit'];
+const SETTING_FONT_SIZES = ['normal', 'large', 'bold'];
+
+function clampedLogTotalMb(v) {
+  return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
+}
+
+function clampedZoom(v) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(200, Math.max(50, n)) : 100;
+}
+
+/** 透明度夹到 0~1；0 是合法值（完全透明），不能用 `|| 1` 兜底 */
+function cleanOpacity(v) {
+  const n = Number(v);
+  return Math.min(1, Math.max(0, Number.isFinite(n) ? n : 1));
+}
+
+/**
+ * 设置写入的统一边界：设置页保存与备份还原共用，外部文件不能绕过校验直接落库。
+ * 只收敛传入的字段；dataPath 要走目录搬迁，fileEditor 要校验可执行文件，都由调用方另行处理。
+ */
+function cleanSettings(raw) {
+  const clean = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
+  if ('logTotalMb' in clean) clean.logTotalMb = clampedLogTotalMb(clean.logTotalMb);
+  if ('zoom' in clean) clean.zoom = clampedZoom(clean.zoom);
+  if ('theme' in clean && !SETTING_THEMES.includes(clean.theme)) clean.theme = 'system';
+  if ('lang' in clean) clean.lang = clean.lang === 'en' ? 'en' : 'zh';
+  if ('closeAction' in clean && !SETTING_CLOSE_ACTIONS.includes(clean.closeAction)) clean.closeAction = 'ask';
+  if ('autoUpdateCheck' in clean) clean.autoUpdateCheck = !!clean.autoUpdateCheck;
+  if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
+  if ('bgPreset' in clean) clean.bgPreset = String(clean.bgPreset || '').trim().slice(0, 40);
+  if ('bgCustom' in clean) clean.bgCustom = cleanHexColor(clean.bgCustom);
+  if ('fontSize' in clean) clean.fontSize = SETTING_FONT_SIZES.includes(clean.fontSize) ? clean.fontSize : 'normal';
+  if ('accentColor' in clean) clean.accentColor = cleanHexColor(clean.accentColor);
+  if ('bgImage' in clean) clean.bgImage = String(clean.bgImage || '').trim().slice(0, 120);
+  if ('uiOpacity' in clean) clean.uiOpacity = cleanOpacity(clean.uiOpacity);
+  if ('terminalTheme' in clean) clean.terminalTheme = sanitizeTerminalTheme(clean.terminalTheme);
+  if ('skippedUpdateVersion' in clean) clean.skippedUpdateVersion = String(clean.skippedUpdateVersion || '').trim().slice(0, 60);
+  if ('shortcuts' in clean) clean.shortcuts = sanitizeShortcuts(clean.shortcuts);
+  return clean;
+}
+
 /** 老库的终端配色默认值：与这里一致就说明用户没改过，不必迁移 */
 const LEGACY_TERMINAL_COLORS = { background: '#000000', foreground: '#c0c0c0', cursor: '#ffffff' };
 
@@ -430,6 +476,15 @@ class AssetStore {
       }
       this.normalizeTree();
     }
+    // 老库配色迁移若只改内存，用户在保存设置前改掉资产配色就会丢掉结果，检测到就立即落盘。
+    // 落盘失败不能把已经读出来的数据打回默认值，因此单独兜底，不进入外层 try 的恢复分支。
+    if (this._terminalThemeMigrated) {
+      try {
+        this.persist();
+      } catch (e) {
+        this.logEvent('warn', 'terminal theme migration not persisted', { message: e.message });
+      }
+    }
   }
 
   /** 解析出的记录按默认值补齐，settings 单独合并，避免缺字段时 snapshot 直接崩 */
@@ -437,6 +492,7 @@ class AssetStore {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw Object.assign(new Error('asset store content is not an object'), { code: 'STORE_FORMAT' });
     }
+    this._terminalThemeMigrated = false;
     const data = Object.assign(defaultData(), parsed);
     data.settings = Object.assign(defaultData().settings, parsed.settings || {});
     // 手改过的凭证段可能缺项/带脏值，一律按表单同一套边界收敛
@@ -449,7 +505,10 @@ class AssetStore {
     const rawSettings = parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {};
     if (!('terminalTheme' in rawSettings)) {
       const legacy = legacyTerminalTheme(data.groups);
-      if (legacy) data.settings.terminalTheme = legacy;
+      if (legacy) {
+        data.settings.terminalTheme = legacy;
+        this._terminalThemeMigrated = true;
+      }
     }
     return data;
   }
@@ -1144,10 +1203,14 @@ class AssetStore {
 module.exports = {
   AssetStore,
   authKindsFor,
-  sanitizeShortcuts,
   cleanHexColor,
-  sanitizeCustomColors,
   sanitizeTerminalTheme,
+  cleanSettings,
+  clampedLogTotalMb,
+  clampedZoom,
+  cleanOpacity,
+  SETTING_THEMES,
+  SETTING_FONT_SIZES,
   CREDENTIAL_SECRET_MAX,
   RECENT_LIMIT,
   LOG_TOTAL_DEFAULT_MB,

@@ -32,7 +32,6 @@
   },
   "devDependencies": {
     "@element-plus/icons-vue": "^2.3.1",
-    "@eslint/js": "^9.39.5",
     "@novnc/novnc": "^1.7.0",
     "@vitejs/plugin-vue": "^5.2.1",
     "@xterm/addon-fit": "0.10.0",

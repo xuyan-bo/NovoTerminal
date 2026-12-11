@@ -172,6 +172,15 @@ describe('dashGrid 落盘归一化', () => {
     expect(out[0]).toMatchObject({ id: 'audit', y: 0, w: 6, h: 7 });
   });
 
+  it('备份里的原型链 id 不当作合法组件', () => {
+    const out = normalizeLayout([
+      { id: 'constructor', x: 0, y: 0, w: 12, h: 5 },
+      { id: 'toString', x: 0, y: 5, w: 12, h: 5 },
+      item('assets', 0, 0, 4, 7),
+    ]);
+    expect(out.map((it) => it.id)).toEqual(['assets']);
+  });
+
   it('追加组件落在最底部并滚到可见位置', () => {
     const out = appendItem([item('monitor', 0, 0, 12, 7)], 'assets');
     const added = out.find((it) => it.id === 'assets');

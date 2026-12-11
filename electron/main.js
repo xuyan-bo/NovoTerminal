@@ -7,9 +7,11 @@ const {
   authKindsFor,
   cleanHexColor,
   sanitizeTerminalTheme,
-  LOG_TOTAL_DEFAULT_MB,
-  LOG_TOTAL_MIN_MB,
-  LOG_TOTAL_MAX_MB,
+  clampedLogTotalMb,
+  clampedZoom,
+  cleanOpacity,
+  SETTING_THEMES,
+  SETTING_FONT_SIZES,
 } = require('./store/assetStore');
 const { migrateSideData } = require('./store/dataMigration');
 const { SessionManager } = require('./session/SessionManager');
@@ -155,30 +157,6 @@ const logger = {
   error: (source, message, meta) => logStore && logStore.error(source, message, meta),
 };
 const MB = 1024 * 1024;
-/** 日志总量设置以 MB 表示，越界或非数字都回落到默认值 */
-function clampedLogTotalMb(v) {
-  return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
-}
-/** 页面缩放百分比，与渲染端设置页滑块的 50–200 一致；非数字回落 100 */
-function clampedZoom(v) {
-  const n = Math.round(Number(v));
-  return Number.isFinite(n) ? Math.min(200, Math.max(50, n)) : 100;
-}
-/**
- * 设置项的取值集合。字体不在这里收敛：可选项在渲染端 src/constants.js 的 UI_FONTS，
- * 主进程复制一份 id 列表会变成第二处真相，而 i18n 的 applyFont 认不出 id 时本来就回落系统字体。
- */
-const SETTING_THEMES = ['dark', 'light', 'system'];
-const SETTING_CLOSE_ACTIONS = ['ask', 'minimize', 'quit'];
-/** 界面字体档位：标准 / 较大 / 加粗，具体缩放与字重在渲染端 */
-const SETTING_FONT_SIZES = ['normal', 'large', 'bold'];
-
-/** 透明度夹到 0~1；0 是合法值（完全透明），不能用 `|| 1` 兜底 */
-function cleanOpacity(v) {
-  const n = Number(v);
-  return Math.min(1, Math.max(0, Number.isFinite(n) ? n : 1));
-}
-
 /** 广播用的外观快照：三扇窗口都靠它同步主题色、背景与终端配色 */
 function appearanceOf(settings) {
   const s = settings || {};
@@ -1274,12 +1252,8 @@ function registerIpc() {
     readWinClipboardFiles,
     clampedLogTotalMb,
     clampedZoom,
-    cleanOpacity,
     resolveAdvanced,
     mapRdpDisplay,
-    SETTING_THEMES,
-    SETTING_CLOSE_ACTIONS,
-    SETTING_FONT_SIZES,
     MB,
     // 页签/拆分窗与 SFTP 的共享状态
     detachedGroups,

@@ -6,19 +6,16 @@ const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, dialog } = require('electron');
 const { packBackup, unpackBackup, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = require('../store/backup');
-const { normalize: normalizeAi } = require('../ai/aiSettings');
 const { isPrivateKeyUsable } = require('../ssh/connection');
 const { verifySystemAuth } = require('../auth/systemAuth');
-const {
-  CREDENTIAL_SECRET_MAX, cleanHexColor, sanitizeShortcuts, sanitizeTerminalTheme,
-} = require('../store/assetStore');
+const { CREDENTIAL_SECRET_MAX, cleanSettings } = require('../store/assetStore');
 
 module.exports = function registerStoreIpc(ctx) {
   const {
     handle, unwrap, logger, store, logStore, send, isMainWindow, withoutAiKeys, mainWindowHwnd,
-    untrustedSenderError, clampedLogTotalMb, clampedZoom, cleanOpacity, isProgramPath,
+    untrustedSenderError, clampedLogTotalMb, isProgramPath,
     isPrivateKeyFileText, applyZoom, applyAutoLaunch, rebuildTrayMenu, publishTheme, switchDataPath,
-    liveState, MB, SETTING_THEMES, SETTING_CLOSE_ACTIONS, SETTING_FONT_SIZES,
+    liveState, MB,
   } = ctx;
   /** 备份密码长度边界由 backup 模块定义，两端共用同一组常量与错误码 */
   function checkBackupPassword(password) {
@@ -127,41 +124,21 @@ module.exports = function registerStoreIpc(ctx) {
     return isMainWindow(sender) ? s : withoutAiKeys(s);
   }, true);
   handle('store:update-settings', (sender, patch) => {
-    const clean = patch && typeof patch === 'object' ? { ...patch } : {};
+    // AI、外观、快捷键等字段统一收敛，与备份还原共用同一道边界
+    const clean = cleanSettings(patch);
     // 存储位置只经 app:browse-data-path 走 switchDataPath 生效，那里会一起搬日志与 AI 会话；
     // 从这条通道写 dataPath 会让指针文件、日志目录和数据文件三者分家，一律拒收。
     delete clean.dataPath;
-    // AI 配置由主进程收敛类型与取值范围，渲染端递来的对象不直接落盘
-    if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
-    if ('logTotalMb' in clean) clean.logTotalMb = clampedLogTotalMb(clean.logTotalMb);
+    // 文件编辑器最终交给 spawn，变更过的那条路径要走与选择器同一道可执行文件闸门；
+    // 原样回存的旧值不重判，否则程序被卸载或移到别处后连其它设置都保存不了。
     if ('fileEditor' in clean) {
       const editor = String(clean.fileEditor == null ? '' : clean.fileEditor).trim().slice(0, 1000);
-      // 文件编辑器最终交给 spawn，变更过的那条路径要走与选择器同一道可执行文件闸门；
-      // 原样回存的旧值不重判，否则程序被卸载或移到别处后连其它设置都保存不了。
       if (editor && editor !== String(store.getSettings().fileEditor || '') && !isProgramPath(editor)) {
         logger.warn('settings', 'file editor update rejected', { path: editor });
         throw Object.assign(new Error('file editor is not an executable program'), { code: 'INVALID_EDITOR' });
       }
       clean.fileEditor = editor;
     }
-    if ('zoom' in clean) clean.zoom = clampedZoom(clean.zoom);
-    if ('theme' in clean && !SETTING_THEMES.includes(clean.theme)) clean.theme = 'system';
-    if ('lang' in clean) clean.lang = clean.lang === 'en' ? 'en' : 'zh';
-    if ('closeAction' in clean && !SETTING_CLOSE_ACTIONS.includes(clean.closeAction)) clean.closeAction = 'ask';
-    if ('autoUpdateCheck' in clean) clean.autoUpdateCheck = !!clean.autoUpdateCheck;
-    if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
-    // 外观：预设 id 只做长度收敛，具体配色表在渲染端；主题色只认十六进制
-    if ('bgPreset' in clean) clean.bgPreset = String(clean.bgPreset || '').trim().slice(0, 40);
-    if ('bgCustom' in clean) clean.bgCustom = cleanHexColor(clean.bgCustom);
-    if ('fontSize' in clean) {
-      clean.fontSize = SETTING_FONT_SIZES.includes(clean.fontSize) ? clean.fontSize : 'normal';
-    }
-    if ('accentColor' in clean) clean.accentColor = cleanHexColor(clean.accentColor);
-    if ('bgImage' in clean) clean.bgImage = String(clean.bgImage || '').trim().slice(0, 120);
-    if ('uiOpacity' in clean) clean.uiOpacity = cleanOpacity(clean.uiOpacity);
-    if ('terminalTheme' in clean) clean.terminalTheme = sanitizeTerminalTheme(clean.terminalTheme);
-    if ('skippedUpdateVersion' in clean) clean.skippedUpdateVersion = String(clean.skippedUpdateVersion || '').trim().slice(0, 60);
-    if ('shortcuts' in clean) clean.shortcuts = sanitizeShortcuts(clean.shortcuts);
     const s = unwrap(store.updateSettings(clean));
     if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();

@@ -122,9 +122,10 @@ const WIDGET_COMPONENTS = {
   audit: defineAsyncComponent(() => import('../home/HomeAuditWidget.vue')),
 };
 
-const WIDGETS = Object.fromEntries(
+// 无原型的对象：备份还原进来的布局 id 可能是 constructor 之类，取 WIDGETS[id] 不该拿到 Object 本身
+const WIDGETS = Object.assign(Object.create(null), Object.fromEntries(
   Object.entries(DASH_WIDGETS).map(([id, def]) => [id, { ...def, comp: WIDGET_COMPONENTS[id] }])
-);
+));
 
 export default {
   name: 'HomeView',

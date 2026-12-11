@@ -11,13 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { normalize: normalizeAi } = require('../ai/aiSettings');
-const {
-  LOG_TOTAL_DEFAULT_MB,
-  LOG_TOTAL_MIN_MB,
-  LOG_TOTAL_MAX_MB,
-  sanitizeShortcuts,
-} = require('./assetStore');
+const { cleanSettings } = require('./assetStore');
 
 /** 包格式标识（同时作为 GCM 的 AAD，被认证，防止换头） */
 const MAGIC = Buffer.from('NTBK1', 'ascii');
@@ -326,10 +320,6 @@ function unpackBackup({ data, password }) {
   return { manifest, entries };
 }
 
-function clampLogTotalMb(v) {
-  return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
-}
-
 /**
  * 还原：只处理包里实际存在的类别。
  * 设置、资产与凭证为覆盖（dataPath 不动），AI 会话按文件叠加（同名覆盖、其余保留）。
@@ -370,14 +360,10 @@ function restoreBackup({ store, entries }) {
         if (key in incoming) clean[key] = incoming[key];
       }
     }
-    if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
-    if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
-    if ('logTotalMb' in clean) clean.logTotalMb = clampLogTotalMb(clean.logTotalMb);
-    // 备份包是外部文件，快捷键这类带结构的设置必须按设置页同一套边界收敛后再落库
-    if ('shortcuts' in clean) clean.shortcuts = sanitizeShortcuts(clean.shortcuts);
+    // 备份包是外部文件：设置字段与设置页保存走同一道清洗，脏值不能绕过边界直接落库
     // homeDashboard 只放布局与资产 id，渲染端 loadDashboard 会逐字段归一，
     // 这里直接透传，避免主进程再维护一份网格规则
-    store.updateSettings(clean);
+    store.updateSettings(cleanSettings(clean));
     summary.settings = true;
   }
 
