@@ -142,7 +142,8 @@ Linux 共享桌面。
 | 包管理 | npm（随 Node.js 发行） |
 | 操作系统 | Windows 10 及以上、macOS 11 及以上、主流 Linux 发行版；x64 与 arm64 |
 | macOS 额外 | Xcode Command Line Tools（编译系统身份认证组件） |
-| Linux 打包额外 | `apt-get install -y binutils rpm`；打 AppImage 还需 `mksquashfs` |
+| Linux 认证额外 | 查看凭证、导入/导出备份需 polkit / pkexec 及可用的认证代理 |
+| Linux 打包额外 | `apt-get install -y binutils`；打 AppImage 还需 `mksquashfs` |
 
 **本地运行**
 
@@ -161,9 +162,9 @@ npm start
 **打包发布**
 
 ```bash
-npm run pack:win     # Windows：nsis + zip，x64 与 arm64 各一份
-npm run pack:mac     # macOS：dmg + zip（arm64 / x64）+ universal pkg，需在 macOS 执行
-npm run pack:linux   # Linux：deb + rpm + AppImage + tar.xz（x64 / arm64），需在 Linux 执行
+npm run pack:win     # Windows：nsis，x64 与 arm64 各一份
+npm run pack:mac     # macOS：dmg + zip（arm64 / x64），需在 macOS 执行
+npm run pack:linux   # Linux：AppImage + tar.xz（x64 / arm64），需在 Linux 执行
 ```
 
 产物输出到 `release/`（已 gitignore，不入库）。CI（`.github/workflows/ci.yml`）在每次 push 与 PR 时用 Node 20 + `npm ci` 跑 `npm run lint` 与 `npm test`；三个平台的安装包仍由维护者在对应物理机或虚拟机上手工打包并人工验证，CI 不打包、不发布。发新版时在 GitHub 创建发行版、上传安装包，标签用 `x.y.z`，同时把 `package.json` 的 `version` 升到同一版本。
@@ -316,7 +317,8 @@ Every operation is recorded, and log data is scrubbed — passwords and credenti
 | Package manager | npm (ships with Node.js) |
 | OS | Windows 10+, macOS 11+, mainstream Linux distros; x64 and arm64 |
 | macOS extra | Xcode Command Line Tools (builds the system authentication helper) |
-| Linux packaging extra | `apt-get install -y binutils rpm`; `mksquashfs` for AppImage |
+| Linux authentication extra | polkit / pkexec with an available authentication agent to reveal credentials or import/export backups |
+| Linux packaging extra | `apt-get install -y binutils`; `mksquashfs` for AppImage |
 
 **Run locally**
 
@@ -335,9 +337,9 @@ npm start
 **Package**
 
 ```bash
-npm run pack:win     # Windows: nsis + zip, one per arch (x64 and arm64)
-npm run pack:mac     # macOS: dmg + zip per arch, plus one universal pkg — must run on macOS
-npm run pack:linux   # Linux: deb + rpm + AppImage + tar.xz, x64 and arm64 — must run on Linux
+npm run pack:win     # Windows: nsis, one per arch (x64 and arm64)
+npm run pack:mac     # macOS: dmg + zip per arch — must run on macOS
+npm run pack:linux   # Linux: AppImage + tar.xz, x64 and arm64 — must run on Linux
 ```
 
 Artifacts land in the git-ignored `release/` directory. CI (`.github/workflows/ci.yml`) runs `npm run lint` and `npm test` with Node 20 + `npm ci` on every push and PR; it does not package or publish. Installers for each platform are still packaged by hand on the maintainer's own physical machine or VM and verified manually. To ship a release, create it on GitHub with a plain `x.y.z` tag, attach the installers and bump `package.json`'s `version` to match.

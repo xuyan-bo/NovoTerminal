@@ -23,6 +23,7 @@ const AUTH_CACHE_MS = 30 * 1000;
 let lastVerifiedAt = 0;
 let authGeneration = 0;
 let macAuthProcess = null;
+let linuxAuthProcess = null;
 
 function resultMessage(code, lang) {
   const map = {
@@ -355,18 +356,56 @@ function verifyMacAuth(reason, lang) {
   });
 }
 
+function linuxAuthResult(code, lang) {
+  const messages = {
+    Verified: ['验证通过', 'Identity verified'],
+    Canceled: ['已取消验证', 'Identity verification canceled'],
+    BadCredentials: ['系统身份验证未通过', 'System authentication failed'],
+    Unavailable: ['未检测到可用的系统身份验证组件（需要 polkit / pkexec）', 'No system authentication component found (polkit / pkexec required)'],
+    NoAgent: ['当前会话没有可用的认证代理，请检查 polkit 认证代理', 'No authentication agent is available in this session. Check your polkit agent'],
+    DeviceBusy: ['系统身份验证正在进行，请稍后重试', 'System authentication is already in progress'],
+    TimedOut: ['系统身份验证超时，请重试', 'System authentication timed out. Try again'],
+    Failed: ['系统身份验证失败', 'System identity verification failed'],
+  };
+  const pair = messages[code] || messages.Failed;
+  return { ok: code === 'Verified', code, method: 'polkit', message: pair[lang === 'en' ? 1 : 0] };
+}
+
+/** Linux 统一走 polkit：pkexec 成功才放行；没有组件/代理或用户取消一律不算验证通过。 */
+function verifyLinuxAuth(lang) {
+  if (linuxAuthProcess) return Promise.resolve(linuxAuthResult('DeviceBusy', lang));
+  return new Promise((resolve) => {
+    linuxAuthProcess = execFile('pkexec', ['/bin/true'], {
+      timeout: 130000,
+      maxBuffer: 4096,
+    }, (err, _stdout, stderr) => {
+      linuxAuthProcess = null;
+      let code = 'Verified';
+      if (err) {
+        const text = String(stderr || '');
+        if (err.killed) code = 'TimedOut';
+        else if (err.code === 'ENOENT') code = 'Unavailable';
+        else if (/dismiss|cancel/i.test(text)) code = 'Canceled';
+        else if (/agent/i.test(text)) code = 'NoAgent';
+        else code = err.code === 1 ? 'BadCredentials' : 'Failed';
+      }
+      resolve(linuxAuthResult(code, lang));
+    });
+  });
+}
+
 async function verifySystemAuth(reason, hwnd, { force = false, lang = 'zh', log } = {}) {
   const startedAt = Date.now();
   const generation = authGeneration;
   let result;
-  if (process.platform === 'linux') {
-    result = { ok: true, code: 'Skipped', method: 'skipped', message: lang === 'en' ? 'System authentication is skipped on Linux' : 'Linux 跳过系统身份验证' };
-  } else if (process.platform !== 'win32' && process.platform !== 'darwin') {
+  if (process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux') {
     result = { ok: false, code: 'UnsupportedPlatform', method: 'system', message: resultMessage('UnsupportedPlatform', lang) };
   } else if (!force && Date.now() - lastVerifiedAt < AUTH_CACHE_MS) {
     result = { ok: true, code: 'Verified', method: 'cached', message: lang === 'en' ? 'Identity verified' : '验证通过' };
   } else {
-    result = process.platform === 'darwin' ? await verifyMacAuth(reason, lang) : await verifyWindowsAuth(reason, hwnd, lang);
+    if (process.platform === 'darwin') result = await verifyMacAuth(reason, lang);
+    else if (process.platform === 'linux') result = await verifyLinuxAuth(lang);
+    else result = await verifyWindowsAuth(reason, hwnd, lang);
     if (generation !== authGeneration) {
       result = { ok: false, code: 'Canceled', method: result.method, message: lang === 'en' ? 'Identity verification canceled' : '已取消验证' };
     } else if (result.ok) {
@@ -374,10 +413,9 @@ async function verifySystemAuth(reason, hwnd, { force = false, lang = 'zh', log 
     }
   }
   if (log) {
-    const skipped = result.code === 'Skipped';
     const canceled = result.code === 'Canceled' || result.code === 'UserCanceled';
-    const level = skipped || (!result.ok && !canceled) ? 'warn' : 'info';
-    log[level]('auth', skipped ? 'system authentication skipped' : 'system authentication completed', {
+    const level = !result.ok && !canceled ? 'warn' : 'info';
+    log[level]('auth', 'system authentication completed', {
       platform: process.platform, method: result.method, code: result.code, durationMs: Date.now() - startedAt,
     });
   }
@@ -388,6 +426,7 @@ function resetAuthCache() {
   lastVerifiedAt = 0;
   authGeneration++;
   if (macAuthProcess) macAuthProcess.kill();
+  if (linuxAuthProcess) linuxAuthProcess.kill();
 }
 
 module.exports = { verifySystemAuth, resetAuthCache };

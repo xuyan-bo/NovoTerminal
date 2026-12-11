@@ -242,7 +242,7 @@ export default {
       { title: 'Host key verification', body: 'Ask on first use, auto-accept or strict verification — never silent trust.' },
       { title: 'Model and data boundaries', body: 'The API key is used only in the main process; with local models the conversation never leaves the machine.' },
     ],
-    note: 'On Linux, system authentication is skipped after your confirmation, and the UI says so instead of pretending the identity was verified.',
+    note: 'Windows uses Hello / account password, macOS uses its native helper, and Linux uses polkit / pkexec. Failed authentication never grants access on any platform.',
   },
   download: {
     eyebrow: 'DOWNLOAD',
@@ -260,19 +260,19 @@ export default {
     os: {
       win: {
         name: 'Windows',
-        meta: ['Windows 10 and later', 'NSIS installer / portable ZIP'],
+        meta: ['Windows 10 and later', 'NSIS installer'],
         arch: 'x64 · arm64',
         button: 'Download for Windows',
       },
       mac: {
         name: 'macOS',
-        meta: ['macOS 11 and later', 'DMG / ZIP / Universal PKG'],
+        meta: ['macOS 11 and later', 'DMG / ZIP'],
         arch: 'Apple Silicon · Intel',
         button: 'Download for macOS',
       },
       linux: {
         name: 'Linux',
-        meta: ['Major distributions', 'DEB / RPM / AppImage / tar.xz'],
+        meta: ['Major distributions', 'AppImage / tar.xz'],
         arch: 'x64 · arm64',
         button: 'Download for Linux',
       },
@@ -280,12 +280,12 @@ export default {
     table: {
       head: ['Platform', 'Minimum version', 'Package formats', 'Architectures'],
       rows: [
-        ['Windows', 'Windows 10', 'NSIS installer, ZIP', 'x64 / arm64'],
-        ['macOS', 'macOS 11', 'DMG, ZIP, Universal PKG', 'Apple Silicon / Intel'],
-        ['Linux', 'Major distributions', 'DEB, RPM, AppImage, tar.xz', 'x64 / arm64'],
+        ['Windows', 'Windows 10', 'NSIS installer', 'x64 / arm64'],
+        ['macOS', 'macOS 11', 'DMG, ZIP', 'Apple Silicon / Intel'],
+        ['Linux', 'Major distributions', 'AppImage, tar.xz', 'x64 / arm64'],
       ],
     },
-    foot: 'The macOS authentication helper is signed and shipped inside the installer, so no local toolchain is needed. To use an external RDP client, install mstsc (bundled with Windows) or FreeRDP separately.',
+    foot: 'The macOS authentication helper is signed and shipped inside the installer, so no local toolchain is needed. Linux authentication requires a polkit authentication agent. To use an external RDP client, install mstsc (bundled with Windows) or FreeRDP separately.',
     stackLabel: 'Stack',
     stack: ['Electron 33', 'Vue 3', 'Vite', 'xterm.js', 'ssh2', 'IronRDP (WASM)', 'noVNC'],
   },

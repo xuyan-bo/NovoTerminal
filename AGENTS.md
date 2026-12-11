@@ -172,7 +172,8 @@
 - 密码、私钥内容、剪贴板内容和完整资产快照不得进入日志、源码、示例、截图或提交；调试和示例只使用虚构数据。
 - 不新增不必要的凭据传递或明文副本；当前 snapshot、导出及部分协议可能携带敏感字段，不能假定已经脱敏或始终加密。
 - 持久化通过 `AssetStore` 完成，保留备份、自定义路径、默认值和既有数据语义；导入/导出的身份验证策略必须留在主进程，不能只在 UI 确认。
-- 系统认证按客户端平台分支：Windows 保留 Hello/账号密码；macOS 使用原生 LocalAuthentication（登录密码兜底），查看可复用 30 秒缓存、导入/导出重新认证；Linux 经确认跳过认证并返回 `Skipped`，不是已验证身份。未知平台拒绝，macOS 组件缺失、取消或失败不得跳过。
+- 系统认证按客户端平台分支：Windows 保留 Hello/账号密码；macOS 使用原生 LocalAuthentication（登录密码兜底）；Linux 用 polkit 的 `pkexec` 弹本地认证对话框，成功才返回 `Verified`。查看可复用 30 秒缓存、导入/导出重新认证；未知平台拒绝，任一平台组件缺失、没有认证代理、取消或失败都不得跳过。
+- 开机自启按平台实现：Windows/macOS 用 `app.setLoginItemSettings`，Linux 打包版在 XDG autostart 目录写/删 `.desktop`（AppImage 用 `process.env.APPIMAGE` 作 Exec，路径含空格等字符按 Desktop Entry 规则转义）；开发态不注册登录项，避免指向 `electron.exe`。
 - 不降低 SSH 主机密钥策略或扩大本地 VNC 代理监听范围来绕过连接问题；安全策略变化需单独说明并获得授权。
 
 ## 9. 开发命令与验证边界
@@ -186,9 +187,9 @@
 | `npm run build:renderer` | 生产渲染构建，会生成 dist；不是轻量语法检查 |
 | `npm run build:auth:mac` | 仅在 macOS 编译双架构认证组件到 `build/auth`，需要 Xcode Command Line Tools；非 macOS 不执行 |
 | `npm start` | 先构建，再运行 Electron；macOS 启动前自动编译认证组件，不是单纯启动开发服务 |
-| `npm run pack:mac` | 在 macOS 构建并打包：dmg 与 zip 各出 arm64 / x64 两份，另出一份 universal 的 `pkg`（`mac.target` 用 `{target:"pkg",arch:["universal"]}` 声明，需 Xcode CLT 的 `productbuild`）；beforePack 自动编译认证组件（已是 arm64+x86_64 通用二进制，两架构各编译一次）并随包复制、纳入签名；用户无需编译工具 |
-| `npm run pack:win` | 构建并打包 Windows x64 与 arm64 的 nsis 安装程序与 zip 绿色包；非普通修改的默认检查步骤 |
-| `npm run pack:linux` | 在 Linux 构建并打包 deb / rpm / AppImage / tar.xz（x64 与 arm64）；须在 Linux 物理机或虚拟机执行，产物落 `release/`（已 gitignore）；CI 只跑 lint 与单测、不打包，三平台安装包一律手工构建后人工验证 |
+| `npm run pack:mac` | 在 macOS 构建并打包：按 `package.json` 的 `mac.target` 出 dmg 与 zip，各含 arm64 / x64 两份；beforePack 自动编译认证组件（已是 arm64+x86_64 通用二进制，两架构各编译一次）并随包复制、纳入签名；用户无需编译工具 |
+| `npm run pack:win` | 按 `package.json` 的 `win.target` 构建并打包 Windows x64 与 arm64 的 nsis 安装程序；非普通修改的默认检查步骤 |
+| `npm run pack:linux` | 按 `package.json` 的 `linux.target` 在 Linux 构建并打包 AppImage / tar.xz（x64 与 arm64）；须在 Linux 物理机或虚拟机执行，产物落 `release/`（已 gitignore）；CI 只跑 lint 与单测、不打包，三平台安装包一律手工构建后人工验证 |
 | `npm run lint` | ESLint（flat config `eslint.config.mjs`，只开 `no-unused-vars` / `no-empty` / `no-multi-spaces` 三条且均为 warn）；`.vue` 不在解析范围内，模板问题仍需 `vue/compiler-sfc` 检查 |
 | `npm test` | Vitest 单测；node 环境，只覆盖渲染端纯函数模块（`*.test.js` 与源码同目录），不启动 Electron、不验证 IPC、UI 或真实连接 |
 
