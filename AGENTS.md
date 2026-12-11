@@ -31,20 +31,22 @@
 | `src/lib/` | 渲染端纯工具与数据模块（资产树、Markdown 渲染、首页看板的组件目录 `dashWidgets` 与网格算法 `dashGrid`），无 UI 与状态 |
 | `src/components/views/` | 页面级/根容器视图（首页、资产详情、协议视图、SFTP 页、独立会话窗口）；协议视图负责各自的输入、显示、尺寸和连接状态协调 |
 | `src/components/home/` | 首页仪表盘卡片与资产选择弹窗；只由 `HomeView.vue` 按需加载，样式一律 scoped，不得写进全局 `main.css` |
-| `src/components/dialogs/` | 模态弹窗（设置、资产/分组、方法高级参数、SSH 主题与认证、日志、关闭确认、更新提示） |
+| `src/components/dialogs/` | 模态弹窗（设置、资产/分组、方法高级参数、SSH 主题与认证、日志、关闭确认、更新提示）；`SettingsDialog.vue` 只做容器与保存/预览编排，左侧菜单各分节拆到 `settings/` 子目录 |
 | `src/components/panels/` | 应用外壳与停靠面板（侧边栏、页签栏、AI 助手、SSH 监控） |
 | `src/components/common/` | 通用小组件（右键菜单、SVG 图标、方法配置、Markdown 展示） |
 | `src/components/session/fullscreen.js` | 共用全屏生命周期；协议组件只提供样式类和尺寸回调 |
 | `src/components/sftp/` | 文件面板、传输队列、任务/传输/拖放方法及纯路径工具 |
 | `src/i18n.js`、`src/locales/`、`src/styles/main.css` | 双语文案（`src/locales/` 按语言各一文件，新增语言按此模式加文件）、主题/语言切换与文案查表入口、全局样式变量和公共样式 |
 | `electron/preload.js` | 通过 `contextBridge` 暴露具名、受限 API 和事件订阅 |
-| `electron/main.js` | 窗口、应用生命周期和 IPC 编排；具体协议逻辑交给对应模块 |
+| `electron/main.js` | 窗口、应用生命周期和 IPC 编排；具体协议逻辑交给对应模块，通道实现交给 `electron/ipc/` |
+| `electron/ipc/` | IPC 通道实现，按职责分文件：`app.js`（外观/剪贴板/更新/窗口控制/日志）、`store.js`（资产/凭证/设置/备份）、`session.js`（SSH·Telnet·VNC·RDP 会话、监控、拆分窗与页签搬运）、`sftp.js`（文件面板与传输）、`ai.js`（AI 助手）、`home.js`（首页仪表盘）。每个文件导出 `registerXxxIpc(ctx)`，只通过 `ctx` 取主进程状态与编排函数，不得直接访问 `main.js` 的模块级变量 |
 | `electron/session/` | 外部会话适配及连接探测；RDP 分内置（IronRDP-WASM，由渲染端连接）与外部客户端（mstsc/xfreerdp/wfreerdp，由本目录适配器启动）两条路径 |
 | `electron/ssh/`、`electron/telnet/`、`electron/vnc/`、`electron/rdp/`、`electron/sftp/` | 各自的连接、代理、资源和传输管理；`telnet/` 为基于 `net.Socket` 的字符终端，与 SSH 共用 `ssh:*` 数据通道并复用 `TerminalView`；`vnc/`、`rdp/` 只管本地代理的生命周期与按窗口归属回收，代理协议本身在 `electron/session/` |
 | `electron/ai/` | AI 助手的回合循环、工具与只读判定、流式客户端与会话记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
 | `electron/store/`、`electron/auth/` | 持久化与系统身份验证；UI 不绕过这些边界自行实现 |
-| `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及开发期 SSH 检查脚本；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
+| `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
 | `website/` | 独立官网工程（Vite + Vue 3，自带 `vite.config.js`，产物 `website/dist/` 可直接静态托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；下载链接指向代码托管平台 Releases，不自建资源托管 |
+| `.github/workflows/` | CI（`ci.yml`）：Node 20 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
 
 - 普通页面使用 store 页签；SFTP 使用独立窗口的 `#/sftp` 入口（会话由 `sftp:add-session` 事件交给面板，不靠 URL 传资产），拆分出去的会话窗口使用 `#window?gid=…`（一个窗口承载多条页签），两者都不擅自迁移为另一套路由。
 - SSH 实际使用主进程 ssh2 与渲染进程 xterm；VNC 使用主进程代理与 noVNC；不能把 `SessionManager` 的 SSH/VNC 占位适配器当作真实连接实现。
@@ -186,8 +188,8 @@
 | `npm start` | 先构建，再运行 Electron；macOS 启动前自动编译认证组件，不是单纯启动开发服务 |
 | `npm run pack:mac` | 在 macOS 构建并打包：dmg 与 zip 各出 arm64 / x64 两份，另出一份 universal 的 `pkg`（`mac.target` 用 `{target:"pkg",arch:["universal"]}` 声明，需 Xcode CLT 的 `productbuild`）；beforePack 自动编译认证组件（已是 arm64+x86_64 通用二进制，两架构各编译一次）并随包复制、纳入签名；用户无需编译工具 |
 | `npm run pack:win` | 构建并打包 Windows x64 与 arm64 的 nsis 安装程序与 zip 绿色包；非普通修改的默认检查步骤 |
-| `npm run pack:linux` | 在 Linux 构建并打包 deb / rpm / AppImage / tar.xz（x64 与 arm64）；须在 Linux 物理机或虚拟机执行，产物落 `release/`（已 gitignore）；仓库不配置 CI，三平台一律手工打包后人工验证 |
-| `npm run lint` | 当前仅打印占位消息，不能作为静态检查通过的证据 |
+| `npm run pack:linux` | 在 Linux 构建并打包 deb / rpm / AppImage / tar.xz（x64 与 arm64）；须在 Linux 物理机或虚拟机执行，产物落 `release/`（已 gitignore）；CI 只跑 lint 与单测、不打包，三平台安装包一律手工构建后人工验证 |
+| `npm run lint` | ESLint（flat config `eslint.config.mjs`，只开 `no-unused-vars` / `no-empty` / `no-multi-spaces` 三条且均为 warn）；`.vue` 不在解析范围内，模板问题仍需 `vue/compiler-sfc` 检查 |
 | `npm test` | Vitest 单测；node 环境，只覆盖渲染端纯函数模块（`*.test.js` 与源码同目录），不启动 Electron、不验证 IPC、UI 或真实连接 |
 
 - 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只允许主进程真正 `require` 的模块（现为 `iconv-lite`、`openai`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（约省 39 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。

@@ -1,0 +1,233 @@
+/**
+ * 应用外壳：首帧主题、外观预览与背景图、剪贴板、外部浏览器、更新、窗口控制与日志通道
+ * 由 electron/main.js 的 registerIpc 拆出，通道、参数与返回形状与拆分前完全一致。
+ */
+const fs = require('fs');
+const path = require('path');
+const {
+  app, BrowserWindow, clipboard, ipcMain, shell,
+} = require('electron');
+const { prepareBackgroundUpload } = require('../store/backgroundImage');
+const { verifySystemAuth } = require('../auth/systemAuth');
+
+module.exports = function registerAppIpc(ctx) {
+  const {
+    handle, logger, store, logStore, updater, publishTheme, resolveInitialTheme, isMainWindow,
+    untrustedSenderError, mainWindowHwnd, doMinimizeToTray, doQuit, applyZoom, clampedZoom,
+    probeReleases, resolveLatestRelease, fetchGithubRelease, fetchGiteeRelease, parseVersion,
+    isNewerVersion, RELEASES_PAGE,
+  } = ctx;
+  // preload 首帧前同步读取，只回主题，不带任何输入
+  ipcMain.on('app:initial-theme', (event) => {
+    event.returnValue = resolveInitialTheme();
+  });
+
+  // 设置页的主题是「先预览、保存才落盘」：预览只把系统标题栏和已开窗口切过去，不写库，
+  // 关掉弹窗时页面再发一次已保存的值就退回去了。只认主窗口，别处不能改全局外观。
+  // payload 可以是主题字符串（旧调用），也可以是 { theme, appearance }（带主题色/背景的完整预览）。
+  handle('theme:preview', (sender, payload) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    const p = payload && typeof payload === 'object' ? payload : { theme: payload };
+    return publishTheme(p.theme, p.appearance ? { ...p.appearance, theme: p.theme } : null, true);
+  }, true);
+  /**
+   * 背景图上传：渲染端把文件字节传过来，这里只落盘到数据目录的 backgrounds/。
+   * 文件名由主进程生成，渲染端给的原始文件名只用来取扩展名，杜绝路径穿越。
+   */
+  handle('appearance:upload-bg-image', async (sender, payload) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    const prepared = prepareBackgroundUpload(payload);
+    const dir = store.backgroundsDir();
+    const target = path.join(dir, prepared.name);
+    await fs.promises.writeFile(target, prepared.bytes);
+    // 旧图不再被引用就清掉，避免 backgrounds 目录越攒越大。
+    // 当前设置还在引用的那张要留着：设置页换图后没保存就取消，回滚还得靠它。
+    const prev = String(store.getSettings().bgImage || '');
+    for (const f of await fs.promises.readdir(dir).catch(() => [])) {
+      if (f !== prepared.name && f !== prev) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+    }
+    logger.info('settings', 'background image uploaded', {
+      name: prepared.name,
+      bytes: prepared.bytes.length,
+      replaced: !!prev,
+    });
+    return { name: prepared.name };
+  }, true);
+  /** 清除背景图：删文件并清设置（设置本身由渲染端随后保存） */
+  handle('appearance:clear-bg-image', async (sender) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    const dir = store.backgroundsDir();
+    for (const f of await fs.promises.readdir(dir).catch(() => [])) {
+      await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+    }
+    return true;
+  }, true);
+  handle('clipboard:read-text', () => {
+    try {
+      return clipboard.readText() || '';
+    } catch (_) {
+      return null;
+    }
+  }, true);
+  handle('clipboard:write-text', (text) => {
+    try {
+      clipboard.writeText(text == null ? '' : String(text));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  });
+  handle('app:open-external', async (sender, url) => {
+    // 交给系统打开的只允许网页与邮件协议：file:/ UNC 会把本机目录和网络共享摊给外部程序
+    const target = typeof url === 'string' ? url.trim() : '';
+    if (!/^https?:\/\//i.test(target) && !/^mailto:/i.test(target)) {
+      logger.warn('shell', 'external open rejected', { scheme: target.slice(0, 40) });
+      return false;
+    }
+    try {
+      await shell.openExternal(target);
+      return true;
+    } catch (e) {
+      logger.warn('shell', 'external open failed', { message: e.message });
+      return false;
+    }
+  }, true);
+  handle('update:check', async () => {
+    const current = app.getVersion();
+    const cur = parseVersion(current);
+    const probed = await probeReleases();
+    if (probed.failure) {
+      logger.warn('update', 'update check failed', {
+        current,
+        timing: probed.timing,
+        failure: probed.failure,
+      });
+      throw Object.assign(new Error(probed.failure || 'no releases found'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    const best = probed.best;
+    // 被忽略的版本按数值比较，避免标签大小写/前缀差异（V1.0.0 与 1.0.0 视为同一版本）
+    const skipped = String((store.getSettings() || {}).skippedUpdateVersion || '').trim();
+    const skippedVer = parseVersion(skipped);
+    const ignored = !!(best && skippedVer && skippedVer.every((n, i) => n === best.version[i]));
+    // hasUpdate 只看版本是否更新；是否因忽略而不打扰用户交给渲染端按启动/手动区分
+    const hasUpdate = !!(cur && best && isNewerVersion(best.version, cur));
+    logger.info('update', 'update checked', {
+      current,
+      latest: best ? best.tag : '',
+      skipped,
+      ignored,
+      timing: probed.timing,
+      failure: probed.failure,
+      hasUpdate,
+    });
+    return {
+      current,
+      hasUpdate,
+      ignored,
+      latest: hasUpdate ? best.tag : '',
+      notes: hasUpdate ? best.notes : '',
+      url: best ? best.url : RELEASES_PAGE,
+      // 「还没有发行版」和「已是最新」两种情况给不同反馈；ignored 由渲染端决定是否打扰
+      reason: hasUpdate ? '' : best ? 'up_to_date' : 'no_release',
+      // 更新形态决定渲染端给什么按钮：auto 可直接下载并重启安装，dmg 只下载安装器，manual 只能去发布页
+      mode: updater.mode(),
+      // 命中的下载源：gitee / github，仅用于日志与排障，两个源走同一条下载路径
+      source: best ? best.source : '',
+    };
+  });
+  /**
+   * 下载更新：两个源同一条路径。先由 resolveLatestRelease 选定源（Gitee 优先），
+   * 再从该源的发行版资产里挑出当前平台的安装包直接下载。
+   * 进度经 update:event 广播，渲染端的弹窗据此画进度条。
+   */
+  handle('update:download', async () => {
+    if (updater.mode() === 'manual') {
+      throw Object.assign(new Error('this build has no in-app update'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    const best = await resolveLatestRelease();
+    if (!best) {
+      throw Object.assign(new Error('no release found'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    let asset = updater.pickInstallerAsset(best.assets);
+    // 命中的源缺当前平台资产（例如镜像还没同步全）时，换另一个源再试一次
+    if (!asset) {
+      const other = best.source === 'gitee'
+        ? await fetchGithubRelease().catch(() => null)
+        : await fetchGiteeRelease().catch(() => null);
+      asset = other ? updater.pickInstallerAsset(other.assets) : null;
+      if (asset) logger.info('update', 'installer taken from the other source', { source: other.source });
+    }
+    if (!asset) {
+      throw Object.assign(new Error('no installer for this platform'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    return updater.downloadInstaller(asset);
+  }, true);
+  handle('update:install', async () => updater.install(), true);
+
+  handle('app:verify-system-auth', async (reason) => verifySystemAuth(reason, mainWindowHwnd(), {
+    lang: store.getSettings().lang, log: logger,
+  }));
+
+  // Renderer resolved the "close window" custom prompt
+  handle('app:resolve-close', async (sender, payload) => {
+    // 这条通道能直接退出整个应用，只认主窗口：关闭确认对话框只可能来自主窗口
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    const action = payload && payload.action === 'quit' ? 'quit' : 'minimize';
+    if (payload && payload.remember) {
+      try { store.updateSettings({ closeAction: action }); } catch (_) {}
+    }
+    if (action === 'quit') {
+      doQuit();
+    } else {
+      doMinimizeToTray();
+    }
+    return true;
+  }, true);
+  /** 快捷键：最小化当前窗口 */
+  handle('app:minimize-window', async (sender) => {
+    const w = BrowserWindow.fromWebContents(sender);
+    if (!w || w.isDestroyed()) return { ok: false };
+    w.minimize();
+    return { ok: true };
+  }, true);
+  /** 快捷键：窗口最大化 / 还原（不是网页全屏） */
+  handle('app:toggle-maximize', async (sender) => {
+    const w = BrowserWindow.fromWebContents(sender) || BrowserWindow.getFocusedWindow();
+    if (!w || w.isDestroyed()) return { ok: false };
+    if (w.isMaximized()) w.unmaximize();
+    else w.maximize();
+    return { ok: true, maximized: w.isMaximized() };
+  }, true);
+  /** 快捷键：在主窗口与各独立窗口之间循环，按创建顺序取下一个可见窗口 */
+  handle('app:cycle-window', async (sender, dir) => {
+    const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible());
+    if (wins.length < 2) return { ok: false };
+    const current = BrowserWindow.fromWebContents(sender) || BrowserWindow.getFocusedWindow();
+    const at = Math.max(0, wins.indexOf(current));
+    const step = Number(dir) < 0 ? -1 : 1;
+    const next = wins[(at + step + wins.length) % wins.length];
+    if (!next || next.isDestroyed()) return { ok: false };
+    if (next.isMinimized()) next.restore();
+    next.focus();
+    return { ok: true };
+  }, true);
+  /** 快捷键：页面放大/缩小/重置。落盘走 settings.zoom，与设置页滑块同一条链路 */
+  handle('app:zoom-step', async (_sender, payload) => {
+    const current = clampedZoom(store.getSettings().zoom);
+    const request = payload && typeof payload === 'object' ? payload : {};
+    const next = request.reset ? 100 : clampedZoom(current + (Number(request.delta) || 0));
+    store.updateSettings({ zoom: next });
+    applyZoom();
+    return { zoom: next };
+  }, true);
+  /** 密码长度是主进程边界：渲染端表单校验不构成安全保证。 */
+  // ---- Logs ----
+  handle('log:list', (filter) => logStore.list(filter || {}));
+  handle('log:clear', () => logStore.clear(), true);
+  handle('log:write', (sender, p) => {
+    const level =
+      p && p.level && ['error', 'warn', 'info'].includes(p.level) ? p.level : 'info';
+    return logStore.log(level, (p && p.source) || 'renderer', (p && p.message) || '', p && p.meta);
+  }, true);
+
+};

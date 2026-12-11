@@ -316,7 +316,8 @@ function notifyUnavailable() {
   ElMessage.info(t('shortcuts.unavailable'));
 }
 
-function isEditableTarget(el) {  if (!el || el.nodeType !== 1) return false;
+function isEditableTarget(el) {
+  if (!el || el.nodeType !== 1) return false;
   // xterm 的按键承接元素本身就是个 textarea（.xterm-helper-textarea），
   // 若按「正在打字」处理，终端聚焦时所有快捷键都会被跳过——这正是它们看起来完全不生效的原因。
   if (el.classList && el.classList.contains('xterm-helper-textarea')) return false;

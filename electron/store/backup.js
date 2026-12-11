@@ -16,6 +16,7 @@ const {
   LOG_TOTAL_DEFAULT_MB,
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,
+  sanitizeShortcuts,
 } = require('./assetStore');
 
 /** 包格式标识（同时作为 GCM 的 AAD，被认证，防止换头） */
@@ -57,6 +58,8 @@ const RESTORE_SETTINGS_KEYS = [
   'terminalTheme',
   'logTotalMb',
   'ai',
+  'shortcuts',
+  'homeDashboard',
 ];
 
 function fail(code, message) {
@@ -370,6 +373,10 @@ function restoreBackup({ store, entries }) {
     if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
     if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
     if ('logTotalMb' in clean) clean.logTotalMb = clampLogTotalMb(clean.logTotalMb);
+    // 备份包是外部文件，快捷键这类带结构的设置必须按设置页同一套边界收敛后再落库
+    if ('shortcuts' in clean) clean.shortcuts = sanitizeShortcuts(clean.shortcuts);
+    // homeDashboard 只放布局与资产 id，渲染端 loadDashboard 会逐字段归一，
+    // 这里直接透传，避免主进程再维护一份网格规则
     store.updateSettings(clean);
     summary.settings = true;
   }

@@ -1,0 +1,28 @@
+name: CI
+
+# 只跑静态检查与单测：这里不打包、不发布，三平台安装包仍由维护者手工构建后验证。
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # 依赖里有 electron / ssh2 / @novnc 的安装脚本，锁文件已固定版本，统一用 ci 安装保证可复现
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      # 渲染端纯函数单测（node 环境，不启动 Electron、不连真实主机）
+      - name: Unit tests
+        run: npm test

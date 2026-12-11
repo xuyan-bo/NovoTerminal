@@ -409,7 +409,11 @@ export function advancedKey(methodId) {
   return Object.prototype.hasOwnProperty.call(ADVANCED_DEFAULTS, id) ? id : '';
 }
 
-/** Merge saved advanced over defaults; blank strings / null fall back to default */
+/**
+ * 渲染端的宽松版本：只用来渲染高级参数表单与预览，空白/非法值静默回落默认值。
+ * 建连时主进程会用 electron/ssh|telnet/connection.js 的严格版本再校验一次，那里类型不符会
+ * 直接抛 SSH_CONFIG / TELNET_CONFIG——两边宽严不同是故意的，别为了「一致」把这里改成抛错。
+ */
 export function resolveAdvanced(methodId, saved) {
   const key = advancedKey(methodId);
   const base = { ...(ADVANCED_DEFAULTS[key] || {}) };
