@@ -5,6 +5,8 @@ import path from 'node:path';
 import Module from 'node:module';
 
 let tmp;
+let encryptionAvailable = true;
+let lastPlaintext = '';
 const origLoad = Module._load;
 // assetStore 是 CJS，内部 require('electron') 不走 vi.mock，直接补一个进程内的假模块
 Module._load = function (request) {
@@ -12,8 +14,8 @@ Module._load = function (request) {
     return {
       app: { getPath: () => tmp, isPackaged: false },
       safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (s) => Buffer.from(s),
+        isEncryptionAvailable: () => encryptionAvailable,
+        encryptString: (s) => { lastPlaintext = s; return Buffer.from(s); },
         decryptString: (b) => b.toString(),
       },
     };
@@ -62,8 +64,52 @@ describe('设置写入边界', () => {
   });
 });
 
+describe('凭证加密落盘', () => {
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-enc-'));
+    encryptionAvailable = true;
+    lastPlaintext = '';
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('口令写入磁盘后只以密文形态存在，解密能还原', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    store.importCredentials(JSON.stringify([
+      { id: 'c1', name: 'prod', kind: 'password', user: 'root', pass: 'SuperSecret-2026' },
+    ]));
+
+    const file = path.join(tmp, 'data', 'novoterminal.json');
+    const onDisk = fs.readFileSync(file, 'utf8');
+    expect(onDisk.startsWith(CIPHER)).toBe(true);
+    expect(onDisk).not.toContain('SuperSecret-2026');
+    expect(lastPlaintext).toContain('SuperSecret-2026');
+    expect(readStore(file).credentials[0].pass).toBe('SuperSecret-2026');
+  });
+
+  it('加密不可用时拒绝写入且不破坏已有库', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    store.importCredentials(JSON.stringify([{ id: 'c1', name: 'first', kind: 'password', pass: 'OLD' }]));
+    const file = path.join(tmp, 'data', 'novoterminal.json');
+    const before = fs.readFileSync(file, 'utf8');
+
+    encryptionAvailable = false;
+    expect(() => store.importCredentials(JSON.stringify([
+      { id: 'c2', name: 'second', kind: 'password', pass: 'NEW' },
+    ]))).toThrow(/encryption unavailable/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(readStore(file).credentials.map((c) => c.id)).toEqual(['c1']);
+    encryptionAvailable = true;
+  });
+});
+
 describe('老版本终端配色迁移', () => {
   beforeEach(() => {
+    encryptionAvailable = true;
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-store-'));
   });
 

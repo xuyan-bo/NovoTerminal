@@ -166,7 +166,7 @@ npm run pack:mac     # macOS：dmg + zip（arm64 / x64）+ universal pkg，需�
 npm run pack:linux   # Linux：deb + rpm + AppImage + tar.xz（x64 / arm64），需在 Linux 执行
 ```
 
-产物输出到 `release/`（已 gitignore，不入库）。仓库不配置 CI，三个平台都在对应的物理机或虚拟机上手工打包并人工验证；发新版时在 GitHub 创建发行版、上传安装包，标签用 `x.y.z`，同时把 `package.json` 的 `version` 升到同一版本。
+产物输出到 `release/`（已 gitignore，不入库）。CI（`.github/workflows/ci.yml`）在每次 push 与 PR 时用 Node 20 + `npm ci` 跑 `npm run lint` 与 `npm test`；三个平台的安装包仍由维护者在对应物理机或虚拟机上手工打包并人工验证，CI 不打包、不发布。发新版时在 GitHub 创建发行版、上传安装包，标签用 `x.y.z`，同时把 `package.json` 的 `version` 升到同一版本。
 
 国内网络安装 Electron 或 electron-builder 二进制慢时，先设置镜像：
 
@@ -181,7 +181,8 @@ export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-b
 | --- | --- |
 | `npm run build:renderer` | 生产渲染构建，会生成 `dist/`，不是轻量语法检查 |
 | `npm run build:auth:mac` | 仅在 macOS 编译认证组件到 `build/auth` |
-| `npm run lint` | 当前只打印占位消息，不能作为静态检查通过的证据 |
+| `npm run lint` | ESLint 9 静态检查，覆盖 `.js`/`.cjs`/`.mjs`（`.vue` 不在范围内，其语法由 `vue/compiler-sfc` 在构建时检查） |
+| `npm test` | Vitest 单元测试，覆盖渲染端纯函数与资产存储等模块 |
 
 改代码前请阅读根目录 [`AGENTS.md`](./AGENTS.md)；本 README 与代码不一致时以代码为准。
 
@@ -339,7 +340,7 @@ npm run pack:mac     # macOS: dmg + zip per arch, plus one universal pkg — mus
 npm run pack:linux   # Linux: deb + rpm + AppImage + tar.xz, x64 and arm64 — must run on Linux
 ```
 
-Artifacts land in the git-ignored `release/` directory. There is no CI pipeline: each platform is packaged by hand on its own physical machine or VM and verified manually. To ship a release, create it on GitHub with a plain `x.y.z` tag, attach the installers and bump `package.json`'s `version` to match.
+Artifacts land in the git-ignored `release/` directory. CI (`.github/workflows/ci.yml`) runs `npm run lint` and `npm test` with Node 20 + `npm ci` on every push and PR; it does not package or publish. Installers for each platform are still packaged by hand on the maintainer's own physical machine or VM and verified manually. To ship a release, create it on GitHub with a plain `x.y.z` tag, attach the installers and bump `package.json`'s `version` to match.
 
 **Other commands**
 
@@ -347,7 +348,8 @@ Artifacts land in the git-ignored `release/` directory. There is no CI pipeline:
 | --- | --- |
 | `npm run build:renderer` | Production renderer build, generates `dist/`; not a syntax check |
 | `npm run build:auth:mac` | Compiles the authentication helper into `build/auth`, macOS only |
-| `npm run lint` | Prints a placeholder message only — not evidence that static checks passed |
+| `npm run lint` | ESLint 9 static checks over `.js`/`.cjs`/`.mjs` (`.vue` is out of scope; its syntax is checked by `vue/compiler-sfc` at build time) |
+| `npm test` | Vitest unit tests covering renderer pure functions and the asset store |
 
 Read [`AGENTS.md`](./AGENTS.md) in the repository root before changing code; where this README and the code disagree, the code wins.
 

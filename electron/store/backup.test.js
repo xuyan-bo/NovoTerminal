@@ -1,0 +1,115 @@
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Module from 'node:module';
+
+let tmp;
+const origLoad = Module._load;
+Module._load = function (request) {
+  if (request === 'electron') {
+    return {
+      app: { getPath: () => tmp, isPackaged: false },
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s),
+        decryptString: (b) => b.toString(),
+      },
+    };
+  }
+  return origLoad.apply(this, arguments);
+};
+afterAll(() => { Module._load = origLoad; });
+
+const loadModules = async () => ({
+  backup: await import('./backup'),
+  assetStore: await import('./assetStore'),
+});
+
+function makeStore(AssetStore) {
+  const store = new AssetStore();
+  store.updateSettings({ lang: 'en', zoom: 9999, terminalTheme: { id: 'custom', custom: { background: 'red' } } });
+  store.importCredentials(JSON.stringify([
+    { id: 'c1', name: 'db', kind: 'password', user: 'root', pass: 's3cret' },
+  ]));
+  return store;
+}
+
+describe('备份包加解密封装', () => {
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-backup-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('口令正确时往返还原设置、资产、凭证', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = makeStore(assetStore.AssetStore);
+    const data = backup.packBackup({
+      store,
+      include: ['settings', 'assets', 'credentials'],
+      password: 'strongpass',
+      appVersion: '1.0.0',
+    });
+    expect(Buffer.isBuffer(data)).toBe(true);
+
+    const { manifest, entries } = backup.unpackBackup({ data, password: 'strongpass' });
+    expect(manifest.format).toBe('novoterminal-backup');
+    const names = entries.map((e) => e.name);
+    expect(names).toContain('settings.json');
+    expect(names).toContain('assets.json');
+    expect(names).toContain('credentials.json');
+    expect(entries.find((e) => e.name === 'credentials.json').data.toString()).toContain('s3cret');
+  });
+
+  it('错误口令与被篡改的字节流都被拒绝', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = makeStore(assetStore.AssetStore);
+    const data = backup.packBackup({
+      store, include: ['settings'], password: 'strongpass', appVersion: '1.0.0',
+    });
+
+    expect(() => backup.unpackBackup({ data, password: 'wrongpass' })).toThrow(/wrong password or corrupted/);
+    const tampered = Buffer.from(data);
+    tampered[tampered.length - 1] ^= 0xff;
+    expect(() => backup.unpackBackup({ data: tampered, password: 'strongpass' })).toThrow(/wrong password or corrupted/);
+  });
+
+  it('还原外部包时设置按设置页边界清洗，不把脏值写进库', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = makeStore(assetStore.AssetStore);
+    const data = backup.packBackup({
+      store, include: ['settings'], password: 'strongpass', appVersion: '1.0.0',
+    });
+    const { entries } = backup.unpackBackup({ data, password: 'strongpass' });
+    const settingsEntry = entries.find((e) => e.name === 'settings.json');
+    settingsEntry.data = Buffer.from(JSON.stringify({
+      zoom: 9999,
+      lang: 'fr',
+      terminalTheme: { id: 'custom', custom: { background: 'red' } },
+      uiOpacity: 5,
+      injected: 'yes',
+    }));
+
+    backup.restoreBackup({ store, entries });
+    const settings = store.getSettings();
+    expect(settings.zoom).toBe(200);
+    expect(settings.lang).toBe('zh');
+    expect(settings.uiOpacity).toBe(1);
+    expect(settings.terminalTheme.custom.background).toBe('#000000');
+    expect(settings).not.toHaveProperty('injected');
+  });
+
+  it('还原拒绝把会话文件写到目录之外', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = new assetStore.AssetStore();
+    const outside = path.join(tmp, 'outside.txt');
+    backup.restoreBackup({
+      store,
+      entries: [{ name: 'ai-sessions/../../outside.txt', data: Buffer.from('pwned') }],
+    });
+    expect(fs.existsSync(outside)).toBe(false);
+    expect(fs.existsSync(path.join(tmp, 'outside.txt'))).toBe(false);
+  });
+});

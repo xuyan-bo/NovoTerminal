@@ -1391,4 +1391,4 @@ function createTools(ctx) {
   return { definitions, invoke };
 }
 
-module.exports = { createTools, commandBrief };
+module.exports = { createTools, commandBrief, isReadOnly };
