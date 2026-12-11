@@ -466,6 +466,18 @@ export function resolveSshTheme(saved) {
   return base;
 }
 
+/**
+ * 自定义配色初值：用户没编辑过时「自定义」这一项也该是一套完整配色，
+ * 不能在列表里占一个空壳（点击选中后终端就没颜色可用了）。
+ */
+export const CUSTOM_THEME_DEFAULT = {
+  background: '#1e1e1e',
+  foreground: '#d4d4d4',
+  cursor: '#ffffff',
+  ansi: ['#000000', '#cd3131', '#0dbc79', '#e5e510', '#2472c8', '#bc3fbc', '#11a8cd', '#e5e5e5',
+    '#666666', '#f14c4c', '#23d18b', '#f5f543', '#3b8eea', '#d670d6', '#29b8db', '#e5e5e5'],
+};
+
 /** Map a color scheme into xterm.js theme options */
 export function sshThemeToXterm(colors) {
   const t = resolveSshTheme(colors);

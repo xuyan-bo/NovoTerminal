@@ -142,44 +142,51 @@
           </el-form-item>
 
           <el-form-item :label="$t('settings.accent')">
-            <div class="accent-row">
+            <div class="swatch-grid">
               <button
-                v-for="c in accentPresets"
-                :key="c"
+                v-for="c in visibleAccents"
+                :key="c.hex"
                 type="button"
-                class="accent-dot"
-                :class="{ on: (form.accentColor || '').toLowerCase() === c }"
-                :style="{ background: c }"
-                :title="c"
-                @click="onAccent(c)"
-              ></button>
-              <el-color-picker
-                v-model="form.accentColor"
-                size="small"
-                :predefine="accentPresets"
-                @change="onAccent"
-              />
+                class="swatch-cell"
+                :class="{ on: (form.accentColor || '').toLowerCase() === c.hex }"
+                :title="presetName(c)"
+                @click="onAccent(c.hex)"
+              >
+                <span class="swatch" :style="{ background: c.hex }"></span>
+                <span class="swatch-name">{{ presetName(c) }}</span>
+              </button>
+              <div class="swatch-cell swatch-cell-custom" :class="{ on: accentIsCustom }">
+                <span class="swatch" :style="{ background: form.accentColor || '#409eff' }">
+                  <el-color-picker
+                    v-model="form.accentColor"
+                    size="small"
+                    :predefine="accentPredefine"
+                    @change="onAccent"
+                  />
+                </span>
+                <span class="swatch-name">{{ $t('settings.bgCustom') }}</span>
+              </div>
             </div>
           </el-form-item>
 
           <el-form-item :label="$t('settings.bgColor')">
-            <div class="bg-grid">
+            <div class="swatch-grid">
               <button
                 v-for="p in visiblePresets"
                 :key="p.id"
                 type="button"
-                class="bg-cell"
+                class="swatch-cell"
                 :class="{ on: currentPresetId === p.id }"
                 :title="presetName(p)"
                 @click="onBgPreset(p.id)"
               >
-                <span class="bg-swatch" :style="{ background: p.bgApp, borderColor: p.border }">
-                  <span class="bg-swatch-inner" :style="{ background: p.bgPanel }"></span>
+                <span class="swatch" :style="{ background: p.bgApp, borderColor: p.border }">
+                  <span class="swatch-inner" :style="{ background: p.bgPanel }"></span>
                 </span>
-                <span class="bg-name">{{ presetName(p) }}</span>
+                <span class="swatch-name">{{ presetName(p) }}</span>
               </button>
-              <div class="bg-cell bg-cell-custom" :class="{ on: form.bgPreset === 'custom' }">
-                <span class="bg-swatch" :style="{ background: form.bgCustom || '#151b23' }">
+              <div class="swatch-cell swatch-cell-custom" :class="{ on: form.bgPreset === 'custom' }">
+                <span class="swatch" :style="{ background: form.bgCustom || '#151b23' }">
                   <el-color-picker
                     v-model="form.bgCustom"
                     size="small"
@@ -187,7 +194,7 @@
                     @change="onBgCustom"
                   />
                 </span>
-                <span class="bg-name">{{ $t('settings.bgCustom') }}</span>
+                <span class="swatch-name">{{ $t('settings.bgCustom') }}</span>
               </div>
             </div>
           </el-form-item>
@@ -231,14 +238,14 @@
           <el-form-item :label="$t('settings.terminalTheme')">
             <div class="term-list">
               <div
-                class="term-item term-item-custom"
+                class="term-item"
                 :class="{ on: form.terminalTheme.id === 'custom' }"
                 role="button"
                 tabindex="0"
-                @click="openTerminalCustom"
-                @keydown.enter.prevent="openTerminalCustom"
+                @click="onTerminalScheme('custom')"
+                @keydown.enter.prevent="onTerminalScheme('custom')"
               >
-                <span v-if="customTheme" class="term-preview" :style="{ background: customTheme.background }">
+                <span class="term-preview" :style="{ background: customTheme.background }">
                   <span
                     v-for="(c, i) in customTheme.ansi"
                     :key="i"
@@ -246,13 +253,16 @@
                     :style="{ background: c }"
                   ></span>
                 </span>
-                <span v-else class="term-preview term-preview-empty">
-                  <el-icon><EditPen /></el-icon>
-                </span>
-                <span class="term-name">
-                  {{ customTheme ? $t('settings.termCustom') : $t('settings.termCustomEmpty') }}
-                </span>
-                <span class="term-act">{{ customTheme ? $t('settings.termEdit') : $t('settings.termCreate') }}</span>
+                <span class="term-name">{{ $t('settings.termCustom') }}</span>
+                <el-icon
+                  class="term-edit"
+                  role="button"
+                  tabindex="0"
+                  :title="$t('settings.termEdit')"
+                  :aria-label="$t('settings.termEdit')"
+                  @click.stop="openTerminalCustom"
+                  @keydown.enter.stop.prevent="openTerminalCustom"
+                ><EditPen /></el-icon>
               </div>
 
               <div
@@ -327,13 +337,12 @@
               <div v-for="(svc, i) in ai.services" :key="svc.id" class="svc-card" :class="{ 'is-bad': svc._bad }">
                 <div class="svc-top">
                   <el-input v-model="svc.name" class="svc-name" maxlength="60" :placeholder="$t('settings.ai.serviceName')" />
-                  <el-tooltip v-if="svc.test" :content="svc.test.text" placement="top">
-                    <span class="svc-tag" :class="svc.test.ok ? 'ok' : 'bad'">{{ svc.test.text }}</span>
-                  </el-tooltip>
                   <span class="svc-ops">
-                    <el-button link type="primary" :loading="!!svc.testing" @click="testService(svc)">
-                      {{ $t('settings.ai.test') }}
-                    </el-button>
+                    <el-tooltip :content="$t('settings.ai.test')" placement="top">
+                      <el-button link class="svc-op" :disabled="!!svc.testing" @click="testService(svc)">
+                        <el-icon :class="{ 'is-loading': svc.testing }"><Loading v-if="svc.testing" /><Link v-else /></el-icon>
+                      </el-button>
+                    </el-tooltip>
                     <el-popconfirm
                       placement="top-end"
                       :hide-after="0"
@@ -343,9 +352,18 @@
                       @confirm="removeService(i)"
                     >
                       <template #reference>
-                        <el-button link type="primary" class="svc-del">{{ $t('settings.ai.deleteService') }}</el-button>
+                        <el-button link class="svc-op svc-del" :ref="(el) => setSvcDelTipRef(svc, el)">
+                          <el-icon><Delete /></el-icon>
+                        </el-button>
                       </template>
                     </el-popconfirm>
+                    <!-- popconfirm 的 reference 里包 tooltip 会互相抢触发，改用虚拟触发把提示绑到按钮 DOM 上 -->
+                    <el-tooltip
+                      :content="$t('settings.ai.deleteService')"
+                      placement="top"
+                      virtual-triggering
+                      :virtual-ref="svcDelTipRefs[svc.id]"
+                    />
                   </span>
                 </div>
                 <div class="svc-grid">
@@ -456,12 +474,15 @@
                   <div v-if="!svc.models.length" class="model-empty">{{ $t('settings.ai.modelsEmpty') }}</div>
                   <div v-if="manual[svc.id]" class="model-row model-add">
                     <span></span>
-                    <el-input v-model="draft[svc.id].id" class="mono" maxlength="120" :placeholder="$t('settings.ai.modelId')" @keyup.enter="addModel(svc)" />
-                    <span></span>
-                    <span class="model-ops">
-                      <el-button @click="addModel(svc)">{{ $t('settings.ai.addModel') }}</el-button>
-                      <el-button link type="primary" @click="closeManual(svc)">{{ $t('settings.cancel') }}</el-button>
-                    </span>
+                    <div class="model-add-box">
+                      <el-input v-model="draft[svc.id].id" class="mono" maxlength="120" :placeholder="$t('settings.ai.modelId')" @keyup.enter="addModel(svc)" />
+                      <button type="button" class="model-round is-ok" :title="$t('settings.ai.addModel')" @click="addModel(svc)">
+                        <el-icon><Check /></el-icon>
+                      </button>
+                      <button type="button" class="model-round is-no" :title="$t('settings.cancel')" @click="closeManual(svc)">
+                        <el-icon><Close /></el-icon>
+                      </button>
+                    </div>
                   </div>
                   <el-button v-else link type="primary" icon="Plus" @click="openManual(svc)">
                     {{ $t('settings.ai.manualAdd') }}
@@ -485,13 +506,12 @@
                   <el-select v-model="ai.search.provider" style="width: 150px" @change="onSearchProviderChange">
                     <el-option v-for="p in AI_SEARCH_PROVIDERS" :key="p.id" :value="p.id" :label="p.label" />
                   </el-select>
-                  <el-tooltip v-if="searchTest" :content="searchTest.text" placement="top">
-                    <span class="svc-tag" :class="searchTest.ok ? 'ok' : 'bad'">{{ searchTest.text }}</span>
-                  </el-tooltip>
                   <span class="svc-ops">
-                    <el-button link type="primary" :loading="searchTesting" @click="testSearch">
-                      {{ $t('settings.ai.test') }}
-                    </el-button>
+                    <el-tooltip :content="$t('settings.ai.test')" placement="top">
+                      <el-button link class="svc-op" :disabled="searchTesting" @click="testSearch">
+                        <el-icon :class="{ 'is-loading': searchTesting }"><Loading v-if="searchTesting" /><Link v-else /></el-icon>
+                      </el-button>
+                    </el-tooltip>
                   </span>
                 </div>
                 <div class="svc-grid">
@@ -549,8 +569,8 @@
               {{ $t('shortcuts.conflictCount', { n: scErrorCount }) }}
             </el-tag>
             <div class="sc-toolbar-right">
-              <el-button link type="primary" @click="detectScConflicts">{{ $t('shortcuts.detect') }}</el-button>
-              <el-button size="small" @click="resetScAll">{{ $t('shortcuts.resetAll') }}</el-button>
+              <el-button @click="detectScConflicts">{{ $t('shortcuts.detect') }}</el-button>
+              <el-button @click="resetScAll">{{ $t('shortcuts.resetAll') }}</el-button>
             </div>
           </div>
 
@@ -864,6 +884,7 @@ import {
   UI_FONTS,
   TERMINAL_THEMES,
   SSH_THEME_DEFAULT,
+  CUSTOM_THEME_DEFAULT,
   resolveSshTheme,
   AI_PERMISSIONS,
   AI_DEFAULTS,
@@ -893,6 +914,11 @@ import {
   splitCombo,
 } from '../../lib/shortcuts';
 import TerminalThemeDialog from './TerminalThemeDialog.vue';
+
+/** 自定义配色的初值副本：编辑弹窗会就地改对象，不能让它改到常量本身 */
+function defaultCustomTheme() {
+  return { ...CUSTOM_THEME_DEFAULT, ansi: CUSTOM_THEME_DEFAULT.ansi.slice() };
+}
 
 /** 把一份完整设置裁剪成外观字段：广播负载里绝不能带上 AI Key 与快捷键 */
 function appearanceOfSettings(s) {
@@ -1043,8 +1069,8 @@ export default {
       searchKey: { visible: false, checking: false },
       /** 删除按钮 hover 提示的虚拟触发节点（按 服务|模型 存放按钮 DOM） */
       delTipRefs: shallowReactive({}),
-      /** 搜索测试的结果标签：null 是还没测过，ok/bad 决定 tag 颜色。 */
-      searchTest: null,
+      /** 服务商删除按钮的虚拟触发节点（按服务 id 存放按钮 DOM） */
+      svcDelTipRefs: shallowReactive({}),
       searchTesting: false,
       ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
       sections: [
@@ -1082,7 +1108,7 @@ export default {
         bgImage: '',
         fontSize: 'normal',
         uiOpacity: 1,
-        terminalTheme: { id: 'xshell', custom: null },
+        terminalTheme: { id: 'xshell', custom: defaultCustomTheme() },
         logTotalMb: LOG_TOTAL_DEFAULT_MB,
         fileEditor: '',
         shortcuts: defaultBindings(),
@@ -1120,7 +1146,7 @@ export default {
       set(v) {
         store.settingsDialog = v;
         if (!v) {
-          this.stopScRecord();
+          this.resetTransient();
           this.picker.visible = false;
           this.modelDlg.visible = false;
           // 没保存就不该留下预览效果：按已落盘的设置重新应用一遍（保存路径里 snapshot 已刷新，等于保持新外观）
@@ -1145,6 +1171,20 @@ export default {
       const mode = this.lightMode ? 'light' : 'dark';
       return this.bgPresets.filter((p) => p.mode === mode);
     },
+    /** 主题色同样按明暗推荐：深底要亮色、浅底要深色 */
+    visibleAccents() {
+      const mode = this.lightMode ? 'light' : 'dark';
+      return this.accentPresets.filter((p) => p.mode === mode);
+    },
+    /** 取色器的预定义色板跟着当前明暗走 */
+    accentPredefine() {
+      return this.visibleAccents.map((p) => p.hex);
+    },
+    /** 选过色且不在当前推荐列表里，才算「自定义」 */
+    accentIsCustom() {
+      const cur = (this.form.accentColor || '').toLowerCase();
+      return !!cur && !this.visibleAccents.some((p) => p.hex === cur);
+    },
     /** 当前实际生效的预设：表单值缺失或明暗不匹配时回落该明暗下的默认项 */
     currentPresetId() {
       // 自定义色不走预设表：只要选了自定义就保持选中，明暗由底色的亮度决定
@@ -1157,10 +1197,10 @@ export default {
     bgImageSrc() {
       return backgroundImageSrc(this.form.bgImage);
     },
-    /** 用户自定义的终端配色：存在就说明「自定义」这一行已经有内容 */
+    /** 自定义配色行始终有内容：没编辑过就用默认那套，保证能直接选中 */
     customTheme() {
       const cur = this.form.terminalTheme || {};
-      return cur.custom ? resolveSshTheme(cur.custom) : null;
+      return resolveSshTheme(cur.custom || CUSTOM_THEME_DEFAULT);
     },
     /** 弹窗里的模型行，按用户输入的关键词过滤模型 ID。 */
     filteredPickRows() {
@@ -1211,10 +1251,8 @@ export default {
     visible(v) {
       if (v) {
         this.activeMenu = 'general';
-        this.searchKey.visible = false;
-        // 测试结果是一次性的：重开弹窗还是旧结果会误导（配置可能已经变了），一并清掉
-        this.searchTest = null;
-        this.searchTesting = false;
+        // 上一次没保存的临时状态一律不带到这次：配色弹窗、录制、拖动、草稿、悬停提示缓存
+        this.resetTransient();
         this.load();
       }
     },
@@ -1236,6 +1274,8 @@ export default {
     this.AI_SEARCH_FRESHNESS = AI_SEARCH_FRESHNESS;
     this.LOG_TOTAL_MIN_MB = LOG_TOTAL_MIN_MB;
     this.LOG_TOTAL_MAX_MB = LOG_TOTAL_MAX_MB;
+    // 下划线字段不会被代理到 this：背景图删除要等保存成功才落盘，先记住意图
+    this._bgCleared = false;
   },
   methods: {
     // 日志总量以 MB 表示，主进程按 5MB 单文件折算保留份数
@@ -1306,7 +1346,7 @@ export default {
         uiOpacity: this.clampedOpacity(s.uiOpacity),
         terminalTheme: {
           id: (s.terminalTheme && s.terminalTheme.id) || 'xshell',
-          custom: (s.terminalTheme && s.terminalTheme.custom) || null,
+          custom: (s.terminalTheme && s.terminalTheme.custom) || defaultCustomTheme(),
         },
         logTotalMb: this.clampedLogTotalMb(s.logTotalMb),
         fileEditor: s.fileEditor || '',
@@ -1333,6 +1373,7 @@ export default {
         search: { ...AI_DEFAULTS.search, ...(ai.search || {}) },
       };
       this.ensureDrafts();
+      this._bgCleared = false;
       this.applyAppearance(this.form);
       this.$nextTick(() => {
         if (this.$refs.form) this.$refs.form.clearValidate();
@@ -1406,12 +1447,10 @@ export default {
       this.form.terminalTheme = { id, custom: prev.custom || null };
       this.previewAppearance();
     },
-    /** 打开自定义配色编辑器：优先用已保存的自定义值，否则以当前选中的方案为初值 */
+    /** 打开自定义配色编辑器：始终以已保存的自定义值为初值，没编辑过就是默认那套 */
     openTerminalCustom() {
       const prev = this.form.terminalTheme || {};
-      this.termDialogSeed = prev.custom
-        ? resolveSshTheme(prev.custom)
-        : resolveSshTheme(TERMINAL_THEMES.find((x) => x.id === prev.id) || null);
+      this.termDialogSeed = resolveSshTheme(prev.custom || CUSTOM_THEME_DEFAULT);
       this.termDialogVisible = true;
     },
     saveTerminalCustom(colors) {
@@ -1461,11 +1500,12 @@ export default {
     openBgViewer() {
       if (this.form.bgImage) this.bgViewerVisible = true;
     },
-    async clearBgImage() {
+    clearBgImage() {
       this.form.bgImage = '';
       this.bgFileList = [];
       this.bgViewerVisible = false;
-      if (api.clearBackgroundImage) api.clearBackgroundImage().catch(() => {});
+      // 只清表单：取消设置时背景图要能回来，文件等保存成功后再删
+      this._bgCleared = true;
       this.previewAppearance();
     },
     onAppearanceInput() {
@@ -1531,6 +1571,27 @@ export default {
         this.stopScRecord();
       };
       document.addEventListener('pointerdown', this._scClickHandler, true);
+    },
+    /**
+     * 清掉本次留下的临时状态：这些都是「点了但没保存」的东西，
+     * 重开弹窗时还留着等于把上一次的编辑带进来。
+     */
+    resetTransient() {
+      this.stopScRecord();
+      this.scSearch = '';
+      this.reasonDraft = '';
+      this.modelDrag = { svcId: '', from: -1, to: -1 };
+      this.searchKey = { visible: false, checking: false };
+      this.searchTesting = false;
+      this.termDialogVisible = false;
+      this.termDialogSeed = null;
+      this.uploadingBg = false;
+      this.browsing = false;
+      this.pickingEditor = false;
+      this.checkingUpdate = false;
+      // 悬停提示挂在按钮 DOM 上，弹窗重建后旧节点已经没用了
+      for (const k of Object.keys(this.delTipRefs)) delete this.delTipRefs[k];
+      for (const k of Object.keys(this.svcDelTipRefs)) delete this.svcDelTipRefs[k];
     },
     stopScRecord() {
       if (this._scKeyHandler) window.removeEventListener('keydown', this._scKeyHandler, true);
@@ -1741,7 +1802,7 @@ export default {
         this.searchKey.checking = false;
       }
     },
-    /** 搜索测试：按当前所选服务商发一条真实查询，成功与否都挂在下拉右侧的 tag 上。 */
+    /** 搜索测试：按当前所选服务商发一条真实查询，成功与否都用提示条给出。 */
     async testSearch() {
       if (this.searchTesting) return;
       if (!String(this.ai.search.apiKey || '').trim()) {
@@ -1749,7 +1810,6 @@ export default {
         return;
       }
       this.searchTesting = true;
-      this.searchTest = null;
       const started = Date.now();
       try {
         unwrap(await api.aiSearchTest({
@@ -1760,9 +1820,9 @@ export default {
           freshness: this.ai.search.freshness,
           query: SEARCH_TEST_QUERIES[this.ai.search.provider] || 'hello world',
         }));
-        this.searchTest = { ok: true, text: t('settings.ai.testOk', { ms: Date.now() - started }) };
+        this.$message.success(t('settings.ai.testOk', { ms: Date.now() - started }));
       } catch (e) {
-        this.searchTest = { ok: false, text: this.aiErrorText(e) };
+        this.$message.error(this.aiErrorText(e));
       } finally {
         this.searchTesting = false;
       }
@@ -1773,6 +1833,12 @@ export default {
       const dom = el && el.$el ? el.$el : el;
       if (dom) this.delTipRefs[key] = dom;
       else delete this.delTipRefs[key];
+    },
+    /** 服务商删除按钮的 hover 提示，虚拟触发口径与模型行一致 */
+    setSvcDelTipRef(svc, el) {
+      const dom = el && el.$el ? el.$el : el;
+      if (dom) this.svcDelTipRefs[svc.id] = dom;
+      else delete this.svcDelTipRefs[svc.id];
     },
     removeService(i) {
       const [gone] = this.ai.services.splice(i, 1);
@@ -1974,16 +2040,15 @@ export default {
         return;
       }
       if (!String(svc.baseUrl || '').trim() || !String(svc.apiKey || '').trim()) {
-        svc.test = { ok: false, text: t('settings.ai.testIncomplete') };
+        this.$message.warning(t('settings.ai.testIncomplete'));
         return;
       }
       svc.testing = true;
-      svc.test = null;
       try {
         const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiKey: svc.apiKey, model: svc.models[0] ? svc.models[0].id : '' }));
-        svc.test = { ok: true, text: t('settings.ai.testOk', { ms: r.ms }) };
+        this.$message.success(t('settings.ai.testOk', { ms: r.ms }));
       } catch (e) {
-        svc.test = { ok: false, text: this.aiErrorText(e) };
+        this.$message.error(this.aiErrorText(e));
       } finally {
         svc.testing = false;
       }
@@ -2124,6 +2189,11 @@ export default {
             })
           );
           await refresh();
+          // 背景图是保存成功后才真正删文件：取消设置时旧图还要能回来
+          if (this._bgCleared && !this.form.bgImage && api.clearBackgroundImage) {
+            this._bgCleared = false;
+            api.clearBackgroundImage().catch(() => {});
+          }
           this.applyAppearance(this.form);
           this.$message.success(t('msg.settingsSaved'));
           this.visible = false;
@@ -2184,11 +2254,11 @@ export default {
 .sc-search {
   max-width: 260px;
 }
+/* 相邻按钮沿用 Element Plus 默认的 12px 间距，不再叠加 gap */
 .sc-toolbar-right {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 8px;
 }
 .sc-group-head {
   display: flex;
@@ -2399,16 +2469,16 @@ export default {
   min-width: 0;
   max-width: 360px;
 }
-/* ---------- 个性化：背景预设 / 主题色 / 终端自定义配色 ---------- */
-.bg-grid {
+/* ---------- 个性化：背景预设 / 主题色共用同一套色块网格 ---------- */
+.swatch-grid {
   display: grid;
-  /* 固定 5 列：深/浅各 9 套 + 自定义正好排满两行，第二行末尾是自定义色块 */
+  /* 固定 5 列：每套 9 个预设 + 自定义正好排满两行，第二行末尾是自定义色块 */
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   width: 100%;
   max-width: 600px;
 }
-.bg-cell {
+.swatch-cell {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2421,9 +2491,9 @@ export default {
   font-size: calc(11px * var(--fs-scale));
   cursor: pointer;
 }
-.bg-cell:hover { background: var(--bg-hover); }
-.bg-cell.on { border-color: var(--accent); color: var(--accent); }
-.bg-swatch {
+.swatch-cell:hover { background: var(--bg-hover); }
+.swatch-cell.on { border-color: var(--accent); color: var(--accent); }
+.swatch {
   display: block;
   width: 100%;
   height: 26px;
@@ -2431,45 +2501,35 @@ export default {
   border-radius: 5px;
   overflow: hidden;
 }
-.bg-swatch-inner {
+.swatch-inner {
   display: block;
   width: 55%;
   height: 100%;
   margin-left: 45%;
 }
-.bg-name { line-height: 1.2; white-space: nowrap; }
+.swatch-name { line-height: 1.2; white-space: nowrap; }
 /* 自定义色块：色块本身就是取色器的触发区，点哪儿都能打开取色面板 */
-.bg-cell-custom { cursor: default; }
-.bg-cell-custom .bg-swatch {
+.swatch-cell-custom { cursor: default; }
+.swatch-cell-custom .swatch {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.bg-cell-custom :deep(.el-color-picker__trigger) {
+.swatch-cell-custom :deep(.el-color-picker__trigger) {
   width: 100%;
   height: 100%;
   padding: 0;
   border: none;
   background: transparent;
 }
-.bg-cell-custom :deep(.el-color-picker__color) { display: none; }
-.bg-cell-custom :deep(.el-color-picker__icon) {
+.swatch-cell-custom :deep(.el-color-picker__color) { display: none; }
+.swatch-cell-custom :deep(.el-color-picker__icon) {
   color: var(--text);
   font-size: calc(12px * var(--fs-scale));
   /* 默认只在 hover 时显示，自定义格需要常驻提示「可点开选色」 */
   opacity: 1;
 }
-.accent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; max-width: 560px; }
-.accent-dot {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  cursor: pointer;
-}
-.accent-dot.on { box-shadow: 0 0 0 2px var(--bg-panel), 0 0 0 4px var(--accent); }
 .bg-uploader :deep(.el-upload--picture-card),
 .bg-uploader :deep(.el-upload-list--picture-card .el-upload-list__item) {
   width: 96px;
@@ -2482,15 +2542,13 @@ export default {
    打开 viewer 或点击其他地方后容易残留；背景图已有删除按钮，直接隐藏 */
 .bg-uploader :deep(.el-icon--close-tip) { display: none !important; }
 /* ---------- 终端配色列表：色板缩略 + 名称，选中行描边 ---------- */
+/* 列表直接平铺，滚动交给设置弹窗自己的 body，避免出现两条滚动条 */
 .term-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: 100%;
   max-width: 520px;
-  max-height: 300px;
-  overflow-y: auto;
-  padding-right: 4px;
 }
 .term-item {
   display: flex;
@@ -2528,16 +2586,6 @@ export default {
   height: 9px;
   border-radius: 2px;
 }
-.term-preview-empty {
-  /* 和其它缩略图同宽同高，列表左缘才对得齐 */
-  width: 112px;
-  height: 30px;
-  grid-template-columns: 1fr;
-  place-items: center;
-  color: var(--text-3);
-  border-style: dashed;
-  font-size: calc(14px * var(--fs-scale));
-}
 .term-name {
   flex: 1;
   min-width: 0;
@@ -2546,10 +2594,24 @@ export default {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.term-act {
+/* 自定义行的编辑入口：与侧栏/路径栏同款图标按钮，只有点它才进配色编辑弹窗 */
+.term-edit {
   flex: none;
-  font-size: calc(11.5px * var(--fs-scale));
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-2);
+  font-size: calc(14px * var(--fs-scale));
+  cursor: pointer;
+  outline: none;
+  transition: color 0.15s, border-color 0.15s;
+}
+.term-edit:hover,
+.term-edit:focus-visible {
   color: var(--accent);
+  border-color: var(--accent);
 }
 .term-check {
   flex: none;
@@ -2564,10 +2626,12 @@ export default {
 .svc-card.is-bad { border-color: var(--danger); }
 .svc-top { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
 .svc-name { max-width: 150px; flex: none; }
-.svc-tag { font-size: calc(10px * var(--fs-scale)); padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; flex: none; }
-.svc-tag.ok { background: rgba(103, 194, 58, 0.16); color: var(--success); }
-.svc-tag.bad { background: rgba(245, 108, 108, 0.16); color: var(--danger); }
 .svc-ops { margin-left: auto; display: flex; align-items: center; flex: none; gap: 6px; }
+/* 服务商操作图标与模型行同一口径：固定 20px、hover 提亮，删除 hover 走危险色 */
+.svc-op { width: 20px; height: 20px; margin: 0; padding: 0; font-size: calc(15px * var(--fs-scale)); color: var(--text-3); }
+.svc-op :deep(.el-icon) { font-size: calc(15px * var(--fs-scale)); }
+.svc-op:hover { color: var(--accent); }
+.svc-op.svc-del:hover { color: var(--danger); }
 .svc-count { margin-bottom: 9px; width: 150px; }
 .svc-count .el-input-number { width: 100%; }
 /* el-button 的 type="text" 在 Element Plus 3.0 移除，按官方说明改用 link 属性（配 type 指定主题色）。
@@ -2577,13 +2641,6 @@ export default {
   height: 32px;
   padding: 8px 0;
   --el-button-hover-link-text-color: var(--el-color-primary-light-3);
-}
-/* 删除按钮走危险色：.el-button.is-link 的文字色权重高于 .svc-del，这里一起提权才压得住 */
-.el-button.svc-del {
-  color: var(--danger);
-}
-.el-button.svc-del:hover {
-  color: var(--danger-hover, #f78989);
 }
 .svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .svc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -2633,6 +2690,27 @@ export default {
 .model-op.model-del:hover { color: var(--danger); }
 .model-empty { font-size: calc(11.5px * var(--fs-scale)); color: var(--text-3); padding: 2px 0 4px; }
 .model-add { margin-top: 4px; }
+/* 手动添加行：对号/叉号做成圆形图标并紧跟输入框，不甩到最右的操作列 */
+.model-add-box { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.model-add-box .el-input { flex: 1 1 auto; min-width: 0; }
+.model-round {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: transparent;
+  font-size: calc(13px * var(--fs-scale));
+}
+.model-round :deep(.el-icon) { font-size: calc(13px * var(--fs-scale)); }
+.model-round.is-ok { color: var(--success); }
+.model-round.is-no { color: var(--danger); }
+.model-round.is-ok:hover { background: rgba(103, 194, 58, 0.16); }
+.model-round.is-no:hover { background: rgba(245, 108, 108, 0.16); }
 /* 三种状态共用固定高度：加载时不会只有一行、结果回来也不会突然撑开弹窗 */
 .pick-stage { height: 320px; display: flex; flex-direction: column; }
 .pick-head { margin-bottom: 8px; }

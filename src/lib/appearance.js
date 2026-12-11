@@ -59,10 +59,31 @@ export function buildCustomPreset(hex) {
   };
 }
 
-/** 主题色候选，与截图一致：绿、石墨、黑、雾蓝紫、蓝、棕、青、橙、粉、红、米 */
+/**
+ * 主题色候选：按明暗各给一套推荐色，与背景预设同构（名称同 BG_PRESETS 不走 i18n 表）。
+ * 深色背景上要够亮才看得清，浅色背景上要够深才压得住，所以两套不是同一批色值。
+ * 每套 9 个，加上末尾的自定义入口正好排满两行。
+ */
 export const ACCENT_PRESETS = [
-  '#3fb950', '#4b5563', '#111111', '#7f8fd6', '#3b82f6',
-  '#a8834f', '#0ea5c4', '#f59e0b', '#ec4899', '#ef4444', '#a8a29e',
+  { hex: '#3fb950', zh: '青绿', en: 'Green', mode: 'dark' },
+  { hex: '#7f8fd6', zh: '雾蓝紫', en: 'Haze', mode: 'dark' },
+  { hex: '#3b82f6', zh: '蔚蓝', en: 'Blue', mode: 'dark' },
+  { hex: '#0ea5c4', zh: '湖青', en: 'Cyan', mode: 'dark' },
+  { hex: '#f59e0b', zh: '琥珀', en: 'Amber', mode: 'dark' },
+  { hex: '#ec4899', zh: '玫红', en: 'Rose', mode: 'dark' },
+  { hex: '#ef4444', zh: '朱红', en: 'Red', mode: 'dark' },
+  { hex: '#a8834f', zh: '沙棕', en: 'Sand', mode: 'dark' },
+  { hex: '#a8a29e', zh: '暖灰', en: 'Warm Gray', mode: 'dark' },
+
+  { hex: '#2f9e44', zh: '青绿', en: 'Green', mode: 'light' },
+  { hex: '#5b5bd6', zh: '靛蓝', en: 'Indigo', mode: 'light' },
+  { hex: '#2563eb', zh: '蔚蓝', en: 'Blue', mode: 'light' },
+  { hex: '#0e8fa8', zh: '湖青', en: 'Cyan', mode: 'light' },
+  { hex: '#b45309', zh: '琥珀', en: 'Amber', mode: 'light' },
+  { hex: '#db2777', zh: '玫红', en: 'Rose', mode: 'light' },
+  { hex: '#dc2626', zh: '朱红', en: 'Red', mode: 'light' },
+  { hex: '#8a6a3f', zh: '沙棕', en: 'Sand', mode: 'light' },
+  { hex: '#6b7280', zh: '石墨', en: 'Graphite', mode: 'light' },
 ];
 
 export const UI_OPACITY_MIN = 0;

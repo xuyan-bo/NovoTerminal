@@ -283,10 +283,6 @@ export default {
     },
     async finishEdit() {
       if (this.draft) dashboard.layout = this.draft.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
-      // 移除过的组件顺手清掉资产选择，否则再加回来会沿用看不见的旧配置
-      for (const id of Object.keys(dashboard.cfg)) {
-        if (WIDGETS[id] && !dashboard.layout.some((w) => w.id === id)) dashboard.cfg[id] = [];
-      }
       this.draft = null;
       this.editing = false;
       await this.persist();

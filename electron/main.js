@@ -1183,12 +1183,14 @@ function applyNativeTheme(theme) {
  * 主题变更要落到每个已开窗口：子窗口的 store 不会自己重新读设置，只靠发起方 refresh() 只能刷新
  * 自己那一份。这里只广播主题，不落盘——设置页的预览和保存都走这条，取消时把已保存的值再发一次
  * 就退回去了。
+ * preview 是设置页的临时预览：接收方只重贴样式，不能把它当已保存值写进本地快照。
  */
-function publishTheme(theme, appearance) {
+function publishTheme(theme, appearance, preview) {
   const source = applyNativeTheme(theme);
   const settings = store && store.getSettings ? store.getSettings() : {};
   send('theme:changed', {
     theme: source,
+    preview: !!preview,
     // 预览时外观字段来自设置页表单，保存时直接读已落盘的设置
     appearance: appearance || { ...appearanceOf(settings), theme: source },
   });
@@ -1228,7 +1230,7 @@ function registerIpc() {
   handle('theme:preview', (sender, payload) => {
     if (!isMainWindow(sender)) throw untrustedSenderError();
     const p = payload && typeof payload === 'object' ? payload : { theme: payload };
-    return publishTheme(p.theme, p.appearance ? { ...p.appearance, theme: p.theme } : null);
+    return publishTheme(p.theme, p.appearance ? { ...p.appearance, theme: p.theme } : null, true);
   }, true);
   /**
    * 背景图上传：渲染端把文件字节传过来，这里只落盘到数据目录的 backgrounds/。
@@ -1240,10 +1242,11 @@ function registerIpc() {
     const dir = store.backgroundsDir();
     const target = path.join(dir, prepared.name);
     await fs.promises.writeFile(target, prepared.bytes);
-    // 旧图不再被引用就清掉，避免 backgrounds 目录越攒越大
+    // 旧图不再被引用就清掉，避免 backgrounds 目录越攒越大。
+    // 当前设置还在引用的那张要留着：设置页换图后没保存就取消，回滚还得靠它。
     const prev = String(store.getSettings().bgImage || '');
     for (const f of await fs.promises.readdir(dir).catch(() => [])) {
-      if (f !== prepared.name) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+      if (f !== prepared.name && f !== prev) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
     }
     logger.info('settings', 'background image uploaded', {
       name: prepared.name,

@@ -88,7 +88,7 @@
       <el-form-item v-if="form.auth.mode === 'credential'" prop="auth.credentialId">
         <el-select v-model="form.auth.credentialId" :placeholder="$t('asset.credentialPh')">
           <el-option v-for="c in mainCredentialOptions" :key="c.id" :label="c.name" :value="c.id">
-            <span class="opt-name">{{ c.name }}</span>
+            <span class="opt-name">{{ c.name }}<span v-if="c.user"> · {{ c.user }}</span></span>
             <span class="pill" :class="c.kind === 'key' ? 'cred-kind-key' : 'cred-kind-pass'">
               {{ c.kind === 'key' ? $t('cred.kindKey') : $t('cred.kindPassword') }}
             </span>
