@@ -31,6 +31,7 @@ function mockSettings() {
     bgPreset: '',
     bgCustom: '',
     accentColor: '',
+    accentCustom: '',
     bgImage: '',
     fontSize: 'normal',
     uiOpacity: 1,

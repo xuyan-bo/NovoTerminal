@@ -165,6 +165,7 @@ function appearanceOf(settings) {
     bgPreset: String(s.bgPreset || '').slice(0, 40),
     bgCustom: cleanHexColor(s.bgCustom),
     accentColor: cleanHexColor(s.accentColor),
+    accentCustom: cleanHexColor(s.accentCustom),
     bgImage: String(s.bgImage || '').slice(0, 120),
     fontSize: SETTING_FONT_SIZES.includes(s.fontSize) ? s.fontSize : 'normal',
     uiOpacity: cleanOpacity(s.uiOpacity),

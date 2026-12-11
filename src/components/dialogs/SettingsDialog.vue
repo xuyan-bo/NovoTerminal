@@ -66,6 +66,7 @@
             :font="form.font"
             :font-size="form.fontSize"
             :accent-color="form.accentColor"
+            :accent-custom="form.accentCustom"
             :bg-preset="form.bgPreset"
             :bg-custom="form.bgCustom"
             :ui-opacity="form.uiOpacity"
@@ -82,9 +83,11 @@
             @font-change="onFont"
             @font-size-change="onFontSize"
             @accent-change="onAccent"
-            @update:accent-color="form.accentColor = $event"
+            @accent-custom-pick="onAccentCustomPick"
+            @accent-custom-select="onAccentCustomSelect"
             @bg-preset-change="onBgPreset"
             @bg-custom-change="onBgCustom"
+            @bg-custom-select="onBgCustomSelect"
             @update:bg-custom="form.bgCustom = $event"
             @opacity-input="onAppearanceInput"
             @update:bg-image="form.bgImage = $event"
@@ -134,6 +137,7 @@ import {
   BG_PRESETS,
   ACCENT_PRESETS,
   UI_OPACITY_MIN,
+  CUSTOM_ACCENT_DEFAULT,
   defaultPresetId,
   findBgPreset,
   buildCustomPreset,
@@ -158,6 +162,13 @@ import SettingsAbout from './settings/SettingsAbout.vue';
 /** 自定义配色的初值副本：编辑弹窗会就地改对象，不能让它改到常量本身 */
 function defaultCustomTheme() {
   return { ...CUSTOM_THEME_DEFAULT, ansi: CUSTOM_THEME_DEFAULT.ansi.slice() };
+}
+
+/** 老设置没有 accentCustom：当时自定义色直接写进 accentColor，非预设色就是自定义色 */
+function legacyAccentCustom(s) {
+  const color = String((s && s.accentColor) || '').toLowerCase();
+  if (!color || ACCENT_PRESETS.some((p) => p.hex === color)) return '';
+  return String(s.accentColor);
 }
 
 /** 把一份完整设置裁剪成外观字段：广播负载里绝不能带上 AI Key 与快捷键 */
@@ -209,6 +220,7 @@ export default {
         bgPreset: '',
         bgCustom: '',
         accentColor: '',
+        accentCustom: '',
         bgImage: '',
         fontSize: 'normal',
         uiOpacity: 1,
@@ -358,6 +370,7 @@ export default {
         bgPreset: s.bgPreset || '',
         bgCustom: s.bgCustom || '',
         accentColor: s.accentColor || '',
+        accentCustom: s.accentCustom || legacyAccentCustom(s),
         bgImage: s.bgImage || '',
         fontSize: ['normal', 'large', 'bold'].includes(s.fontSize) ? s.fontSize : 'normal',
         uiOpacity: this.clampedOpacity(s.uiOpacity),
@@ -419,8 +432,15 @@ export default {
       const hex = String(color || '').trim();
       if (!hex) return;
       this.form.bgCustom = hex;
+      this.applyBgCustom();
+    },
+    /** 点自定义格的文字/留白：沿用已选背景色切回自定义，不强制重新取色 */
+    onBgCustomSelect() {
+      this.applyBgCustom();
+    },
+    applyBgCustom() {
       this.form.bgPreset = 'custom';
-      this.form.theme = buildCustomPreset(hex).mode;
+      this.form.theme = buildCustomPreset(this.form.bgCustom).mode;
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
@@ -429,7 +449,21 @@ export default {
       this.previewAppearance();
     },
     onAccent(color) {
+      // 内置色只改当前生效色，自定义格记住的值不能被覆盖
       this.form.accentColor = color || '';
+      this.previewAppearance();
+    },
+    /** 取色器选完自定义色：同时记住色值并让它立即生效 */
+    onAccentCustomPick(color) {
+      const hex = String(color || '').trim();
+      if (!hex) return;
+      this.form.accentCustom = hex;
+      this.form.accentColor = hex;
+      this.previewAppearance();
+    },
+    /** 点自定义格的文字/留白：用上次记住的色值切回自定义主题色 */
+    onAccentCustomSelect() {
+      this.form.accentColor = this.form.accentCustom || CUSTOM_ACCENT_DEFAULT;
       this.previewAppearance();
     },
     /** 选中内置方案：保留已保存的自定义配色，切回自定义时不用重填 */
@@ -522,6 +556,7 @@ export default {
               bgPreset: this.currentPresetId,
               bgCustom: this.form.bgCustom || '',
               accentColor: this.form.accentColor || '',
+              accentCustom: this.form.accentCustom || '',
               bgImage: this.form.bgImage || '',
               fontSize: this.form.fontSize || 'normal',
               uiOpacity: this.clampedOpacity(this.form.uiOpacity),

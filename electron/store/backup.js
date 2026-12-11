@@ -47,6 +47,7 @@ const RESTORE_SETTINGS_KEYS = [
   'bgPreset',
   'bgCustom',
   'accentColor',
+  'accentCustom',
   'fontSize',
   'uiOpacity',
   'terminalTheme',

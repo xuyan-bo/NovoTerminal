@@ -59,14 +59,17 @@
         <span class="swatch" :style="{ background: c.hex }"></span>
         <span class="swatch-name">{{ presetName(c) }}</span>
       </button>
-      <div class="swatch-cell swatch-cell-custom" :class="{ on: accentIsCustom }">
-        <span class="swatch" :style="{ background: accentColor || '#409eff' }">
+      <div
+        class="swatch-cell swatch-cell-custom"
+        :class="{ on: accentIsCustom }"
+        @click="$emit('accent-custom-select')"
+      >
+        <span class="swatch" :style="{ background: accentCustom || CUSTOM_ACCENT_DEFAULT }" @click.stop>
           <el-color-picker
-            :model-value="accentColor"
+            :model-value="accentCustom || CUSTOM_ACCENT_DEFAULT"
             size="small"
             :predefine="accentPredefine"
-            @update:model-value="$emit('update:accent-color', $event)"
-            @change="$emit('accent-change', $event)"
+            @update:model-value="$emit('accent-custom-pick', $event)"
           />
         </span>
         <span class="swatch-name">{{ $t('settings.bgCustom') }}</span>
@@ -90,10 +93,14 @@
         </span>
         <span class="swatch-name">{{ presetName(p) }}</span>
       </button>
-      <div class="swatch-cell swatch-cell-custom" :class="{ on: bgPreset === 'custom' }">
-        <span class="swatch" :style="{ background: bgCustom || '#151b23' }">
+      <div
+        class="swatch-cell swatch-cell-custom"
+        :class="{ on: bgPreset === 'custom' }"
+        @click="$emit('bg-custom-select')"
+      >
+        <span class="swatch" :style="{ background: bgCustom || '#151b23' }" @click.stop>
           <el-color-picker
-            :model-value="bgCustom"
+            :model-value="bgCustom || '#151b23'"
             size="small"
             :predefine="bgCustomPredefine"
             @update:model-value="$emit('update:bg-custom', $event)"
@@ -204,7 +211,7 @@
 <script>
 import { api, unwrap, store, connectionErrorMessage } from '../../../store';
 import { t } from '../../../i18n';
-import { UI_OPACITY_MIN, backgroundImageSrc } from '../../../lib/appearance';
+import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc } from '../../../lib/appearance';
 import {
   UI_FONTS,
   TERMINAL_THEMES,
@@ -232,6 +239,7 @@ export default {
     font: { type: String, default: 'default' },
     fontSize: { type: String, default: 'normal' },
     accentColor: { type: String, default: '' },
+    accentCustom: { type: String, default: '' },
     bgPreset: { type: String, default: '' },
     bgCustom: { type: String, default: '' },
     uiOpacity: { type: Number, default: 1 },
@@ -250,9 +258,11 @@ export default {
     'font-change',
     'font-size-change',
     'accent-change',
-    'update:accent-color',
+    'accent-custom-pick',
+    'accent-custom-select',
     'bg-preset-change',
     'bg-custom-change',
+    'bg-custom-select',
     'update:bg-custom',
     'opacity-input',
     'update:bg-image',
@@ -268,6 +278,7 @@ export default {
       fonts: UI_FONTS,
       terminalThemes: TERMINAL_THEMES,
       UI_OPACITY_MIN,
+      CUSTOM_ACCENT_DEFAULT,
       bgCustomPredefine: ['#0f1419', '#151b23', '#1c2430', '#0c1a2b', '#1a1220', '#0e1f1c', '#f5f7fa', '#eef5fd', '#f1faf4', '#fdf8e9'],
       uploadingBg: false,
       bgViewerVisible: false,
@@ -437,13 +448,19 @@ export default {
   margin-left: 45%;
 }
 .swatch-name { line-height: 1.2; white-space: nowrap; }
-/* 自定义色块：色块本身就是取色器的触发区，点哪儿都能打开取色面板 */
-.swatch-cell-custom { cursor: default; }
+/* 自定义色块：整格可点选「自定义」，颜色条本身是取色器触发区 */
+.swatch-cell-custom { cursor: pointer; }
 .swatch-cell-custom .swatch {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+/* el-color-picker 默认只有 24px，撑满整条颜色条才能点哪儿都弹取色面板 */
+.swatch-cell-custom :deep(.el-color-picker) {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .swatch-cell-custom :deep(.el-color-picker__trigger) {
   width: 100%;

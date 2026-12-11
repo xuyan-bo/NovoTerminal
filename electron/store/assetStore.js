@@ -269,6 +269,7 @@ function cleanSettings(raw) {
   if ('bgCustom' in clean) clean.bgCustom = cleanHexColor(clean.bgCustom);
   if ('fontSize' in clean) clean.fontSize = SETTING_FONT_SIZES.includes(clean.fontSize) ? clean.fontSize : 'normal';
   if ('accentColor' in clean) clean.accentColor = cleanHexColor(clean.accentColor);
+  if ('accentCustom' in clean) clean.accentCustom = cleanHexColor(clean.accentCustom);
   if ('bgImage' in clean) clean.bgImage = String(clean.bgImage || '').trim().slice(0, 120);
   if ('uiOpacity' in clean) clean.uiOpacity = cleanOpacity(clean.uiOpacity);
   if ('terminalTheme' in clean) clean.terminalTheme = sanitizeTerminalTheme(clean.terminalTheme);
@@ -327,6 +328,7 @@ function defaultData() {
       bgPreset: '',
       bgCustom: '',
       accentColor: '',
+      accentCustom: '',
       bgImage: '',
       fontSize: 'normal',
       uiOpacity: 1,

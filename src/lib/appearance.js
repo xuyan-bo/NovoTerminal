@@ -86,6 +86,9 @@ export const ACCENT_PRESETS = [
   { hex: '#6b7280', zh: '石墨', en: 'Graphite', mode: 'light' },
 ];
 
+/** 自定义主题色的初值：不在推荐表里，选中后能与内置色明确区分 */
+export const CUSTOM_ACCENT_DEFAULT = '#8b5cf6';
+
 export const UI_OPACITY_MIN = 0;
 
 /** 界面字体档位：scale 只放大文字（布局与图标不变），weight 是正文字重 */

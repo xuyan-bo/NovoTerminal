@@ -44,6 +44,7 @@ describe('设置写入边界', () => {
       uiOpacity: 5,
       bgCustom: 'red',
       accentColor: '#ABCDEF',
+      accentCustom: 'red',
       terminalTheme: { id: 'custom', custom: { background: 'red', ansi: ['#fff'] } },
       shortcuts: { 'app.settings': ['Mod+S'], constructor: ['x'] },
       ai: { permission: 'god' },
@@ -56,6 +57,7 @@ describe('设置写入边界', () => {
       uiOpacity: 1,
       bgCustom: '',
       accentColor: '#abcdef',
+      accentCustom: '',
     });
     expect(out.terminalTheme.custom.background).toBe('#000000');
     expect(out.terminalTheme.custom.ansi).toEqual([]);
