@@ -98,6 +98,12 @@
       <el-form-item :label="$t('asset.note')" prop="note">
         <el-input v-model="form.note" type="textarea" :rows="2" />
       </el-form-item>
+      <el-form-item :label="$t('asset.aiAccess')">
+        <el-radio-group v-model="form.aiAccess">
+          <el-radio value="allow">{{ $t('asset.aiAllow') }}</el-radio>
+          <el-radio value="deny">{{ $t('asset.aiDeny') }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
       <el-divider content-position="left" class="section-divider">{{ $t('asset.methods') }}</el-divider>
       <el-form-item label="" label-width="0" prop="methods" class="methods-item">
         <MethodConfig
@@ -207,6 +213,7 @@ export default {
         path: [],
         host: '',
         note: '',
+        aiAccess: 'allow',
         auth: emptyMainAuth(),
       },
       cascaderProps: {
@@ -520,6 +527,7 @@ export default {
           path: folderIdPath(this.groups, hit.group.id),
           host: a.host,
           note: a.note || '',
+          aiAccess: a.aiAccess === 'deny' ? 'deny' : 'allow',
           // auth 必须跟着这次整体赋值一起进 form，避免表单草稿与打开时的快照脱节
           auth: {
             mode: auth.mode || 'none',
@@ -544,6 +552,7 @@ export default {
           path: fallbackGid ? folderIdPath(this.groups, fallbackGid) : [],
           host: '',
           note: '',
+          aiAccess: 'allow',
           auth: emptyMainAuth(),
         };
         this.draft = {};
@@ -662,6 +671,7 @@ export default {
             host: normalizeHost(this.form.host),
             auth: { ...this.form.auth },
             note: this.form.note,
+            aiAccess: this.form.aiAccess,
             methods,
             gid: this.form.gid,
           });

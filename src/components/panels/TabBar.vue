@@ -46,7 +46,7 @@
             @contextmenu.prevent="onTabContextmenu($event, t)"
           >
             <el-icon v-if="isEpIcon(t.icon)" class="tab-glyph"><component :is="t.icon" /></el-icon>
-            <svg-icon v-else class="tab-glyph" :name="t.icon" />
+            <svg-icon v-else class="tab-glyph" :name="t.icon" :size="t.id === 'ai-workspace' ? 12 : undefined" />
             <span>{{ tabTitle(t) }}</span>
             <span
               v-if="t.connState"
@@ -186,6 +186,7 @@ export default {
       // touch localeTick so the home tab label follows language switches
       void this.localeTick;
       if (tab.id === 'home') return this.$t('nav.home');
+      if (tab.id === 'ai-workspace') return this.$t('nav.aiWorkspace');
       return tab.title;
     },
     /** 状态点提示：没在看的页签有新输出时点转蓝，文案补一句说明，不加图标 */

@@ -3,7 +3,8 @@
  * 由 electron/main.js 的 registerIpc 拆出，通道、参数与返回形状与拆分前完全一致。
  */
 const fs = require('fs');
-const { BrowserWindow, shell } = require('electron');
+const path = require('path');
+const { BrowserWindow, dialog, app, shell } = require('electron');
 const {
   fileOf: aiAttachmentFile,
   pickFiles: pickAiFiles,
@@ -21,6 +22,14 @@ module.exports = function registerAiIpc(ctx) {
   const {
     handle, logger, store, aiAssistant, ownSsh, liveState,
   } = ctx;
+  /**
+   * AI 会话归属判定：普通会话仍要求「这条 SSH 会话归本窗口」；
+   * ai-workspace 伪会话（首页 AI 工作台）不绑定 SSH，允许任意窗口——
+   * 事件本来就不带 ownerId，广播给全部窗口，各自的面板按 sessionId 过滤。
+   */
+  const ownAi = (sender, sessionId) => {
+    if (sessionId && sessionId !== 'ai-workspace') ownSsh(sender, sessionId);
+  };
   // ---- AI 助手：一切动作都以「是否拥有这条 SSH 会话」为权限边界 ----
   /** 附件落地在数据目录的 ai-uploads/，跨进程只传 id 与缩略图；只认可信渲染进程。 */
   handle('ai:pick-files', async (sender) => {
@@ -58,59 +67,86 @@ module.exports = function registerAiIpc(ctx) {
     return { ok: true };
   }, true);
   handle('ai:send', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return req && req.mode === 'steer' ? aiAssistant.steer(req) : aiAssistant.turn(req);
   }, true);
   /** 编辑提问：从这条消息回退会话与产物，渲染端随后用新文字重新提问。 */
   handle('ai:rewrite', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.rewrite(req);
   }, true);
   handle('ai:approve', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.approve(req);
   }, true);
   handle('ai:cancel', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
-    return aiAssistant.cancel(req.sessionId);
+    ownAi(sender, req && req.sessionId);
+    return aiAssistant.cancel(req.sessionId, req.convId);
   }, true);
   /** 选区翻译/释义：一次性调用，不挂 SSH 会话；事件按发起窗口的 webContents.id 定向回传。 */
   handle('ai:one-shot', (sender, req) => aiAssistant.oneShot({ ...(req || {}), ownerId: sender.id }), true);
   handle('ai:one-shot-cancel', (sender, req) => aiAssistant.cancelOneShot(req && req.requestId, sender.id), true);
   /** 新建会话：把当前对话归档成一条会话记录，再开一条空的。 */
   handle('ai:session-archive', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.archiveSession(req);
   }, true);
   /** 历史列表、载入、重命名、删除都以「这条 SSH 会话属于哪个资产」为边界，渲染端拿不到别人的目录。 */
   handle('ai:sessions', async (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.listSessions(req);
   }, true);
   handle('ai:session-open', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.openSession(req);
   }, true);
   handle('ai:session-rename', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.renameSession(req);
   }, true);
   handle('ai:session-delete', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.removeSession(req);
   }, true);
+  handle('ai:session-pin', (sender, req) => {
+    ownAi(sender, req && req.sessionId);
+    return aiAssistant.pinSession(req);
+  }, true);
+  /** 调整会话的目标资产范围（选定/移除）立即写盘：切走再切回不能把删掉的还原回来。 */
+  handle('ai:session-targets', (sender, req) => {
+    ownAi(sender, req && req.sessionId);
+    return aiAssistant.updateSessionTargets(req);
+  }, true);
+  /** 导出会话为 Markdown：主进程起保存对话框并写文件，渲染端只拿到结果路径。 */
+  handle('ai:session-export', async (sender, req) => {
+    ownAi(sender, req && req.sessionId);
+    const { title, markdown } = aiAssistant.exportSession(req);
+    const en = store.getSettings().lang === 'en';
+    // 文件名只保留跨平台安全字符；非法字符与超长一并折成下划线
+    const safeName = (String(title || '').replace(/[\\/:*?"<>|]+/g, '_').trim().slice(0, 60)) || 'ai-session';
+    const parent = liveState.win && !liveState.win.isDestroyed() ? liveState.win : BrowserWindow.getFocusedWindow();
+    const r = await dialog.showSaveDialog(parent, {
+      title: en ? 'Export session as Markdown' : '导出会话（Markdown）',
+      defaultPath: path.join(app.getPath('documents'), safeName + '.md'),
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    fs.writeFileSync(r.filePath, markdown, 'utf8');
+    logger.info('ai', 'ai session exported', { file: path.basename(r.filePath), bytes: Buffer.byteLength(markdown, 'utf8') });
+    return { ok: true, path: r.filePath };
+  });
   /** 审批级别只改这条会话，不回写设置里的默认值。 */
   handle('ai:permission', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.setPermission(req);
   }, true);
   handle('ai:history', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.history(req);
   }, true);
   /** 模型中途要读屏幕时主进程会发 screen-request，渲染端取到 buffer 文本后回到这里。 */
   handle('ai:screen-reply', (sender, req) => {
-    ownSsh(sender, req && req.sessionId);
+    ownAi(sender, req && req.sessionId);
     return aiAssistant.screenReply(req);
   }, true);
   /** 测试连接与拉取模型清单共用同一份入参校验，凭证只在进程内使用。 */

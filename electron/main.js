@@ -1395,7 +1395,11 @@ app.whenReady().then(() => {
     ssh: sshSessions,
     store,
     sessions: aiSessionsStore,
-    send: sendToOwner,
+    homeMonitor,
+    // AI 工作台的伪会话没有 SSH owner：事件不带 ownerId，回落广播给全部窗口（主窗口消费）
+    send: (channel, payload, ownerId) => (Number.isInteger(ownerId)
+      ? sendToOwner(channel, payload, ownerId)
+      : send(channel, payload)),
     log: logger,
   });
   vncSessions = new VncSessionManager({ send, log: logger });

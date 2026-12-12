@@ -151,6 +151,32 @@ module.exports = function registerSessionIpc(ctx) {
     return result;
   }, true);
   /**
+   * AI 多机目标的后台 SSH 通道：与终端会话同一套会话管理器与安全交互（主机密钥确认、缺凭证
+   * 弹一次输入框），但不建页签——像首页监控一样静默连，chips 的状态点由 ssh:state 广播驱动。
+   * 不记「最近连接」：这是 AI 面板代用户建立的通道，不该污染连接历史。
+   */
+  handle('ai:target-connect', async (sender, assetId) => {
+    const hit = store.findAsset(String(assetId || ''));
+    if (!hit) throw Object.assign(new Error('asset not found'), { code: 'SSH_ASSET' });
+    const method = hit.asset.methods && hit.asset.methods.ssh;
+    if (!method) throw Object.assign(new Error('method not found'), { code: 'SSH_METHOD' });
+    const port = method.port || 22;
+    const { auth } = await resolveAuthForWindow(sender, hit.asset, 'ssh', port);
+    const result = await sshSessions.connect({
+      ...sshRequestContext(sender),
+      assetId: hit.asset.id,
+      asset: { host: hit.asset.host },
+      auth,
+      method: { id: 'ssh', port, advanced: method.advanced },
+    });
+    if (sender.isDestroyed()) {
+      sshSessions.disconnect(result.sessionId);
+      throw Object.assign(new Error('SSH connection canceled'), { code: 'SSH_CANCELED' });
+    }
+    return { sessionId: result.sessionId, host: result.host, port: result.port, charset: result.charset };
+  }, true);
+
+  /**
    * 字符终端会话可能由 SSH 或 Telnet 管理器持有（sessionId 均以 'ssh-' 开头）。
    * 按「谁持有谁服务」路由，避免为 Telnet 复制整套 write/resize/disconnect 通道。
    */

@@ -259,6 +259,9 @@ const mockBridge = new Proxy({
       async sshConnect() {
         throw Object.assign(new Error(t('msg.previewSsh')), { code: 'NO_BRIDGE' });
       },
+      async aiTargetConnect() {
+        throw Object.assign(new Error(t('msg.previewSsh')), { code: 'NO_BRIDGE' });
+      },
       async sshWrite() {
         return false;
       },

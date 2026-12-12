@@ -95,12 +95,12 @@ export function rowsFromRecord(record) {
       useTurn().nodes.push({
         key: nextKey(), nk: 'cmd', callId: '', name: e.name, command: e.command || '', channel: e.channel || 'exec',
         state: e.state || 'done', auto: !!e.auto, output: e.output || '',
-        exitCode: e.exitCode == null ? null : e.exitCode, ms: e.ms, open: false,
+        exitCode: e.exitCode == null ? null : e.exitCode, ms: e.ms, hosts: e.hosts || null, open: false,
       });
     } else if (e.role === 'approval') {
       useTurn().nodes.push({
         key: nextKey(), nk: 'ask', requestId: '', name: e.name, command: e.command || '', reason: e.reason || '',
-        readOnly: !!e.readOnly, decided: e.decision || 'deny', askedAt: 0, open: false,
+        readOnly: !!e.readOnly, decided: e.decision || 'deny', askedAt: 0, hosts: e.hosts || null, open: false,
       });
     } else if (e.role === 'choice') {
       useTurn().nodes.push({

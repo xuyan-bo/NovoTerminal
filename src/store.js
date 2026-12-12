@@ -9,7 +9,11 @@ import { normalizeLayout } from './lib/dashGrid.js';
 export const store = reactive({
   snapshot: { groups: [], credentials: [], recent: [], settings: { theme: 'system', lang: 'zh', dataPath: '', zoom: 100, font: 'default' } },
   activeTab: 'home',
-  tabs: [{ id: 'home', title: '首页', closable: false, icon: 'HomeFilled', titleKey: 'nav.home' }],
+  tabs: [
+    { id: 'home', title: '首页', closable: false, icon: 'HomeFilled', titleKey: 'nav.home' },
+    /** AI 工作台：全局运维控制台（不绑定 SSH 会话），与会话内嵌面板分工见 AiWorkspaceView 注释 */
+    { id: 'ai-workspace', title: 'AI 工作台', closable: false, icon: 'ai', titleKey: 'nav.aiWorkspace' },
+  ],
   activeAssetId: null,
   activeGroupId: null,
   settingsDialog: false,
@@ -49,6 +53,18 @@ export const store = reactive({
   /** 跟随系统主题被 OS 翻转时由 App.vue 递增；只改 DOM 类不会惊动任何渲染依赖 */
   themeTick: 0,
   tabRefreshKeys: {},
+  /**
+   * AI 助手的多机作用范围：对话宿主页签的 tab.id -> 目标资产 id 列表（不含宿主自己的资产）。
+   * 键用 tab.id（与页签同寿命，重连换 SSH 会话 id 不受影响）；目标是资产维度——
+   * 面板为每个资产静默建立后台 SSH 通道（不建页签），见 aiSessions。不持久化。
+   */
+  aiTargets: {},
+  /**
+   * AI 后台 SSH 通道登记：资产 id -> { sessionId, state: 'connecting'|'ready'|'error' }。
+   * 会话与终端共用 SshSessionManager（execTarget 直接可用）但不挂页签；状态由 ssh:state
+   * 广播驱动 chips 的状态点。宿主页签关闭或目标被移除时按引用计数断开释放。
+   */
+  aiSessions: {},
   /** 分屏布局树（主窗口与独立窗口共用同一模型）：split 节点带方向比例，叶子区域持有一组页签 */
   layout: null,
 });
@@ -129,12 +145,67 @@ export async function saveDashboard() {
   });
 }
 
-/** 配了 SSH 访问方式的资产，供首页监控组件的树形选择使用 */
+/** 记录某条 AI 会话的多机目标范围：ids 为目标资产 id（不含宿主资产），面板保证已剔除。 */
+export function setAiTargets(tabId, ids) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id))];
+  if (!store.aiTargets[tabId] && !list.length) return;
+  store.aiTargets[tabId] = list;
+}
+
+/** 某资产当前被多少条 AI 会话引用：引用归零才真正断开后台通道。 */
+export function aiTargetRefCount(assetId) {
+  let n = 0;
+  for (const ids of Object.values(store.aiTargets)) {
+    if (Array.isArray(ids) && ids.includes(assetId)) n += 1;
+  }
+  return n;
+}
+
+/** 登记/更新 AI 后台通道的状态；sessionId 为空表示尚在连接或已失败。 */
+export function setAiSession(assetId, sessionId, state) {
+  if (!assetId) return;
+  store.aiSessions[assetId] = { sessionId: sessionId || '', state: state || 'connecting' };
+}
+
+/** 断开并注销某资产的后台通道；窗口关闭时主进程会按 owner 兜底回收，这里主动断是为了及时。 */
+export function dropAiSession(assetId) {
+  const s = store.aiSessions[assetId];
+  delete store.aiSessions[assetId];
+  if (s && s.sessionId && api.sshDisconnect) api.sshDisconnect(s.sessionId).catch(() => {});
+}
+
+/** 移除一条 AI 会话的某个目标；没有别的会话再引用它才断开底层通道。 */
+export function releaseAiTarget(hostTabId, assetId) {
+  const list = store.aiTargets[hostTabId];
+  if (!Array.isArray(list)) return;
+  store.aiTargets[hostTabId] = list.filter((x) => x !== assetId);
+  if (!store.aiTargets[hostTabId].length) delete store.aiTargets[hostTabId];
+  if (aiTargetRefCount(assetId) === 0) dropAiSession(assetId);
+}
+
+/** 宿主页签关闭：整条目标范围撤销，引用归零的后台通道一并断开。 */
+export function releaseAiTargets(hostTabId) {
+  const list = store.aiTargets[hostTabId] || [];
+  delete store.aiTargets[hostTabId];
+  for (const assetId of list) {
+    if (aiTargetRefCount(assetId) === 0) dropAiSession(assetId);
+  }
+}
+
+/** 关闭 AI 工作台页签：撤销全部会话隔离的目标范围（ws: 记录键 + ws-live: 本地键）。 */
+export function releaseAllWorkspaceTargets() {
+  for (const key of Object.keys(store.aiTargets)) {
+    if (key.startsWith('ws:')) releaseAiTargets(key);
+  }
+}
+
+/** 配了 SSH 访问方式的资产。AI 工作台用：资产设置里「AI 工作台访问 = 不允许」的不在此列，
+ *  默认「全部资产」范围、范围聚合与目标解析都以这份清单为准。 */
 export function sshAssets() {
   const out = [];
   for (const g of store.snapshot.groups || []) {
     for (const n of g.nodes || []) {
-      if (n.methods && n.methods.ssh) {
+      if (n.methods && n.methods.ssh && n.aiAccess !== 'deny') {
         out.push({
           id: n.id,
           name: n.name || n.host || n.id,
@@ -259,6 +330,10 @@ export function closeTab(id) {
   const i = store.tabs.findIndex((t) => t.id === id);
   if (i < 0 || !store.tabs[i].closable) return;
   const tab = store.tabs[i];
+  // 宿主页签关闭：它的 AI 多机目标范围一并撤销，引用归零的后台通道断开。
+  // AI 工作台页签的范围按会话隔离存放在 ws:/ws-live: 键下，整批撤销
+  if (id === 'ai-workspace') releaseAllWorkspaceTargets();
+  else if (store.aiTargets[id]) releaseAiTargets(id);
   // Close ends the session now, in the same click; waiting for the view to be destroyed would keep
   // a connection that no longer has any tab running.
   if ((tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId && api.sshDisconnect) {
@@ -865,8 +940,10 @@ export function moveTab(id, beforeId) {
   const from = store.tabs.findIndex((tab) => tab.id === id);
   const before = beforeId === null ? store.tabs.length : store.tabs.findIndex((tab) => tab.id === beforeId);
   if (from < 0 || !store.tabs[from].closable || before < 0 || id === beforeId) return;
-  // 主窗口首页恒在首位；独立窗口没有首页，第一条就可以被插到它前面。
-  const floor = store.tabs[0] && store.tabs[0].id === 'home' ? 1 : 0;
+  // 主窗口首页与 AI 工作台恒在最前；独立窗口没有它们，第一条就可以被插到最前。
+  const floor = store.tabs[0] && store.tabs[0].id === 'home'
+    ? (store.tabs[1] && store.tabs[1].id === 'ai-workspace' ? 2 : 1)
+    : 0;
   const to = Math.max(floor, before > from ? before - 1 : before);
   if (from === to) return;
   const tabs = store.tabs.slice();

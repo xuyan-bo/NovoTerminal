@@ -125,6 +125,7 @@
               v-if="aiEver"
               ref="aiPanel"
               :session-id="liveSessionId || ''"
+              :tab-id="sessionId"
               :connected="status === 'ready'"
               :host-text="title"
               :cwd="oscCwd"
@@ -244,10 +245,9 @@ export default {
       const layout = store.layout;
       return !layout || layout.type === 'group';
     },
-    /** 设置里关掉助手就收起半圆按钮；未定义按开启处理，避免旧配置没有 ai 段时按钮消失。 */
+    /** 「启用助手」开关已取消：助手恒可用，旧配置里存过 enabled:false 的也按开启处理。 */
     aiEnabled() {
-      const ai = (store.snapshot.settings || {}).ai;
-      return !ai || ai.enabled !== false;
+      return true;
     },
     /** 全局终端配色：设置保存或其它窗口广播回来后，靠它触发终端重贴主题 */
     terminalTheme() {
@@ -258,10 +258,10 @@ export default {
       const raw = Number((store.snapshot.settings || {}).uiOpacity);
       return Number.isFinite(raw) ? raw : 1;
     },
-    /** 右键菜单里的 AI 项只在助手开启且配置了模型服务时出现。 */
+    /** 右键菜单里的 AI 项只在配置了模型服务时出现。 */
     aiConfigured() {
       const ai = (store.snapshot.settings || {}).ai;
-      if (!ai || ai.enabled === false || !Array.isArray(ai.services)) return false;
+      if (!ai || !Array.isArray(ai.services)) return false;
       return ai.services.some((s) => s && Array.isArray(s.models) && s.models.length > 0);
     },
     /** 监控与 AI 共用右侧这一列，任一打开就占宽，避免把终端挤两次。 */

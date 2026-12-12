@@ -80,6 +80,7 @@ import { TAB_DRAG_TYPE } from '../../constants';
 import { getProtocol } from '../../protocols';
 
 const HOME_VIEW = defineAsyncComponent(() => import('../views/HomeView.vue'));
+const AI_WORKSPACE_VIEW = defineAsyncComponent(() => import('../views/AiWorkspaceView.vue'));
 
 /** Preview size of the detached-window outline shown while a tab is dragged out. */
 const GHOST_W = 320;
@@ -160,6 +161,7 @@ export default {
     },
     compOf(tid) {
       if (tid === 'home') return HOME_VIEW;
+      if (tid === 'ai-workspace') return AI_WORKSPACE_VIEW;
       const protocol = getProtocol(this.kindOf(tid));
       return protocol && protocol.component ? protocol.component : null;
     },

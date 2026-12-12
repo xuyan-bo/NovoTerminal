@@ -866,13 +866,34 @@ const DEFINITIONS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'list_assets',
+      description: '列出资产库里全部资产（id、名称、主机、端口、SSH 可达状态 sshState）。sshState 取值：ready=SSH 通道已就绪可直接下发命令；connecting=连接中；failed=最近一次连接失败；unknown=尚未探测过，本轮范围没含它且执行时不可达会被跳过；none=未配置 SSH 访问方式。资产设置里「AI 工作台访问=不允许」的资产不会出现在本清单中，也不在执行范围里；用户问起某台找不到的资产时可以提示去资产编辑里检查这项设置。默认执行范围是「全部资产」，sshState=ready 的资产已建好通道；要临时收窄范围时引导用户点输入框旁的「+」添加资产，不要擅自替用户决定范围。用户可以用资产名指代目标机器。',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
 ];
 
 /**
- * @param {object} ctx { sessionId, target, cwd, settings, requestApproval, requestChoice, readScreen, signal, log }
+ * @param {object} ctx { sessionId, target, cwd, settings, requestApproval, requestChoice, readScreen, signal, log, hosts, workspace, listAssets }
+ * hosts 是本轮的执行目标（主主机在前，target 为 execTarget 返回值）；单机会话缺省为只有主主机，
+ * run_command 多机扇出、审批卡的主机清单与系统提示里的范围说明都以它为准。
+ * workspace（AI 工作台）没有宿主 SSH 会话：target 为 null，hosts 只含渲染端选定的后台通道；
+ * 一个都没选时执行类工具如实报错（聊天不受影响），list_assets 供模型查看可选择的资产。
  */
 function createTools(ctx) {
   const { sessionId, target, cwd, settings, requestApproval, requestChoice, readScreen, signal, log } = ctx;
+  const hosts = Array.isArray(ctx.hosts)
+    ? ctx.hosts
+    : (target ? [{ sessionId, host: target.host, target }] : []);
+  /** 空范围的统一回话：模型据此引导用户去选资产，而不是对着空气执行。 */
+  const noHostOutcome = (channel) => ({
+    channel,
+    failed: true,
+    text: '当前没有选择任何目标资产，无法执行。请让用户在面板下方的资产范围里选择主机（可提示用户点击输入框旁的「+」），或先用 list_assets 帮用户挑选。',
+  });
   let family = 'posix';
   let shell = 'posix';
   let probed = false;
@@ -892,6 +913,9 @@ function createTools(ctx) {
   }
 
   async function runCommand(command, opts = {}) {
+    // 没有宿主会话（工作台）或目标多于一台：统一走扇出路径，逐台探测、逐台执行；
+    // opts.host（invoke 已按参数解析出的主机对象）把范围收窄到其中一台
+    if (hosts.length > 1 || !target) return runCommandMulti(command, opts.host ? [opts.host] : hosts, opts);
     await resolveShell();
     const readOnly = isReadOnly(command, family);
     // ask 档连只读命令也要过目（与设置文案、系统提示一致），只有 full 档彻底不问
@@ -934,12 +958,125 @@ function createTools(ctx) {
     return { channel: 'exec', exitCode: code, text: code && code !== 0 ? body + (body ? '\n' : '') + '[exit ' + code + ']' : body };
   }
 
-  function runExec(line) {
-    return exec(target.client, line, target.charset, settings.commandTimeoutSec * 1000, 'AI_EXEC_TIMEOUT', signal);
+  /**
+   * 多机扇出：每台先探测平台族（结果缓存在各自 target 上），同一命令并行执行。
+   * 只读判定取各台的交集——任何一台的判定表认为是写操作，整条就按写处理；
+   * 审批一次覆盖全部主机，主机清单随审批卡展示给用户。
+   */
+  async function runCommandMulti(command, hostsList, opts = {}) {
+    const probed = [];
+    for (const h of hostsList) {
+      // 复用 familyOf 的按主机缓存：同一条命令里文件工具已探测过的主机不再发探针
+      const fam = await familyOf(h);
+      probed.push({ ...h, family: fam, shell: fam === 'windows' ? 'windows' : 'posix' });
+    }
+    const readOnly = probed.every((h) => isReadOnly(command, h.family));
+    // ask 档连只读命令也要过目（与设置文案、系统提示一致），只有 full 档彻底不问
+    if (settings.permission !== 'full' && (settings.permission === 'ask' || !readOnly)) {
+      const decision = await requestApproval({
+        name: 'run_command', command, readOnly, reason: opts.rationale || '',
+        hosts: hostsList.map((h) => ({ sessionId: h.sessionId, host: h.host, assetName: h.assetName })),
+      });
+      if (decision !== 'allow') {
+        return decision === 'deny'
+          ? { channel: 'exec', denied: 'deny', text: '用户拒绝在这批主机上执行这条命令。不要重试同一条命令，改用只读方式获取信息或直接说明无法完成。' }
+          : { channel: 'exec', denied: decision, text: '这一轮已经结束，这条命令没有执行。' };
+      }
+    }
+    // 审批可能等上很久，只有过了这道门才算真正开始执行
+    if (opts.onStart) opts.onStart();
+    // 与单机同一条尺子：正则排除单引号与反斜杠，不匹配就不注入 cwd；
+    // POSIX 主机注入，Windows 主机的 cmd/PowerShell 的 cd 互不兼容，让模型用绝对路径。
+    const wanted = (typeof opts.cwd === 'string' ? opts.cwd.trim() : '') || String(cwd || '').trim();
+    const dir = /^[\w./~ -]+$/.test(wanted) ? wanted : '';
+    const perHost = Math.max(1200, Math.floor(TOOL_OUTPUT_LIMIT / hostsList.length));
+    const started = Date.now();
+    const results = await Promise.all(probed.map(async (h) => {
+      // 终端 cwd 是主会话的：只在主主机注入 cd，其他主机目录未必存在，注入反而整条失败；
+      // 非主主机让模型用绝对路径，与系统提示「当前目录只作用于主主机」一致。
+      const line = dir && h.shell === 'posix' && h.sessionId === sessionId ? "cd '" + dir + "' && " + command : command;
+      try {
+        const out = await exec(h.target.client, line, h.target.charset, settings.commandTimeoutSec * 1000, 'AI_EXEC_TIMEOUT', signal);
+        const code = Number.isInteger(out.code) ? out.code : null;
+        const body = clip(out.stdout, perHost) + (out.stderr ? '\n[stderr]\n' + clip(out.stderr, Math.min(1000, perHost)) : '');
+        return { host: h.host, exitCode: code, canceled: false, failed: false, text: body };
+      } catch (error) {
+        const partial = String(error.stdout || '') + (error.stderr ? '\n[stderr]\n' + error.stderr : '');
+        if (error.code === 'SSH_EXEC_CANCELED') {
+          return { host: h.host, exitCode: null, canceled: true, failed: false, text: '这一轮已停止' + (partial.trim() ? '，已取得的输出：\n' + clip(partial, perHost) : '') };
+        }
+        log && log.warn('ai', 'ai exec command failed', { sessionId: h.sessionId, host: h.host, message: error.message, code: error.code });
+        return { host: h.host, exitCode: null, canceled: false, failed: true, text: '执行失败：' + error.message + (partial.trim() ? '\n已取得的输出：\n' + clip(partial, perHost) : '') };
+      }
+    }));
+    const failedCount = results.filter((r) => r.failed || (Number.isInteger(r.exitCode) && r.exitCode !== 0)).length;
+    log && log.info('ai', 'ai exec command finished', {
+      sessionId, hosts: hostsList.map((h) => h.host), ms: Date.now() - started,
+      failed: failedCount, command: commandBrief(command),
+    });
+    const sections = results.map((r) => {
+      const head = r.canceled ? '[已停止] '
+        : r.failed ? '[失败] '
+          : '[exit ' + (r.exitCode == null ? '?' : r.exitCode) + '] ';
+      return '[' + r.host + '] ' + head + '\n' + (r.text || '(no output)');
+    });
+    const outcome = {
+      channel: 'exec',
+      // 每台带 assetName（命令卡标签用）、sessionId（拆条去重键）与各自的输出文本（逐台独立展示用）；
+      // text 仍是按主机分节的聚合文本，给模型看
+      hosts: results.map((r, i) => ({
+        sessionId: probed[i].sessionId,
+        host: r.host,
+        assetName: probed[i].assetName || '',
+        exitCode: r.exitCode,
+        state: r.canceled ? 'stopped' : (r.failed || (Number.isInteger(r.exitCode) && r.exitCode !== 0)) ? 'failed' : 'done',
+        text: r.text || '',
+      })),
+      text: sections.join('\n\n'),
+    };
+    // 用户点了停止：所有在跑的通道都会被掐断，按单机的口径收场，别把停止当成部分失败继续跑
+    if (results.some((r) => r.canceled)) outcome.canceled = true;
+    else if (failedCount) {
+      outcome.failed = true;
+      const bad = results.find((r) => Number.isInteger(r.exitCode) && r.exitCode !== 0);
+      outcome.exitCode = bad ? bad.exitCode : null;
+    } else if (results.every((r) => r.exitCode === 0)) outcome.exitCode = 0;
+    return outcome;
   }
 
-  /** 文件工具的公共前置：校验路径、探测平台，非纯 POSIX shell 直接给出如实的不可用说明。 */
-  async function fileGuard(path) {
+  function runExec(line, host) {
+    const tgt = host && host.target ? host.target : target;
+    return exec(tgt.client, line, tgt.charset, settings.commandTimeoutSec * 1000, 'AI_EXEC_TIMEOUT', signal);
+  }
+
+  /** 按调用参数解析目标主机：缺省主主机，找不到就给 null（由调用方回报可用清单）。
+   *  资产名也算合法取值——用户说的是「DK本地开发机」这类资产名，不是 SSH 主机名。 */
+  function pickHost(hostArg) {
+    if (hostArg == null || hostArg === '') return hosts[0];
+    const want = String(hostArg).trim();
+    return hosts.find((h) => h.host === want || h.sessionId === want || (h.assetName && h.assetName === want)) || null;
+  }
+  /** 可用目标的说明文本：带上资产名，模型才能把用户口中的资产对应到主机。 */
+  function hostListText() {
+    return hosts.map((h) => (h.assetName ? h.assetName + '(' + h.host + ')' : h.host)).join('、');
+  }
+  function hostRows(host) {
+    return hosts.length > 1 ? [{ sessionId: host.sessionId, host: host.host }] : undefined;
+  }
+  /** 多机模式给文件工具结果补上 per-host 状态，命令卡与落盘记录复用 run_command 的逐台展示。 */
+  function tagHosts(outcome, host) {
+    if (hosts.length < 2 || !outcome) return outcome;
+    const failed = !!(outcome.failed || (Number.isInteger(outcome.exitCode) && outcome.exitCode !== 0));
+    // 用户拒绝/已停止都没执行：标 stopped（黄），别伪装成成功
+    const state = outcome.canceled || outcome.denied ? 'stopped' : failed ? 'failed' : 'done';
+    return {
+      ...outcome,
+      hosts: [{ sessionId: host.sessionId, host: host.host, assetName: host.assetName || '', state }],
+    };
+  }
+
+  /** 文件工具的公共前置：校验路径、探测所在主机平台，非纯 POSIX shell 直接给出如实的不可用说明。 */
+  async function fileGuard(path, host) {
     if (typeof path !== 'string' || !path.trim()) throw aiToolError('AI_ARGS', 'path required');
     if (!FILE_PATH_RE.test(path)) {
       return { channel: 'file', failed: true, text: '路径包含引号或特殊字符，文件工具不支持，请改用 run_command。' };
@@ -952,22 +1089,38 @@ function createTools(ctx) {
     if (path === '/dev' || path.startsWith('/dev/')) {
       return { channel: 'file', failed: true, text: '文件工具不支持 /dev 下的设备与特殊文件，请改用 run_command。' };
     }
-    await resolveShell();
-    if (shell !== 'posix' || family === 'unknown') {
-      return { channel: 'file', failed: true, text: '文件工具只支持 POSIX 主机（当前目标不是），请改用 run_command。' };
+    const fam = await familyOf(host);
+    if (fam !== 'posix') {
+      return { channel: 'file', failed: true, text: '文件工具只支持 POSIX 主机（' + host.host + ' 不是），请改用 run_command。' };
     }
     return null;
   }
 
+  /** 每台主机的平台族探测结果缓存：文件工具与命令扇出共用同一份，不重复发探针。 */
+  const familyCache = new Map();
+  async function familyOf(host) {
+    const key = host.sessionId || host.host;
+    if (familyCache.has(key)) return familyCache.get(key);
+    let fam = 'unknown';
+    try {
+      fam = shellFamily(await platformOf(host.target, PLATFORM_PROBE_TIMEOUT_MS));
+    } catch (error) {
+      log && log.warn('ai', 'ai platform probe failed', { sessionId: host.sessionId, host: host.host, message: error.message });
+    }
+    familyCache.set(key, fam);
+    return fam;
+  }
+
   async function readFile(rawPath, opts = {}) {
     const path = typeof rawPath === 'string' ? rawPath.trim() : rawPath;
-    const blocked = await fileGuard(path);
+    const host = opts.host || hosts[0];
+    const blocked = await fileGuard(path, host);
     if (blocked) return blocked;
     const from = Math.max(1, Math.floor(Number(opts.startLine) || 1));
     const count = Math.min(FILE_LINE_CAP, Math.max(1, Math.floor(Number(opts.lines) || 200)));
     // ask 档连读取也要过目：文件里可能有密钥，口径与 run_command 的只读命令一致；守卫先行，不支持的主机不该先弹确认
     if (settings.permission === 'ask') {
-      const decision = await requestApproval({ name: 'read_file', command: path, readOnly: true, reason: '' });
+      const decision = await requestApproval({ name: 'read_file', command: path, readOnly: true, reason: '', hosts: hostRows(host) });
       if (decision !== 'allow') {
         return decision === 'deny'
           ? { channel: 'file', denied: 'deny', text: '用户拒绝读取这个文件。不要重试同一次读取，直接说明无法完成。' }
@@ -978,21 +1131,21 @@ function createTools(ctx) {
     let out;
     try {
       // awk 一次遍历同时交出窗口与总行数：sed+wc 在文件不存在时会把两条命令的失败搅在一起
-      out = await runExec("awk 'NR>=" + from + " && NR<" + (from + count) + "{print} END{printf \"@@LINES:%d\\n\", NR}' " + sq(path));
+      out = await runExec("awk 'NR>=" + from + " && NR<" + (from + count) + "{print} END{printf \"@@LINES:%d\\n\", NR}' " + sq(path), host);
     } catch (error) {
       if (error.code === 'SSH_EXEC_CANCELED') return { channel: 'file', canceled: true, text: '用户已停止这一轮，读取没有完成。' };
-      log && log.warn('ai', 'ai read_file failed', { sessionId, host: target.host, path, message: error.message, code: error.code });
+      log && log.warn('ai', 'ai read_file failed', { sessionId: host.sessionId, host: host.host, path, message: error.message, code: error.code });
       return { channel: 'file', failed: true, text: '读取失败：' + error.message };
     }
     const code = Number.isInteger(out.code) ? out.code : null;
     const mark = String(out.stdout || '').lastIndexOf('@@LINES:');
     if (mark < 0) {
-      log && log.warn('ai', 'ai read_file unexpected output', { sessionId, host: target.host, path, exitCode: code });
+      log && log.warn('ai', 'ai read_file unexpected output', { sessionId: host.sessionId, host: host.host, path, exitCode: code });
       return { channel: 'file', failed: true, text: '读取失败：文件不存在、不可读，或主机上没有 awk' + (out.stderr ? '\n[stderr]\n' + clip(out.stderr, 1000) : '') };
     }
     const body = clip(out.stdout.slice(0, mark).replace(/\n$/, ''));
     const total = Number((out.stdout.slice(mark) || '').replace(/\D/g, '')) || 0;
-    log && log.info('ai', 'ai read_file finished', { sessionId, host: target.host, path, ms: Date.now() - started, exitCode: code, total });
+    log && log.info('ai', 'ai read_file finished', { sessionId: host.sessionId, host: host.host, path, ms: Date.now() - started, exitCode: code, total });
     if (code && code !== 0) {
       return { channel: 'file', exitCode: code, text: '读取失败：' + (clip(out.stderr, 1000) || '文件不存在或没有读权限') };
     }
@@ -1005,20 +1158,21 @@ function createTools(ctx) {
     };
   }
 
-  /** exec 通道按 target.charset 解码读回的字节，写入必须用同一套编码，否则 GBK 主机上的中文读回来再写回去就成乱码。 */
-  function charsetOf() {
-    return target.charset || 'UTF-8';
+  /** exec 通道按目标主机的 charset 解码读回的字节，写入必须用同一套编码，否则 GBK 主机上的中文读回来再写回去就成乱码。 */
+  function charsetOf(host) {
+    const tgt = host && host.target ? host.target : target;
+    return tgt.charset || 'UTF-8';
   }
-  function encodeText(text) {
+  function encodeText(text, host) {
     try {
-      return iconv.encode(text, charsetOf());
+      return iconv.encode(text, charsetOf(host));
     } catch (_) {
       return Buffer.from(text, 'utf8');
     }
   }
-  function decodeBytes(buf) {
+  function decodeBytes(buf, host) {
     try {
-      return iconv.decode(buf, charsetOf());
+      return iconv.decode(buf, charsetOf(host));
     } catch (_) {
       return buf.toString('utf8');
     }
@@ -1060,9 +1214,9 @@ function createTools(ctx) {
     return '就地覆写可能只写了一半，请用 read_file 核对当前内容再决定怎么修。';
   }
 
-  async function verifyFile(path) {
+  async function verifyFile(path, host) {
     try {
-      const out = await runExec('wc -l -c < ' + sq(path));
+      const out = await runExec('wc -l -c < ' + sq(path), host);
       if (Number.isInteger(out.code) && out.code !== 0) return null;
       // wc 固定按「行数 字节数」吐出，与 -l -c 的书写顺序无关；取最后两个数字，前面的杂项不算长度
       const nums = String(out.stdout || '').trim().split(/\s+/).map(Number).filter(Number.isFinite);
@@ -1073,11 +1227,11 @@ function createTools(ctx) {
   }
 
   /** 整文件取回（base64 原样回传、本地按目标编码解码）：超上限或含 NUL 就不再往下走。 */
-  async function pullFile(path) {
+  async function pullFile(path, host) {
     let size = 0;
     try {
       // 存在与大小分开判：只靠 wc 的退出码，「没有读权限」会被说成「文件不存在」
-      const probe = await runExec(markProbe(path, 'wc -c < ' + sq(path)));
+      const probe = await runExec(markProbe(path, 'wc -c < ' + sq(path)), host);
       const marks = probeMarks(probe.stdout);
       if (!marks.exists) return { missing: true };
       // 只取第一个数字：登录横幅之类的杂项不该被并进长度
@@ -1094,7 +1248,7 @@ function createTools(ctx) {
     if (size === 0) return { text: '', buf: Buffer.alloc(0) };
     let out;
     try {
-      out = await runExec('base64 ' + sq(path));
+      out = await runExec('base64 ' + sq(path), host);
     } catch (error) {
       if (error.code === 'SSH_EXEC_CANCELED') return { canceled: true };
       return { failed: '读取失败：' + error.message };
@@ -1104,7 +1258,7 @@ function createTools(ctx) {
     }
     const buf = Buffer.from(String(out.stdout || '').replace(/\s+/g, ''), 'base64');
     if (buf.indexOf(0) >= 0) return { binary: true };
-    return { buf, text: decodeBytes(buf) };
+    return { buf, text: decodeBytes(buf, host) };
   }
 
   /**
@@ -1113,7 +1267,7 @@ function createTools(ctx) {
    * 会把 root 644 的配置变成临时文件的属主和 umask 权限；新建才用 mv，追加走 `>>`。
    * 末尾的 `|| rm -f` 只在链路失败时清临时文件，`echo OK` 成功就走不到它。
    */
-  async function pushFile(path, buf, action, mkdirParent) {
+  async function pushFile(path, buf, action, mkdirParent, host) {
     const parent = path.lastIndexOf('/') > 0 ? path.slice(0, path.lastIndexOf('/')) : '';
     const ensure = mkdirParent && parent ? 'mkdir -p ' + sq(parent) + ' && ' : '';
     const tmp = sq(path + '.novo-tmp');
@@ -1125,26 +1279,27 @@ function createTools(ctx) {
     const started = Date.now();
     let out;
     try {
-      out = await runExec(line);
+      out = await runExec(line, host);
     } catch (error) {
       if (error.code === 'SSH_EXEC_CANCELED') return { canceled: true };
-      log && log.error('ai', 'ai file write failed', { sessionId, host: target.host, path, action, message: error.message, code: error.code });
+      log && log.error('ai', 'ai file write failed', { sessionId: host.sessionId, host: host.host, path, action, message: error.message, code: error.code });
       return { failed: '写入失败：' + error.message };
     }
     const code = Number.isInteger(out.code) ? out.code : null;
     const ok = code === 0 && String(out.stdout || '').includes('OK');
-    log && log.info('ai', 'ai file write finished', { sessionId, host: target.host, path, action, ms: Date.now() - started, exitCode: code, bytes: buf.length, ok });
+    log && log.info('ai', 'ai file write finished', { sessionId: host.sessionId, host: host.host, path, action, ms: Date.now() - started, exitCode: code, bytes: buf.length, ok });
     if (!ok) return { failed: '写入失败：' + (clip(out.stderr, 1000) || '主机上没有 base64，或目录与文件不可写') };
     return { ok: true };
   }
 
   async function writeFile(rawPath, opts = {}) {
     const path = typeof rawPath === 'string' ? rawPath.trim() : rawPath;
-    const blocked = await fileGuard(path);
+    const host = opts.host || hosts[0];
+    const blocked = await fileGuard(path, host);
     if (blocked) return blocked;
     const content = typeof opts.content === 'string' ? opts.content : '';
     if (!content.length) throw aiToolError('AI_ARGS', 'content required');
-    const buf = encodeText(content);
+    const buf = encodeText(content, host);
     if (buf.length > FILE_MAX_BYTES) {
       return { channel: 'file', failed: true, text: '内容超过 ' + FILE_MAX_BYTES + ' 字节上限，文件工具写不了这么大的整文件，请改用 run_command 分段处理。' };
     }
@@ -1153,17 +1308,18 @@ function createTools(ctx) {
     // 与其他文件探针一样用标记回包，不靠退出码。
     let oldMissing = false;
     try {
-      const probe = await runExec(markProbe(path, ':'));
+      const probe = await runExec(markProbe(path, ':'), host);
       oldMissing = !probeMarks(probe.stdout).exists;
     } catch (error) {
       if (error.code === 'SSH_EXEC_CANCELED') return { channel: 'file', canceled: true, text: '用户已停止这一轮，文件没有写入。' };
-      log && log.warn('ai', 'ai write_file probe failed', { sessionId, host: target.host, path, message: error.message });
+      log && log.warn('ai', 'ai write_file probe failed', { sessionId: host.sessionId, host: host.host, path, message: error.message });
     }
     if (settings.permission !== 'full') {
       const decision = await requestApproval({
         name: 'write_file',
         command: path,
         reason: (opts.rationale ? opts.rationale + ' · ' : '') + (oldMissing ? '新建文件，' : '覆盖原文件，') + buf.length + ' 字节',
+        hosts: hostRows(host),
       });
       if (decision !== 'allow') {
         return decision === 'deny'
@@ -1172,11 +1328,11 @@ function createTools(ctx) {
       }
     }
     if (opts.onStart) opts.onStart();
-    const wrote = await pushFile(path, buf, oldMissing ? 'create' : 'overwrite', opts.mkdirParent);
+    const wrote = await pushFile(path, buf, oldMissing ? 'create' : 'overwrite', opts.mkdirParent, host);
     if (wrote.canceled) return { channel: 'file', canceled: true, text: '用户已停止这一轮，写入可能被中断；' + interruptedNote(oldMissing ? 'create' : 'overwrite') };
     if (wrote.failed) return { channel: 'file', failed: true, text: wrote.failed };
-    const now = await verifyFile(path);
-    log && log.info('ai', 'ai write_file checked', { sessionId, host: target.host, path, ms: Date.now() - started, bytes: buf.length, onHost: now ? now.bytes : null });
+    const now = await verifyFile(path, host);
+    log && log.info('ai', 'ai write_file checked', { sessionId: host.sessionId, host: host.host, path, ms: Date.now() - started, bytes: buf.length, onHost: now ? now.bytes : null });
     if (now && now.bytes !== buf.length) {
       return { channel: 'file', failed: true, text: '写入结果与预期不符：本端 ' + buf.length + ' 字节，主机上是 ' + now.bytes + ' 字节，先别继续改这个文件。' };
     }
@@ -1185,7 +1341,8 @@ function createTools(ctx) {
 
   async function editFile(rawPath, opts = {}) {
     const path = typeof rawPath === 'string' ? rawPath.trim() : rawPath;
-    const blocked = await fileGuard(path);
+    const host = opts.host || hosts[0];
+    const blocked = await fileGuard(path, host);
     if (blocked) return blocked;
     const mode = opts.mode === 'replace' ? 'replace' : opts.mode === 'append' ? 'append' : '';
     if (!mode) throw aiToolError('AI_ARGS', "mode must be 'append' or 'replace'");
@@ -1194,7 +1351,7 @@ function createTools(ctx) {
     if (mode === 'append') {
       const added = typeof opts.content === 'string' ? opts.content : '';
       if (!added.length) throw aiToolError('AI_ARGS', 'content required for append');
-      const payload = encodeText(added);
+      const payload = encodeText(added, host);
       if (payload.length > FILE_MAX_BYTES) {
         return { channel: 'file', failed: true, text: '一次追加不能超过 ' + FILE_MAX_BYTES + ' 字节，请分成几次。' };
       }
@@ -1203,13 +1360,13 @@ function createTools(ctx) {
       let exists = false;
       let tail = '';
       try {
-        const probe = await runExec(markProbe(path, 'tail -n 20 ' + sq(path) + ' 2>/dev/null'));
+        const probe = await runExec(markProbe(path, 'tail -n 20 ' + sq(path) + ' 2>/dev/null'), host);
         const marks = probeMarks(probe.stdout);
         exists = marks.exists;
         tail = marks.rest;
       } catch (error) {
         if (error.code === 'SSH_EXEC_CANCELED') return { channel: 'file', canceled: true, text: '用户已停止这一轮，文件没有写入。' };
-        log && log.warn('ai', 'ai edit_file read tail failed', { sessionId, host: target.host, path, message: error.message });
+        log && log.warn('ai', 'ai edit_file read tail failed', { sessionId: host.sessionId, host: host.host, path, message: error.message });
       }
       const sep = exists && tail.length && !tail.endsWith('\n') ? '\n' : '';
       if (settings.permission !== 'full') {
@@ -1217,6 +1374,7 @@ function createTools(ctx) {
           name: 'edit_file',
           command: path,
           reason: (opts.rationale ? opts.rationale + ' · ' : '') + '追加到文件末尾',
+          hosts: hostRows(host),
         });
         if (decision !== 'allow') {
           return decision === 'deny'
@@ -1226,18 +1384,18 @@ function createTools(ctx) {
       }
       if (opts.onStart) opts.onStart();
       const buf = sep ? Buffer.concat([Buffer.from(sep, 'utf8'), payload]) : payload;
-      const wrote = await pushFile(path, buf, 'append', opts.mkdirParent);
+      const wrote = await pushFile(path, buf, 'append', opts.mkdirParent, host);
       if (wrote.canceled) return { channel: 'file', canceled: true, text: '用户已停止这一轮，追加可能被中断；' + interruptedNote('append') };
       if (wrote.failed) return { channel: 'file', failed: true, text: wrote.failed };
-      const now = await verifyFile(path);
-      log && log.info('ai', 'ai edit_file append checked', { sessionId, host: target.host, path, ms: Date.now() - started, bytes: buf.length, onHost: now ? now.bytes : null });
+      const now = await verifyFile(path, host);
+      log && log.info('ai', 'ai edit_file append checked', { sessionId: host.sessionId, host: host.host, path, ms: Date.now() - started, bytes: buf.length, onHost: now ? now.bytes : null });
       return { channel: 'file', exitCode: 0, text: '已追加到 ' + path + '（新增 ' + buf.length + ' 字节' + (now ? '，主机上现在 ' + now.bytes + ' 字节 / ' + now.lines + ' 行' : '') + '）。' };
     }
 
     const needle = typeof opts.oldString === 'string' ? opts.oldString : '';
     if (!needle) throw aiToolError('AI_ARGS', 'old_string required for replace');
     const replacement = typeof opts.newString === 'string' ? opts.newString : '';
-    const pull = await pullFile(path);
+    const pull = await pullFile(path, host);
     if (pull.canceled) return { channel: 'file', canceled: true, text: '用户已停止这一轮，文件没有写入。' };
     if (pull.binary) return { channel: 'file', failed: true, text: '这个文件读起来是二进制（含 NUL 字节），编辑工具不碰，请改用 run_command。' };
     if (pull.failed) return { channel: 'file', failed: true, text: pull.failed };
@@ -1245,8 +1403,8 @@ function createTools(ctx) {
     const text = pull.text;
     // 整文件重写会把解码后的字符再编码回去：主机 charset 与文件真实编码不一致时，解码已经吃掉了原始字节
     // （非法序列变成 U+FFFD），再写回去就是一份坏文件。对不上就拒改，宁可让模型走 run_command。
-    if (Buffer.compare(encodeText(text), pull.buf) !== 0) {
-      return { channel: 'file', failed: true, text: '这个文件的字节和主机字符集 ' + charsetOf() + ' 对不上（多半不是这个编码），整份重写会损坏内容，请改用 run_command 处理。' };
+    if (Buffer.compare(encodeText(text, host), pull.buf) !== 0) {
+      return { channel: 'file', failed: true, text: '这个文件的字节和主机字符集 ' + charsetOf(host) + ' 对不上（多半不是这个编码），整份重写会损坏内容，请改用 run_command 处理。' };
     }
     const hits = text.split(needle).length - 1;
     if (!hits) {
@@ -1260,7 +1418,7 @@ function createTools(ctx) {
       ? text.split(needle).join(replacement)
       : text.slice(0, at) + replacement + text.slice(at + needle.length);
     if (nextText === text) return { channel: 'file', exitCode: 0, text: '新内容与当前文件一致，没有写入。' };
-    const buf = encodeText(nextText);
+    const buf = encodeText(nextText, host);
     if (buf.length > FILE_MAX_BYTES) {
       return { channel: 'file', failed: true, text: '改完有 ' + buf.length + ' 字节，超过 ' + FILE_MAX_BYTES + ' 字节的整文件上限，写不回去。' };
     }
@@ -1269,6 +1427,7 @@ function createTools(ctx) {
         name: 'edit_file',
         command: path,
         reason: (opts.rationale ? opts.rationale + ' · ' : '') + '替换 ' + (opts.replaceAll === true ? hits : 1) + ' 处',
+        hosts: hostRows(host),
       });
       if (decision !== 'allow') {
         return decision === 'deny'
@@ -1277,11 +1436,11 @@ function createTools(ctx) {
       }
     }
     if (opts.onStart) opts.onStart();
-    const wrote = await pushFile(path, buf, 'overwrite', false);
+    const wrote = await pushFile(path, buf, 'overwrite', false, host);
     if (wrote.canceled) return { channel: 'file', canceled: true, text: '用户已停止这一轮，写入可能被中断；' + interruptedNote('overwrite') };
     if (wrote.failed) return { channel: 'file', failed: true, text: wrote.failed };
-    const now = await verifyFile(path);
-    log && log.info('ai', 'ai edit_file replace checked', { sessionId, host: target.host, path, ms: Date.now() - started, bytes: buf.length, onHost: now ? now.bytes : null });
+    const now = await verifyFile(path, host);
+    log && log.info('ai', 'ai edit_file replace checked', { sessionId: host.sessionId, host: host.host, path, ms: Date.now() - started, bytes: buf.length, onHost: now ? now.bytes : null });
     if (now && now.bytes !== buf.length) {
       return { channel: 'file', failed: true, text: '写入结果与预期不符：本端 ' + buf.length + ' 字节，主机上是 ' + now.bytes + ' 字节，先别继续改这个文件。' };
     }
@@ -1322,26 +1481,47 @@ function createTools(ctx) {
     const args = call.args || {};
     if (call.name === 'run_command') {
       if (typeof args.command !== 'string' || !args.command.trim()) throw aiToolError('AI_ARGS', 'command required');
+      if (!hosts.length) return noHostOutcome('exec');
+      // host 缺省是全部目标（不传）；给了但不在范围内就如实报错，不静默降级到主主机
+      if (hosts.length > 1 && args.host != null && args.host !== '') {
+        const host = pickHost(args.host);
+        if (!host) {
+          return { channel: 'exec', failed: true, text: 'host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
+        }
+        return runCommand(args.command.trim(), {
+          cwd: args.cwd,
+          rationale: typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '',
+          onStart,
+          host,
+        });
+      }
       return runCommand(args.command.trim(), {
         cwd: args.cwd,
         rationale: typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '',
         onStart,
       });
     }
-    if (call.name === 'read_file') {
-      return readFile(args.path, { startLine: args.start_line, lines: args.lines });
-    }
-    if (call.name === 'write_file') {
-      if (typeof args.content !== 'string') throw aiToolError('AI_ARGS', 'content required');
-      return writeFile(args.path, {
-        content: args.content,
-        rationale: typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '',
-        mkdirParent: args.mkdir_parent === true,
-        onStart,
-      });
-    }
-    if (call.name === 'edit_file') {
-      return editFile(args.path, {
+    if (call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file') {
+      if (!hosts.length) return noHostOutcome('file');
+      // host 参数解析一次，三个文件工具共用：缺省主主机，范围外如实报错并列出可选主机
+      const host = pickHost(args.host);
+      if (!host) {
+        return { channel: 'file', failed: true, text: 'host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
+      }
+      if (call.name === 'read_file') {
+        return tagHosts(await readFile(args.path, { startLine: args.start_line, lines: args.lines, host }), host);
+      }
+      if (call.name === 'write_file') {
+        if (typeof args.content !== 'string') throw aiToolError('AI_ARGS', 'content required');
+        return tagHosts(await writeFile(args.path, {
+          content: args.content,
+          rationale: typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '',
+          mkdirParent: args.mkdir_parent === true,
+          onStart,
+          host,
+        }), host);
+      }
+      return tagHosts(await editFile(args.path, {
         mode: typeof args.mode === 'string' ? args.mode.trim().toLowerCase() : '',
         content: args.content,
         oldString: args.old_string,
@@ -1350,7 +1530,8 @@ function createTools(ctx) {
         rationale: typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '',
         mkdirParent: args.mkdir_parent === true,
         onStart,
-      });
+        host,
+      }), host);
     }
     if (call.name === 'read_terminal_screen') {
       if (onStart) onStart();
@@ -1378,16 +1559,71 @@ function createTools(ctx) {
       if (!query) throw aiToolError('AI_ARGS', 'query required');
       return webSearchTool(query, { onStart });
     }
+    if (call.name === 'list_assets') {
+      if (onStart) onStart();
+      const rows = typeof ctx.listAssets === 'function' ? ctx.listAssets() : [];
+      if (!rows.length) return { channel: 'assets', text: '资产库里还没有任何资产。' };
+      const stateText = { ready: '可达(通道已就绪)', connecting: '连接中', failed: '最近连接失败', unknown: '未探测', none: '未配置SSH' };
+      const text = '共 ' + rows.length + ' 台资产：\n' + rows.map((r) => '- ' + r.name
+        + ' · ' + r.host + (r.ssh && r.port && r.port !== 22 ? ':' + r.port : '')
+        + ' · ' + (stateText[r.sshState] || r.sshState)).join('\n')
+        + '\n默认执行范围是「全部资产」：ready 状态的资产可直接对其执行（不可达的会被跳过并说明）；'
+        + '用户点「+」添加资产后范围收窄为所选。不要替用户决定范围。';
+      return { channel: 'assets', text };
+    }
     throw aiToolError('AI_UNKNOWN_TOOL', 'unknown tool: ' + String(call.name).slice(0, 60));
   }
 
   // 关了读屏就别把 read_terminal_screen 报给模型：它既占上下文，又骗模型花一整轮去调一个注定拿不到内容的工具。
   // 联网搜索同理：没启用或没配 Key 时整个工具不下发。
   const searchReady = !!(settings.search && settings.search.enabled && settings.search.apiKey);
-  let definitions = settings.readScreen
+  let definitions = settings.readScreen && !ctx.workspace
     ? DEFINITIONS
     : DEFINITIONS.filter((d) => d.function.name !== 'read_terminal_screen');
   if (!searchReady) definitions = definitions.filter((d) => d.function.name !== 'web_search');
+  // list_assets 只在 AI 工作台下发给模型：它服务的是「跨资产挑选目标」这件事
+  if (!ctx.workspace) definitions = definitions.filter((d) => d.function.name !== 'list_assets');
+  // 多目标会话改写工具说明：run_command 缺省全量扇出、可用 host 参数收窄到一台，文件工具用 host 参数挑主机；
+  // 单机会话完全不进这个分支，定义与单机时代保持逐字一致。
+  if (hosts.length > 1) {
+    const defaultHost = target ? target.host : hosts[0].host;
+    const hostParam = {
+      type: 'string',
+      description: '目标主机（主机名、资产名或会话 id）；只能取本轮范围内列出的目标',
+    };
+    const fileNote = ' host 参数指定操作哪台（主机名或资产名），缺省是 ' + defaultHost + '；各主机的文件相互独立，改另一台前通常要先读它的文件。';
+    definitions = definitions.map((d) => {
+      const name = d.function.name;
+      if (name === 'run_command') {
+        return {
+          ...d,
+          function: {
+            ...d.function,
+            description: '在这批主机上执行命令。用户没有点名机器、或明确要求所有机器时才对每一台并行下发同一条命令，输出按主机分节返回（每节以 [主机] 开头并带退出码）；用户提到了具体资产（按资产名）时必须传 host 参数限定到那几台，不许全量下发。'
+              + '只读判定按各台主机的平台分别进行，任何一台认为是写操作就需要用户确认；'
+              + '各台输出分别截断，跨平台差异（Linux/Windows 命令不同名）可能导致部分主机失败，失败结果会逐台标注。'
+              + '缺省（不传 host）下发到全部目标主机；host 参数一次收窄到一台，用户点了多台资产时对每台各调用一次。',
+            parameters: {
+              ...d.function.parameters,
+              properties: { ...d.function.parameters.properties, host: hostParam },
+            },
+          },
+        };
+      }
+      if (name !== 'read_file' && name !== 'write_file' && name !== 'edit_file') return d;
+      return {
+        ...d,
+        function: {
+          ...d.function,
+          description: d.function.description + fileNote,
+          parameters: {
+            ...d.function.parameters,
+            properties: { ...d.function.parameters.properties, host: hostParam },
+          },
+        },
+      };
+    });
+  }
   return { definitions, invoke };
 }
 

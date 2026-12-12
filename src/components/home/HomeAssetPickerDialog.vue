@@ -1,6 +1,6 @@
 <template>
   <el-dialog
-    :model-value="visible"
+    :model-value="visible && !treeOnly"
     :title="title"
     width="520px"
     :close-on-click-modal="false"
@@ -76,49 +76,54 @@
       <el-button @click="$emit('update:visible', false)">{{ $t('msg.cancel') }}</el-button>
       <el-button type="primary" @click="save">{{ $t('home.w.pickSave') }}</el-button>
     </template>
+  </el-dialog>
 
-    <el-dialog
-      v-model="treeVisible"
-      :title="$t('home.w.pickAssetTitle')"
-      width="460px"
-      :close-on-click-modal="false"
-      append-to-body
-    >
-      <el-input
-        v-model="filterText"
-        size="small"
-        clearable
-        :placeholder="$t('home.w.searchAsset')"
-        class="tree-filter"
-      />
-      <div v-if="treeData.length" class="picker-tree">
-        <el-tree
-          ref="tree"
-          :data="treeData"
-          node-key="key"
-          show-checkbox
-          :default-checked-keys="checkedKeys"
-          :default-expanded-keys="firstLevelKeys"
-          :filter-node-method="filterNode"
-          :props="treeProps"
-        >
-          <template #default="{ data }">
-            <span class="picker-node">
-              <span v-if="data.kind === 'folder'" class="cdot" :style="{ background: data.color }"></span>
-              <el-icon v-else-if="iconGlyph(data.icon)" class="os-icon"><component :is="iconGlyph(data.icon)" /></el-icon>
-              <span v-else class="os-icon" :class="'os-' + data.icon" v-html="iconSvg(data.icon)"></span>
-              <span>{{ data.label }}</span>
-              <span v-if="data.host" class="p-host">{{ data.host }}</span>
-            </span>
-          </template>
-        </el-tree>
-      </div>
-      <div v-else class="empty-tip">{{ $t('home.w.pickEmpty') }}</div>
-      <template #footer>
-        <el-button @click="treeVisible = false">{{ $t('msg.cancel') }}</el-button>
-        <el-button type="primary" :disabled="!treeData.length" @click="confirmTree">{{ $t('msg.confirm') }}</el-button>
-      </template>
-    </el-dialog>
+  <!-- 资产树弹窗：与外层列表弹窗平级（treeOnly 时外层不渲染、由 visible 直接驱动它）；
+       必须独立挂载，嵌在外层 dialog 插槽里时外层没开过、内容不挂载，treeOnly 会点不出弹窗 -->
+  <el-dialog
+    :model-value="treeVisible || (treeOnly && visible)"
+    :title="treeOnly ? title : $t('home.w.pickAssetTitle')"
+    width="460px"
+    :close-on-click-modal="false"
+    append-to-body
+    @opened="onTreeOpened"
+    @update:model-value="onTreeModel"
+  >
+    <el-input
+      v-model="filterText"
+      size="small"
+      clearable
+      :placeholder="$t('home.w.searchAsset')"
+      class="tree-filter"
+    />
+    <div v-if="treeData.length" class="picker-tree" :class="{ 'is-only': treeOnly }">
+      <el-tree
+        ref="tree"
+        :data="treeData"
+        node-key="key"
+        show-checkbox
+        check-on-click-node
+        :default-checked-keys="checkedKeys"
+        :default-expanded-keys="firstLevelKeys"
+        :filter-node-method="filterNode"
+        :props="treeProps"
+      >
+        <template #default="{ data }">
+          <span class="picker-node">
+            <span v-if="data.kind === 'folder'" class="cdot" :style="{ background: data.color }"></span>
+            <el-icon v-else-if="iconGlyph(data.icon)" class="os-icon"><component :is="iconGlyph(data.icon)" /></el-icon>
+            <span v-else class="os-icon" :class="'os-' + data.icon" v-html="iconSvg(data.icon)"></span>
+            <span>{{ data.label }}</span>
+            <span v-if="data.host" class="p-host">{{ data.host }}</span>
+          </span>
+        </template>
+      </el-tree>
+    </div>
+    <div v-else class="empty-tip" :class="{ 'is-only': treeOnly }">{{ $t('home.w.pickEmpty') }}</div>
+    <template #footer>
+      <el-button @click="onTreeModel(false)">{{ $t('msg.cancel') }}</el-button>
+      <el-button type="primary" :disabled="!treeData.length" @click="confirmTree">{{ $t('msg.confirm') }}</el-button>
+    </template>
   </el-dialog>
 </template>
 
@@ -136,6 +141,10 @@ export default {
     showInterval: { type: Boolean, default: false },
     intervalSec: { type: Number, default: 4 },
     carouselSec: { type: Number, default: 20 },
+    /** treeOnly：跳过外层列表，直接弹资产树勾选；确认即把勾选的资产 id 通过 save 交出 */
+    treeOnly: { type: Boolean, default: false },
+    /** filterAiDenied：过滤掉「AI 工作台访问 = 不允许」的资产（只有 AI 工作台的目标选择用它） */
+    filterAiDenied: { type: Boolean, default: false },
   },
   emits: ['update:visible', 'save'],
   data() {
@@ -166,7 +175,7 @@ export default {
           .map((g) => {
             const folders = build(g.id);
             const assets = (g.nodes || [])
-              .filter((n) => n.methods && n.methods.ssh)
+              .filter((n) => n.methods && n.methods.ssh && (!this.filterAiDenied || n.aiAccess !== 'deny'))
               .map((n) => ({
                 key: n.id,
                 kind: 'asset',
@@ -200,19 +209,22 @@ export default {
       this.carousel = this.carouselSec;
       this.list = this.selected.slice().map((id) => this.rowOf(id));
       this.dragIndex = -1;
-    },
-    treeVisible(v) {
-      if (!v) return;
-      this.filterText = '';
-      this.$nextTick(() => {
-        if (this.$refs.tree) this.$refs.tree.setCheckedKeys(this.checkedKeys);
-      });
+      // treeOnly 直接开树：清搜索，勾选由树弹窗 @opened 统一设置（首次打开时
+      // dialog 内容懒挂载，nextTick 里拿不到 $refs.tree，必须在 opened 后再勾）
+      if (this.treeOnly) {
+        this.filterText = '';
+      }
     },
     filterText(v) {
       if (this.$refs.tree) this.$refs.tree.filter(v);
     },
   },
   methods: {
+    /** 树弹窗开完（动画结束、内容已挂载）后按当前已选预勾 */
+    onTreeOpened() {
+      this.filterText = '';
+      if (this.$refs.tree) this.$refs.tree.setCheckedKeys(this.checkedKeys);
+    },
     iconSvg(icon) {
       return assetIcon(icon);
     },
@@ -237,9 +249,19 @@ export default {
     openTree() {
       this.treeVisible = true;
     },
+    /** treeOnly 时树弹窗就是本体的唯一弹窗：关它等于关整个选择器 */
+    onTreeModel(v) {
+      this.treeVisible = v;
+      if (!v && this.treeOnly) this.$emit('update:visible', false);
+    },
     confirmTree() {
       const keys = this.$refs.tree ? this.$refs.tree.getCheckedKeys() : [];
       const ids = keys.filter((k) => !String(k).startsWith('g:'));
+      if (this.treeOnly) {
+        this.$emit('save', { ids });
+        this.$emit('update:visible', false);
+        return;
+      }
       const existing = new Set(this.list.map((row) => row.id));
       for (const id of ids) {
         if (existing.has(id)) continue;
@@ -450,6 +472,13 @@ export default {
   overflow-y: auto;
 }
 
+/* treeOnly（AI 目标选择）定高：树多高弹窗就多高，不再撑出大片空白 */
+.picker-tree.is-only {
+  height: 320px;
+  min-height: 0;
+  max-height: none;
+}
+
 .picker-tree :deep(.el-tree-node__content) {
   height: 30px;
 }
@@ -475,5 +504,9 @@ export default {
   min-height: 340px;
   color: var(--text-3);
   font-size: calc(12px * var(--fs-scale));
+}
+
+.empty-tip.is-only {
+  min-height: 320px;
 }
 </style>

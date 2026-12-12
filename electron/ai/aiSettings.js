@@ -148,7 +148,8 @@ function normalize(raw) {
   const refService = ref && services.find((s) => s.id === ref.serviceId) || null;
   const defaultRef = refService && refService.models.some((m) => m.id === ref.modelId) ? ref : null;
   return {
-    enabled: bool(src.enabled, AI_DEFAULTS.enabled),
+    // 「启用助手」开关已取消：读取时恒置 true，旧配置里存过 false 的也一并纠正
+    enabled: true,
     permission,
     readScreen: bool(src.readScreen, AI_DEFAULTS.readScreen),
     commandTimeoutSec: int(src.commandTimeoutSec, 10, 1800, AI_DEFAULTS.commandTimeoutSec),

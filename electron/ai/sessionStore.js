@@ -73,6 +73,20 @@ function normalizeContentParts(list) {
   return out;
 }
 
+/** 会话引用的目标资产（多机范围）：只留合法资产 id 与展示名，重启后面板据此重连。 */
+function normalizeTargetAssets(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const t of list.slice(0, 16)) {
+    if (!t || typeof t !== 'object') continue;
+    const id = str(t.assetId, 64);
+    if (!ASSET_KEY.test(id)) continue;
+    if (out.some((x) => x.assetId === id)) continue;
+    out.push({ assetId: id, assetName: str(t.assetName, 120) });
+  }
+  return out.length ? out : null;
+}
+
 function summaryOf(rec) {
   let preview = '';
   for (let i = rec.messages.length - 1; i >= 0; i -= 1) {
@@ -85,6 +99,7 @@ function summaryOf(rec) {
   return {
     id: rec.id,
     title: rec.title,
+    pinned: !!rec.pinned,
     createdAt: rec.createdAt,
     updatedAt: rec.updatedAt,
     assetId: rec.assetId,
@@ -191,9 +206,13 @@ class AiSessionStore {
       title: str(record.title, 120),
       createdAt: prev ? prev.createdAt : record.createdAt || Date.now(),
       updatedAt: Date.now(),
+      // 置顶标记不在归档链路里传：只认磁盘上的现值，后续每轮覆盖写不会把它洗掉
+      pinned: prev ? !!prev.pinned : false,
       messages: (record.messages || []).map(normalizeMessage).filter(Boolean),
       context,
     };
+    const targets = normalizeTargetAssets(record.targetAssets);
+    if (targets) rec.targetAssets = targets;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // 先写临时文件再改名：中途崩溃不会留下半截 JSON
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
@@ -219,12 +238,46 @@ class AiSessionStore {
     return summary;
   }
 
+  /**
+   * 置顶/取消置顶：只改标记不动 updatedAt——置顶不应该把会话在时间排序里顶到最新，
+   * 顺序由读取端（Pinned 分组优先）决定。
+   */
+  pin(assetId, protocol, id, pinned) {
+    const file = this.fileOf(assetId, protocol, id);
+    const rec = this._readFile(file);
+    if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
+    rec.pinned = !!pinned;
+    fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+    const summary = summaryOf(rec);
+    this._indexPut(path.dirname(file), path.basename(file), file, summary);
+    return summary;
+  }
+
   remove(assetId, protocol, id) {
     const file = this.fileOf(assetId, protocol, id);
     fs.rmSync(file, { force: true });
     this._indexDrop(path.dirname(file), path.basename(file));
     this.log && this.log.info('ai', 'ai session deleted', { sessionId: id, assetId });
     return { ok: true };
+  }
+
+  /**
+   * 只更新目标范围清单，不动 updatedAt——用户增删目标资产不该把会话顶到列表最前。
+   * 空清单 = 删除字段（回到「全部资产」语义）；记录不存在则报 AI_SESSION_GONE。
+   */
+  setTargetAssets(assetId, protocol, id, targets) {
+    const file = this.fileOf(assetId, protocol, id);
+    const rec = this._readFile(file);
+    if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
+    const norm = normalizeTargetAssets(targets);
+    if (norm) rec.targetAssets = norm;
+    else delete rec.targetAssets;
+    fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+    const summary = summaryOf(rec);
+    this._indexPut(path.dirname(file), path.basename(file), file, summary);
+    return summary;
   }
 
   /**
@@ -421,6 +474,8 @@ function normalizeMessage(m) {
       // 读不懂的结论按「未允许」处理：脏记录不能伪装成用户点过允许。
       decision: ['allow', 'deny', 'canceled', 'ended'].includes(m.decision) ? m.decision : 'deny',
     };
+    const hosts = normalizeHostRows(m.hosts);
+    if (hosts) out.hosts = hosts;
     return out;
   }
   if (m.role === 'think') {
@@ -457,7 +512,7 @@ function normalizeMessage(m) {
     return { role: 'compress', moved: numOrNull(m.moved), from: numOrNull(m.from), to: numOrNull(m.to) };
   }
   if (m.role === 'step') {
-    return {
+    const out = {
       role: 'step',
       name: str(m.name, 60),
       command: str(m.command, TEXT_CHARS),
@@ -468,8 +523,30 @@ function normalizeMessage(m) {
       auto: !!m.auto,
       output: str(m.output, OUTPUT_CHARS),
     };
+    // 多机命令卡按主机逐条落盘，hosts 行带资产名，回放时才能继续按资产名标注
+    const hosts = normalizeHostRows(m.hosts);
+    if (hosts) out.hosts = hosts;
+    return out;
   }
   return null;
+}
+
+/** 命令/审批卡的逐台主机行：只留展示要用的字段，状态枚举白名单，脏记录直接整组丢弃。 */
+function normalizeHostRows(list) {
+  if (!Array.isArray(list) || !list.length) return null;
+  const out = [];
+  for (const h of list.slice(0, 8)) {
+    if (!h || typeof h !== 'object') continue;
+    const row = {
+      sessionId: str(h.sessionId, 100),
+      host: str(h.host, 200),
+      assetName: str(h.assetName, 120),
+      state: ['done', 'failed', 'stopped'].includes(h.state) ? h.state : 'done',
+    };
+    if (Number.isInteger(h.exitCode)) row.exitCode = h.exitCode;
+    out.push(row);
+  }
+  return out.length ? out : null;
 }
 
 /** 上下文里的单条消息：只认模型序列用得上的四种角色，其余一律丢弃。 */

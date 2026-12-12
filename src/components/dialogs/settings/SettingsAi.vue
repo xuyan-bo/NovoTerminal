@@ -1,8 +1,4 @@
 <template>
-  <el-form-item :label="$t('settings.ai.enabled')">
-    <el-switch v-model="ai.enabled" />
-  </el-form-item>
-
   <el-form-item>
     <template #label>
       {{ $t('settings.ai.permission') }}
@@ -944,7 +940,8 @@ export default {
       // 默认模型必须指向仍然存在的模型，删掉服务商后留下的悬空引用在这里断掉
       const refOk = !!(ref && services.some((sv) => sv.id === ref.serviceId && sv.models.some((m) => m.id === ref.modelId)));
       return {
-        enabled: !!this.ai.enabled,
+        // 「启用助手」开关已取消：助手恒可用，是否真正生效只取决于是否配置了模型
+        enabled: true,
         permission: this.ai.permission,
         readScreen: !!this.ai.readScreen,
         commandTimeoutSec: Number(this.ai.commandTimeoutSec) || AI_DEFAULTS.commandTimeoutSec,

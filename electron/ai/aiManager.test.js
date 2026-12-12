@@ -1,0 +1,287 @@
+import { describe, it, expect } from 'vitest';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { AiManager } = require('./aiManager');
+
+/**
+ * aiManager 入口层的 sessionId 校验回归：
+ * 工作台伪会话 ai-workspace 必须与普通 ssh- 会话一样放行——
+ * 这里用「错误码路径」验证：非法 id 在校验处抛 AI_REQUEST invalid sessionId，
+ * 合法 id 走到更深处抛 AI_NO_SERVICE（未配置模型），说明校验已经放行。
+ */
+function makeMgr(target = null) {
+  return new AiManager({
+    ssh: { execTarget: () => target },
+    store: {
+      dataDir: () => '/tmp/nonexistent',
+      getSettings: () => ({ ai: { enabled: true, services: [] } }),
+      findAsset: () => null,
+    },
+    sessions: null,
+    log: null,
+  });
+}
+
+const expectCode = (fn, code, msgPart) => {
+  try {
+    fn();
+  } catch (e) {
+    expect(e.code).toBe(code);
+    if (msgPart) expect(String(e.message)).toContain(msgPart);
+    return;
+  }
+  throw new Error('expected throw ' + code);
+};
+
+describe('aiManager sessionId 校验（工作台伪会话放行）', () => {
+  it('ai-workspace 通过校验进入 _meta 工作台分支', () => {
+    const mgr = makeMgr();
+    const conv = mgr._meta('ai-workspace');
+    expect(conv.meta.assetId).toBe('a-workspace');
+    expect(conv.meta.protocol).toBe('workspace');
+  });
+
+  it('普通 ssh- 会话仍走 execTarget 解析 meta', () => {
+    const mgr = makeMgr({ host: 'h1', port: 22, assetId: 'a-1' });
+    const conv = mgr._meta('ssh-abc-123');
+    expect(conv.meta.assetId).toBe('a-1');
+    expect(conv.meta.protocol).toBe('ssh');
+  });
+
+  it('非法 id 一律拒绝', () => {
+    const mgr = makeMgr();
+    expectCode(() => mgr._meta('bogus'), 'AI_REQUEST', 'invalid sessionId');
+    expectCode(() => mgr._meta(''), 'AI_REQUEST', 'invalid sessionId');
+    expectCode(() => mgr._meta(123), 'AI_REQUEST', 'invalid sessionId');
+  });
+
+  it('工作台按 convKey 分槽：并行会话互不串扰，内嵌 SSH 会话忽略 convKey', () => {
+    const mgr = makeMgr();
+    const a = mgr._meta('ai-workspace', 'ws-live:a');
+    const b = mgr._meta('ai-workspace', 'ws-live:b');
+    const c = mgr._meta('ai-workspace', 'ws:r1');
+    expect(a).not.toBe(b);
+    expect(a).not.toBe(c);
+    expect(a.convKey).toBe('ws-live:a');
+    expect(mgr._meta('ai-workspace', 'ws-live:a')).toBe(a);
+    // 不带 convKey 的元数据操作（列表/改名/导出）落到公共槽，不占并行槽
+    expect(mgr._meta('ai-workspace')).not.toBe(a);
+    // 内嵌会话：sessionId 本身就是身份，convKey 不参与分槽
+    expect(mgr._convSlot('ssh-abc', 'ws:1')).toBe('ssh-abc');
+    expect(mgr._convSlot('ai-workspace', 'ws:1')).toBe('ai-workspace|ws:1');
+    expect(mgr._convSlot('ai-workspace', '')).toBe('ai-workspace');
+  });
+
+  it('turn() 放行 ai-workspace：校验通过后因未配置模型抛 AI_NO_SERVICE 而非 invalid sessionId', async () => {
+    const mgr = makeMgr();
+    await expect(mgr.turn({ sessionId: 'ai-workspace', text: 'hi' })).rejects.toMatchObject({ code: 'AI_NO_SERVICE' });
+  });
+
+  it('turn() 对非法 id 仍在入口拒绝', async () => {
+    const mgr = makeMgr();
+    await expect(mgr.turn({ sessionId: 'nope', text: 'hi' })).rejects.toMatchObject({ code: 'AI_REQUEST' });
+  });
+
+  it('steer() 放行 ai-workspace：空消息在更深处抛 empty message', () => {
+    const mgr = makeMgr();
+    expectCode(() => mgr.steer({ sessionId: 'ai-workspace', text: '' }), 'AI_REQUEST', 'empty message');
+  });
+});
+
+describe('aiManager 目标范围落盘（工作台 scopeAll 绝不固化）', () => {
+  /** turn() 会在模型解析处（AI_NO_SERVICE）停下，正好用来检查停下前 conv.targetAssets 的写法 */
+  async function turnAndCatch(req) {
+    const mgr = makeMgr();
+    let err = null;
+    try { await mgr.turn(req); } catch (e) { err = e; }
+    expect(err && err.code).toBe('AI_NO_SERVICE');
+    return mgr._meta(req.sessionId, req.convId);
+  }
+
+  it('工作台「全部资产」范围（scopeAll）不固化 targetAssets——否则切走再切回会被误还原成限定子集', async () => {
+    const conv = await turnAndCatch({
+      sessionId: 'ai-workspace', convId: 'ws-live:t1', text: 'hi', scopeAll: true,
+      targets: ['ssh-a', 'ssh-b'], targetAssets: [],
+    });
+    expect(conv.targetAssets).toBe(null);
+  });
+
+  it('工作台限定子集：按渲染端随请求带来的资产清单落盘', async () => {
+    const conv = await turnAndCatch({
+      sessionId: 'ai-workspace', convId: 'ws-live:t2', text: 'hi',
+      targetAssets: [{ assetId: 'a-1', assetName: '大带宽' }, { assetId: 'a-2', assetName: 'DK' }],
+    });
+    expect(conv.targetAssets.map((t) => t.assetId)).toEqual(['a-1', 'a-2']);
+  });
+
+  it('内嵌单机面板不发 targetAssets：回退用 hosts 推导（slice(1) 剔除宿主）', async () => {
+    const mgr = new AiManager({
+      ssh: { execTarget: (id) => (id === 'ssh-host' ? { host: 'h0', assetId: 'a-host' } : { host: 'h1', assetId: 'a-1' }) },
+      store: { dataDir: () => '/tmp/nonexistent', getSettings: () => ({ ai: { enabled: true, services: [] } }), findAsset: () => null },
+      sessions: null, log: null,
+    });
+    let err = null;
+    try { await mgr.turn({ sessionId: 'ssh-host', convId: '', text: 'hi', targets: ['ssh-x1'] }); } catch (e) { err = e; }
+    expect(err && err.code).toBe('AI_NO_SERVICE');
+    const conv = mgr._meta('ssh-host');
+    expect(conv.targetAssets.map((t) => t.assetId)).toEqual(['a-1']);
+  });
+
+  it('history() 交出槽位记住的目标范围：切回运行中会话时面板据此还原范围条', () => {
+    const mgr = makeMgr();
+    const conv = mgr._meta('ai-workspace', 'ws:r9');
+    conv.targetAssets = [{ assetId: 'a-1', assetName: '大带宽' }];
+    const r = mgr.history({ sessionId: 'ai-workspace', convId: 'ws:r9' });
+    expect(r.targetAssets).toEqual([{ assetId: 'a-1', assetName: '大带宽' }]);
+    conv.targetAssets = null;
+    expect(mgr.history({ sessionId: 'ai-workspace', convId: 'ws:r9' }).targetAssets).toBe(null);
+  });
+
+  it('updateSessionTargets：调整范围立即写盘，空清单清空字段（移除后切回不能被旧清单还原）', () => {
+    const writes = [];
+    const mgr = new AiManager({
+      ssh: { execTarget: () => null },
+      store: { dataDir: () => '/tmp/nonexistent', getSettings: () => ({ ai: { enabled: true, services: [] } }), findAsset: () => null },
+      sessions: {
+        setTargetAssets(assetId, protocol, id, targets) {
+          writes.push({ assetId, protocol, id, targets });
+          return { id };
+        },
+      },
+      log: null,
+    });
+    // 未落盘的 live 对话：只更新槽位，不写记录
+    mgr.updateSessionTargets({ sessionId: 'ai-workspace', convId: 'ws-live:u1', targetAssets: [{ assetId: 'a-1', assetName: '大带宽' }] });
+    expect(mgr._meta('ai-workspace', 'ws-live:u1').targetAssets).toEqual([{ assetId: 'a-1', assetName: '大带宽' }]);
+    expect(writes).toEqual([]);
+    // 已落盘的会话：槽位与记录同步；空清单 = 删除字段
+    const conv = mgr._meta('ai-workspace', 'ws:r8');
+    conv.recordId = 'ais-r8';
+    mgr.updateSessionTargets({ sessionId: 'ai-workspace', convId: 'ws:r8', targetAssets: [{ assetId: 'a-2', assetName: 'DK' }] });
+    expect(writes).toEqual([{ assetId: 'a-workspace', protocol: 'workspace', id: 'ais-r8', targets: [{ assetId: 'a-2', assetName: 'DK' }] }]);
+    mgr.updateSessionTargets({ sessionId: 'ai-workspace', convId: 'ws:r8', targetAssets: [] });
+    expect(conv.targetAssets).toBe(null);
+    expect(writes[1].targets).toEqual([]);
+  });
+});
+
+describe('aiManager 会话侧动作（置顶 / 导出）', () => {
+  /** sessions 存根：只实现 pinSession/exportSession 用到的两三个方法 */
+  function makeMgrWithSessions() {
+    let pinned = false;
+    const record = {
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [
+        { role: 'user', text: '磁盘怎么满了？' },
+        { role: 'ai', text: '先看占用大户。' },
+        { role: 'step', name: 'run_command', command: 'df -h', state: 'done', exitCode: 0, ms: 120, output: '/dev/sda1 90%' },
+      ],
+    };
+    const sessions = {
+      pin(assetId, protocol, id, val) {
+        expect(assetId).toBe('a-workspace');
+        expect(protocol).toBe('workspace');
+        expect(id).toBe('ais-x');
+        pinned = !!val;
+        return { ...record, pinned };
+      },
+      read(assetId) {
+        expect(assetId).toBe('a-workspace');
+        return { ...record };
+      },
+    };
+    const mgr = makeMgr();
+    mgr.sessions = sessions;
+    return { mgr, isPinned: () => pinned };
+  }
+
+  it('pinSession 把置顶请求转交给 sessionStore 并回传摘要', () => {
+    const { mgr, isPinned } = makeMgrWithSessions();
+    const r = mgr.pinSession({ sessionId: 'ai-workspace', id: 'ais-x', pinned: true });
+    expect(r.ok).toBe(true);
+    expect(isPinned()).toBe(true);
+    expect(r.session.pinned).toBe(true);
+  });
+
+  it('exportSession 产出 Markdown：标题、命令围栏与退出码都在', () => {
+    const { mgr } = makeMgrWithSessions();
+    const r = mgr.exportSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(r.title).toBe('排查磁盘');
+    expect(r.markdown).toContain('# 排查磁盘');
+    expect(r.markdown).toContain('🧑');
+    expect(r.markdown).toContain('🤖');
+    expect(r.markdown).toContain('df -h');
+    expect(r.markdown).toContain('exit=0');
+  });
+
+  it('exportSession 记录不存在时抛 AI_SESSION_GONE', () => {
+    const { mgr } = makeMgrWithSessions();
+    mgr.sessions.read = () => null;
+    expectCode(() => mgr.exportSession({ sessionId: 'ai-workspace', id: 'ais-gone' }), 'AI_SESSION_GONE');
+  });
+
+  it('openSession 切换会话时不重写已落盘记录：updatedAt 不被刷新，列表顺序稳定', () => {
+    const { mgr } = makeMgrWithSessions();
+    let writes = 0;
+    mgr.sessions.write = () => {
+      writes += 1;
+      return { id: 'ais-x', title: 't' };
+    };
+    const conv = mgr._meta('ai-workspace');
+    // 当前对话已经落过盘（recordId 非空）：切走时直接读目标记录，不再归档
+    conv.recordId = 'ais-cur';
+    conv.record = [{ role: 'user', text: 'x' }];
+    const r = mgr.openSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(r.ok).toBe(true);
+    expect(writes).toBe(0);
+    expect(conv.recordId).toBe('ais-x');
+  });
+
+  it('openSession 对未落盘的进行中对话仍然就地归档（切换不丢对话）', () => {
+    const { mgr } = makeMgrWithSessions();
+    const archived = [];
+    mgr.sessions.write = (rec) => {
+      archived.push(rec.id);
+      return { id: rec.id, title: 't' };
+    };
+    const conv = mgr._meta('ai-workspace');
+    conv.recordId = '';
+    conv.record = [{ role: 'user', text: '还没落盘的对话' }];
+    mgr.openSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(archived).toHaveLength(1);
+    expect(conv.recordId).toBe('ais-x');
+  });
+
+  it('_sshAssetList 放行落盘资产节点（节点没有 kind 字段，渲染端的 kind 视图概念不能拿来过滤）', () => {
+    const mgr = makeMgr();
+    mgr.store.getGroups = () => [{
+      id: 'g-1', name: '开发', nodes: [
+        { id: 'a-1', name: 'DK本地开发机', host: '10.0.0.5', methods: { ssh: { port: 22 } } },
+        { id: 'a-2', name: '禁用机', host: '10.0.0.6', aiAccess: 'deny', methods: { ssh: { port: 22 } } },
+        { id: 'a-3', name: '无SSH', host: '10.0.0.7', methods: {} },
+      ],
+    }];
+    const rows = mgr._sshAssetList();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ id: 'a-1', name: 'DK本地开发机', host: '10.0.0.5', ssh: true, sshState: 'unknown' });
+    expect(rows[1]).toMatchObject({ id: 'a-3', ssh: false, sshState: 'none' });
+  });
+
+  it('scopeAll 提示词：未就绪的资产仍在范围内，明确禁止模型说「不在范围」', () => {
+    const mgr = makeMgr();
+    mgr.store.getGroups = () => [{
+      id: 'g-1', name: '开发', nodes: [
+        { id: 'a-1', name: 'web-1', host: '10.0.0.1', methods: { ssh: { port: 22 } } },
+        { id: 'a-2', name: '模拟服务器11', host: '192.22.3.9', methods: { ssh: { port: 22 } } },
+      ],
+    }];
+    const zh = mgr._scopeAllText(false, ['10.0.0.1']);
+    expect(zh).toContain('全部');
+    expect(zh).toContain('模拟服务器11');
+    expect(zh).toContain('在范围');
+    const en = mgr._scopeAllText(true, ['10.0.0.1']);
+    expect(en).toContain('IN scope');
+  });
+});

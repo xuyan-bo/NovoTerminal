@@ -135,6 +135,8 @@ const api = {
     ipcRenderer.on('ssh:state', handler);
     return () => ipcRenderer.removeListener('ssh:state', handler);
   },
+  /** AI 多机目标的后台 SSH 通道：静默建连不建页签，凭证/主机密钥走同一套交互。 */
+  aiTargetConnect: (assetId) => ipcRenderer.invoke('ai:target-connect', assetId),
 
   // SSH server monitor (per-session stats pushed to the owning window)
   monitorStart: (sessionId, intervalSec) => ipcRenderer.invoke('monitor:start', sessionId, intervalSec),
@@ -181,6 +183,9 @@ const api = {
   aiSessionOpen: (req) => ipcRenderer.invoke('ai:session-open', req),
   aiSessionRename: (req) => ipcRenderer.invoke('ai:session-rename', req),
   aiSessionDelete: (req) => ipcRenderer.invoke('ai:session-delete', req),
+  aiSessionPin: (req) => ipcRenderer.invoke('ai:session-pin', req),
+  aiSessionTargets: (req) => ipcRenderer.invoke('ai:session-targets', req),
+  aiSessionExport: (req) => ipcRenderer.invoke('ai:session-export', req),
   aiSetPermission: (req) => ipcRenderer.invoke('ai:permission', req),
   aiHistory: (req) => ipcRenderer.invoke('ai:history', req),
   aiScreenReply: (req) => ipcRenderer.invoke('ai:screen-reply', req),

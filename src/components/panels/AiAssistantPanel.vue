@@ -1,9 +1,68 @@
 <template>
-  <div class="ai-panel">
-    <div class="panel-head">
+  <div class="ai-panel" :class="{ 'is-workspace': workspace }">
+    <!-- 工作台左侧栏：新增会话 + 会话列表，与终端内嵌壳的区分就在这一列；列表实现与历史弹窗共用 -->
+    <aside v-if="workspace" class="ws-side" :style="{ width: sideWidth + 'px' }">
+      <button type="button" class="ws-new" :disabled="archiveBusy" @click="newSession">
+        <el-icon :class="{ 'is-loading': archiveBusy }"><Loading v-if="archiveBusy" /><Plus v-else /></el-icon>
+        <span>{{ $t('ai.wsNewSession') }}</span>
+      </button>
+      <ai-session-list
+        class="ws-list"
+        compact
+        :groups="historyGroups"
+        :loading="historyLoading"
+        :active-id="recordId"
+        :editing-id="editingId"
+        :editing-title="editingTitle"
+        :empty-text="$t('ai.histEmpty')"
+        @load="loadSession"
+        @rename="startRename"
+        @save-rename="saveRename"
+        @cancel-rename="editingId = ''"
+        @update:editing-title="editingTitle = $event"
+        @delete="deleteSession"
+        @menu="openSessMenu"
+      />
+    </aside>
+
+    <!-- 会话右键菜单：置顶/重命名/导出/删除，动作全部回抛既有方法 -->
+    <div
+      v-if="sessMenu.visible"
+      ref="sessMenuEl"
+      class="sess-menu"
+      :style="{ left: sessMenu.x + 'px', top: sessMenu.y + 'px' }"
+      @contextmenu.prevent
+    >
+      <button type="button" class="sess-menu-item" @click="onSessMenu('pin')">
+        <el-icon><Bottom v-if="sessMenu.row.pinned" /><Top v-else /></el-icon>
+        <span>{{ $t(sessMenu.row.pinned ? 'ai.menuUnpin' : 'ai.menuPin') }}</span>
+      </button>
+      <button type="button" class="sess-menu-item" @click="onSessMenu('rename')">
+        <el-icon><EditPen /></el-icon>
+        <span>{{ $t('ai.histRename') }}</span>
+      </button>
+      <button type="button" class="sess-menu-item" @click="onSessMenu('export')">
+        <el-icon><Download /></el-icon>
+        <span>{{ $t('ai.menuExport') }}</span>
+      </button>
+      <div class="sess-menu-sep"></div>
+      <button type="button" class="sess-menu-item is-danger" @click="onSessMenu('delete')">
+        <el-icon><Delete /></el-icon>
+        <span>{{ $t('ai.menuDeleteTask') }}</span>
+      </button>
+    </div>
+
+    <!-- 侧栏与对话区之间的拖拽分隔条：按住左右拖动调整侧栏宽度 -->
+    <div v-if="workspace" class="ws-resizer" :title="$t('ai.wsResizeTip')" @mousedown.prevent="startSideResize"></div>
+
+    <div class="ws-body">
+    <div v-if="!workspace" class="panel-head">
       <svg-icon name="ai" :size="14" class="head-logo" />
       <span class="panel-title">{{ $t('ai.title') }}</span>
       <span class="panel-host mono" :title="hostText">{{ hostText }}</span>
+      <span v-if="targetChips.length > 1" class="panel-host-badge mono" :title="$t('ai.targetsBadgeTip', { n: targetChips.length })">
+        +{{ targetChips.length - 1 }}
+      </span>
       <button v-if="available" type="button" class="panel-ghost" :title="$t('ai.history')" @click="openHistory">
         <el-icon><Clock /></el-icon>
       </button>
@@ -38,6 +97,9 @@
       <div ref="logEl" class="ai-log" @scroll.passive="onLogScroll">
         <div v-if="!items.length" class="ai-empty">
           <p>{{ $t('ai.empty') }}</p>
+          <p v-if="workspace && !targetChips.length" class="ai-empty-warn">
+            {{ $t('ai.workspaceNoAssets') }}
+          </p>
           <p v-if="!hasService" class="ai-empty-warn">
             {{ $t('ai.noService') }}
             <a class="ai-error-link" @click="openSettings">{{ $t('ai.openSettings') }}</a>
@@ -136,6 +198,11 @@
                           <svg-icon v-if="!isElementIcon(nodeIcon(n))" class="a-ico" :name="nodeIcon(n)" :size="12" />
                           <el-icon v-else class="a-ico"><component :is="nodeIcon(n)" /></el-icon>
                           <span class="a-title" :class="{ mono: n.nk === 'ask' }">{{ nodeTitle(n) }}<span v-if="n.nk === 'cmd' && n.command" class="a-obj mono">{{ n.command }}</span></span>
+                          <span
+                            v-if="n.hosts && n.hosts.length"
+                            class="a-hosts mono"
+                            :title="n.hosts.map((h) => h.assetName || h.host).join('、')"
+                          >{{ hostsTagText(n.hosts) }}</span>
                           <span class="a-stat mono">{{ nodeStat(n) }}</span>
                           <el-icon class="a-caret"><ArrowDown v-if="n.open" /><ArrowRight v-else /></el-icon>
                         </button>
@@ -145,6 +212,13 @@
                               <div v-if="n.nk === 'think'" class="think-text mono" :class="{ typing: n.running }" :data-think-key="n.key" :style="capStyle">{{ n.text }}</div>
                               <template v-else>
                                 <div v-if="n.nk !== 'choice'" class="cmd-line mono">{{ n.nk === 'ask' ? n.command : n.command || toolName(n.name) }}</div>
+                                <div v-if="n.hosts && n.hosts.length > 1" class="host-rows">
+                                  <div v-for="h in n.hosts" :key="h.host + (h.sessionId || '')" class="host-row">
+                                    <span class="h-dot" :class="h.state"></span>
+                                    <span class="h-name mono">{{ h.assetName || h.host }}</span>
+                                    <span class="h-stat mono">{{ hostStateText(h) }}</span>
+                                  </div>
+                                </div>
                                 <div v-if="n.nk === 'cmd' && n.auto" class="step-note">{{ $t('ai.autoRanNote') }}</div>
                                 <div v-if="n.reason" class="step-note">{{ n.reason }}</div>
                                 <div v-if="n.nk === 'cmd' && n.output" class="cmd-out mono" :data-out-key="n.key" :style="capStyle">{{ n.output }}</div>
@@ -188,6 +262,7 @@
     </div>
 
     <el-dialog
+      v-if="!workspace"
       v-model="historyOpen"
       width="920px"
       top="7vh"
@@ -211,69 +286,20 @@
         <span class="hist-count">{{ $t('ai.histCount', { n: historyCount }) }}</span>
       </div>
       <div v-loading="historyLoading" class="hist-list">
-        <div v-if="!historyGroups.length && !historyLoading" class="hist-empty">
-          {{ $t(historyRows.length ? 'ai.histNoMatch' : 'ai.histEmpty') }}
-        </div>
-        <template v-for="group in historyGroups" :key="group.key">
-          <div class="hist-group">{{ group.label }}</div>
-          <div
-            v-for="s in group.items"
-            :key="s.id"
-            class="hist-row"
-            :class="{ 'is-cur': s.id === recordId || s.isLive, 'is-edit': s.id === editingId }"
-          >
-            <el-icon class="hist-ico"><Edit v-if="s.isLive" /><ChatLineRound v-else /></el-icon>
-            <div class="hist-main">
-              <div class="hist-line">
-                <span v-if="s.id !== editingId" class="hist-name">{{ s.title || $t('ai.untitled') }}</span>
-                <template v-if="s.id === recordId">
-                  <span class="hist-chip is-cur">{{ $t('ai.histCurrent') }}</span>
-                </template>
-                <template v-if="s.isLive">
-                  <span class="hist-chip is-open">{{ $t('ai.histUnarchived') }}</span>
-                </template>
-                <span v-if="s.id === editingId" class="hist-edit">
-                  <el-input
-                    ref="renameEl"
-                    v-model="editingTitle"
-                    @keyup.enter="saveRename(s)"
-                    @keyup.esc="editingId = ''"
-                  />
-                  <button type="button" class="hist-yes" :title="$t('ai.histRename')" @click="saveRename(s)">
-                    <el-icon><Check /></el-icon>
-                  </button>
-                  <button type="button" class="hist-no" :title="$t('msg.cancel')" @click="editingId = ''">
-                    <el-icon><Close /></el-icon>
-                  </button>
-                </span>
-              </div>
-              <div class="hist-meta mono">
-                <span>{{ fmtTime(s.updatedAt) }}</span>
-                <span>{{ $t('ai.histMsgs', { n: s.messages }) }}</span>
-                <span v-if="s.steps">{{ $t('ai.histSteps', { n: s.steps }) }}</span>
-                <span class="hist-preview">{{ s.preview }}</span>
-              </div>
-            </div>
-            <div class="hist-acts">
-              <el-button type="primary" plain @click="loadSession(s)">
-                {{ s.isLive || s.id === recordId ? $t('ai.histBack') : $t('ai.histLoad') }}
-              </el-button>
-              <el-button icon="EditPen" :title="$t('ai.histRename')" @click="startRename(s)" />
-              <el-popconfirm
-                v-if="!s.isLive"
-                placement="top-end"
-                :title="$t('ai.histDeleteWarn', { name: s.title || $t('ai.untitled') })"
-                :confirm-button-text="$t('ai.histDelete')"
-                :cancel-button-text="$t('msg.cancel')"
-                @confirm="deleteSession(s)"
-              >
-                <template #reference>
-                  <el-button icon="Delete" class="hist-del" :title="$t('ai.histDelete')" />
-                </template>
-              </el-popconfirm>
-            </div>
-          </div>
-        </template>
+        <ai-session-list
+          :groups="historyGroups"
+          :loading="false"
+          :active-id="recordId"
+          :editing-id="editingId"
+          :editing-title="editingTitle"
+          :empty-text="$t(historyRows.length ? 'ai.histNoMatch' : 'ai.histEmpty')"
+          @load="loadSession"
+          @rename="startRename"
+          @save-rename="saveRename"
+          @cancel-rename="editingId = ''"
+          @update:editing-title="editingTitle = $event"
+          @delete="deleteSession"
+        />
       </div>
       <template #footer>
         <div class="hist-foot">
@@ -281,6 +307,17 @@
         </div>
       </template>
     </el-dialog>
+
+    <!-- 多机目标：复用首页监控的资产选择器（直开树形），SSH 过滤 + 分组树；选中即建连，状态由 chips 的状态点呈现 -->
+    <HomeAssetPickerDialog
+      :visible="targetDlg.visible"
+      :title="$t('ai.pickTitle')"
+      :selected="targetAssetIds"
+      tree-only
+      filter-ai-denied
+      @update:visible="targetDlg.visible = $event"
+      @save="onTargetsSaved"
+    />
 
     <!-- 等审批/等选择是「必须看见」的：置顶在输入框上方，不埋在折叠的过程段里 -->
     <div v-if="pending" class="ai-pin">
@@ -290,6 +327,9 @@
         <span class="pin-wait mono">{{ elapsed(pending.askedAt) }}</span>
       </div>
       <div v-if="pending.nk === 'ask' && pending.command" class="cmd-line mono">{{ pending.command }}</div>
+      <div v-if="pending.hosts && pending.hosts.length" class="pin-hosts">
+        <span v-for="h in pending.hosts" :key="h.host + (h.sessionId || '')" class="pin-host mono">{{ h.assetName || h.host }}</span>
+      </div>
       <div v-if="pending.reason" class="step-note">{{ pending.reason }}</div>
       <div v-if="pending.nk === 'ask'" class="ask-btns">
         <el-button type="primary" @click="decide(pending, 'allow')">
@@ -320,6 +360,38 @@
             {{ $t('ai.choiceOtherSend') }}
           </el-button>
         </div>
+      </div>
+    </div>
+
+    <!-- 资产执行范围：内嵌面板选了额外资产才出现（单机保持原状）；工作台常驻展示——
+         未选资产时是默认的「全部资产」选项，点「+」选定具体资产后即限定为所选，
+         全部资产选项随之取消。目标是后台 SSH 通道（不建页签），状态点由 ssh:state 驱动 -->
+    <div v-if="workspace || targetChips.length > 1" class="ai-targets">
+      <div class="tg-label">{{ scopeLabel }}</div>
+      <div ref="chipWrap" class="tg-chips">
+        <span
+          v-for="t in scopeChips"
+          :key="t.assetId"
+          class="t-chip"
+          :class="{ 'is-cur': t.cur }"
+        >
+          <span class="tg-dot" :class="t.state" :title="$t('conn.' + t.state)"></span>
+          <span class="tg-name mono" :title="t.name">{{ t.name }}</span>
+          <span v-if="t.cur && !t.noTag" class="tg-cur">{{ $t('ai.targetsCurrent') }}</span>
+          <span
+            v-else
+            class="tg-x"
+            :title="$t('ai.targetsRemove')"
+            @click="removeTarget(t.assetId)"
+          ><el-icon :size="10"><Close /></el-icon></span>
+        </span>
+        <el-tooltip
+          v-if="chipOverflow > 0"
+          placement="top"
+          :content="scopeChips.map((t) => t.name).join('、')"
+        >
+          <span class="t-chip is-more mono">+{{ chipOverflow }}</span>
+        </el-tooltip>
       </div>
     </div>
 
@@ -407,16 +479,32 @@
           @paste="onPaste"
         ></textarea>
         <div class="ai-bar">
-          <el-tooltip :content="supportsImages ? $t('ai.attPickTip') : $t('ai.attDisabledTip')" placement="top">
+          <el-dropdown trigger="click" placement="top-start" @command="onPlusCommand">
             <button
               type="button"
               class="bar-btn bar-icon"
-              :disabled="picking || attachments.length >= 6"
-              @click="pickFiles"
+              :disabled="picking"
             >
-              <el-icon :class="{ 'is-loading': picking }"><Loading v-if="picking" /><Paperclip v-else /></el-icon>
+              <el-icon :class="{ 'is-loading': picking }"><Loading v-if="picking" /><Plus v-else /></el-icon>
             </button>
-          </el-tooltip>
+            <template #dropdown>
+              <el-dropdown-menu class="ai-drop">
+                <el-dropdown-item command="attach">
+                  <div class="drop-item">
+                    <el-icon><Paperclip /></el-icon>
+                    <span>{{ $t('ai.menuAttach') }}</span>
+                  </div>
+                </el-dropdown-item>
+                <el-dropdown-item command="sessions">
+                  <div class="drop-item">
+                    <el-icon><Monitor /></el-icon>
+                    <span>{{ $t(workspace ? 'ai.menuPickAssets' : 'ai.menuSessions') }}</span>
+                    <span class="drop-sub mono">SSH</span>
+                  </div>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-dropdown trigger="click" placement="top-start" @command="setPermission">
             <button type="button" class="bar-btn" :class="'perm-' + permission">
               <el-icon><component :is="permissionIcon" /></el-icon>{{ $t('ai.perm.' + permission) }}<el-icon class="bar-caret"><ArrowDown /></el-icon>
@@ -492,16 +580,19 @@
         </div>
       </div>
     </div>
+    </div><!-- /ws-body -->
   </div>
   <el-image-viewer v-if="viewerOpen" :url-list="viewerList" @close="viewerOpen = false" />
 </template>
 
 <script>
-import { ElImageViewer } from 'element-plus';
-import { api, unwrap, store } from '../../store';
+import { ElImageViewer, ElMessageBox } from 'element-plus';
+import { api, unwrap, store, setAiTargets, setAiSession, dropAiSession, releaseAiTarget, aiTargetRefCount, findAsset, sshAssets, connectionErrorMessage } from '../../store';
 import { t } from '../../i18n';
 import { AI_PERMISSIONS } from '../../constants';
 import AiMarkdown from '../common/AiMarkdown.vue';
+import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
+import AiSessionList from './AiSessionList.vue';
 import { isElementIcon } from '../../lib/icons';
 import {
   nextKey, nextUserId, pad2, clip, fmtS, fmtK,
@@ -514,6 +605,8 @@ const DAY_MS = 86400000;
 const CAP_RATIO = 0.42;
 const CAP_MIN = 140;
 const TICK_MS = 200;
+/** 执行目标上限：与主进程 aiManager 的 TARGET_CAP 一致，超出部分提示分批。 */
+const TARGET_CAP = 16;
 /** 打字机节拍：流式分片整块追加会一顿一顿，这里把积压按拍匀速放出。 */
 const TYPE_TICK_MS = 22;
 const ATT_LIMIT = 6;
@@ -545,16 +638,20 @@ const TOOL_ICONS = {
 export default {
   name: 'AiAssistantPanel',
   emits: ['close', 'running-change', 'need-input'],
-  components: { AiMarkdown, ElImageViewer },
+  components: { AiMarkdown, ElImageViewer, HomeAssetPickerDialog, AiSessionList },
   props: {
     /** 当前存活的 SSH 会话 ID；重连后会变，届时重新拉历史。 */
     sessionId: { type: String, default: '' },
+    /** 宿主页签的 id（tab.id）：aiTargets 以它为键，重连换 sessionId 后目标范围不丢。 */
+    tabId: { type: String, default: '' },
     /** 只有握手完成（status==='ready'）才允许提问，connecting 时 exec 通道还不存在。 */
     connected: { type: Boolean, default: false },
     hostText: { type: String, default: '' },
     cwd: { type: String, default: '' },
     /** 终端屏幕文本由宿主组件提供——xterm 实例的所有权在 TerminalView。 */
     readScreen: { type: Function, required: true },
+    /** AI 工作台模式（首页旁的固定页签）：不绑定 SSH 会话，0 目标可聊天、执行走后台通道。 */
+    workspace: { type: Boolean, default: false },
     /** 面板此刻是否可见：审批/反问到达时据此决定要不要留一行「面板已自动展开」。 */
     open: { type: Boolean, default: true },
   },
@@ -604,11 +701,118 @@ export default {
       /** 这条对话对应的记录文件；空表示还没归档过。 */
       recordId: '',
       sessionTitle: '',
+      /** 多机目标选择弹窗（首页资产选择器）显隐。 */
+      targetDlg: { visible: false },
+      /** 工作台未归档会话的本地范围键种子：归档拿到 recordId 后范围迁到记录键上 */
+      liveScopeId: '',
+      /** 主进程对话槽位身份：工作台按会话分槽并行（live 对话 ws-live:<scope>，载入记录 ws:<recordId>），
+       *  事件与请求都带它路由；内嵌面板无此概念，留空。 */
+      convKey: '',
+      /** 切走后仍占侧栏一行的进行中 live 对话快照（含 convKey），点它可切回；done 落记录后清除 */
+      liveRowInfo: null,
+      /** 按会话身份保管的排队消息：切走/切回时不串会话、不丢消息 */
+      queuedByConv: {},
+      // 会话右键菜单：x/y 为定位于视口的坐标，row 为目标行（不含 live 行）
+      sessMenu: { visible: false, x: 0, y: 0, row: null },
+      /** chips 两行折叠后藏掉的枚数；0 表示全部可见。 */
+      chipOverflow: 0,
+      /** 工作台左侧栏宽度：拖拽分隔条调整，区间收在 [180, 460] */
+      sideWidth: 238,
     };
   },
   computed: {
     available() {
-      return !!(this.connected && this.sessionId);
+      // 工作台不依赖 SSH 会话握手：0 目标也能聊天，执行类工具由主进程报错引导选资产
+      return !!(this.sessionId && (this.workspace || this.connected));
+    },
+    /**
+     * 目标范围的存储键——会话隔离的关键：
+     * - 内嵌面板按宿主页签 tab.id（SSH 会话 id 重连后会换，tab 与页签同寿命）；
+     * - 工作台按 AI 会话隔离：已归档用记录 id（ws:ais-xxx），进行中的用本地
+     *   live 键（ws-live:xxx，clearLocal 时换新），recordId 到手后迁移到记录键。
+     * 同一工作台页签里 A 会话限定的资产不再影响 B 会话。
+     */
+    scopeKey() {
+      if (!this.workspace) return this.tabId || this.sessionId;
+      return this.recordId ? 'ws:' + this.recordId : 'ws-live:' + this.liveScopeId;
+    },
+
+    /** 本会话的多机作用范围：store.aiTargets 以 scopeKey 记录，值是目标资产 id（不含宿主）。 */
+    targetIds() {
+      return store.aiTargets[this.scopeKey] || [];
+    },
+    /** chips 渲染行：宿主资产打头（状态恒绿），其余目标从 aiSessions 取后台通道状态。 */
+    targetChips() {
+      const hostId = this.tabId || this.sessionId;
+      const host = store.tabs.find((tb) => tb.id === hostId);
+      const chips = [];
+      if (host && host.assetId) {
+        chips.push({ assetId: host.assetId, name: host.assetName || host.host || host.assetId, state: 'ready', cur: true });
+      }
+      for (const assetId of this.targetIds) {
+        if (host && assetId === host.assetId) continue;
+        const hit = findAsset(assetId);
+        const asset = hit && hit.asset;
+        const s = store.aiSessions[assetId];
+        chips.push({
+          assetId,
+          name: (asset && (asset.name || asset.host)) || assetId,
+          state: s ? s.state : 'error',
+          cur: false,
+        });
+      }
+      return chips;
+    },
+    /** 是否默认「全部资产」范围（工作台、未固化子集）：主进程据此在提示词里声明完整范围 */
+    scopeAll() {
+      return !!(this.workspace && !this.targetIds.length);
+    },
+
+    /** 随提问递给主进程的额外目标：就绪后台会话的 sessionId 列表。主会话由 sessionId 自己表达。 */
+    targetsPayload() {
+      return this.targetIds
+        .map((assetId) => store.aiSessions[assetId])
+        .filter((s) => s && s.state === 'ready' && s.sessionId)
+        .map((s) => s.sessionId);
+    },
+    /** 默认「全部资产」范围当前就绪的后台通道：不经过 aiTargets（那是用户固化子集的登记表） */
+    allTargetsPayload() {
+      return sshAssets().slice(0, TARGET_CAP)
+        .map((n) => store.aiSessions[n.id])
+        .filter((s) => s && s.state === 'ready' && s.sessionId)
+        .map((s) => s.sessionId);
+    },
+    /** 资产维度随提问下发，供会话落盘：失败/未就绪的目标也要带上，恢复会话时才能连回来。 */
+    targetsAssetPayload() {
+      return this.targetIds.map((assetId) => {
+        const hit = findAsset(assetId);
+        const asset = hit && hit.asset;
+        return { assetId, assetName: (asset && (asset.name || asset.host)) || '' };
+      });
+    },
+    /** 选择器要的当前目标资产 id：去重后给弹窗做已选禁用与列表预勾。
+     *  宿主自己的资产必须永远在内——aiTargets 首次保存前是空的，若只从这里推导，
+     *  弹窗首开不知道当前会话对应哪个资产，当前资产既不预勾也不禁用，点它再确认又没有可见变化。 */
+    targetAssetIds() {
+      const hostId = this.tabId || this.sessionId;
+      const host = store.tabs.find((tb) => tb.id === hostId);
+      const ids = host && host.assetId ? [host.assetId, ...this.targetIds] : [...this.targetIds];
+      return [...new Set(ids)];
+    },
+    /** 工作台的资产范围条渲染行：常驻展示。未选具体资产时是默认的「全部资产」选项——
+     *  状态点取全部后台通道的聚合态（有失败显红、有连接中显黄、其余绿）；用户点「+」
+     *  选定资产后即限定为所选，全部资产选项随之取消。 */
+    scopeChips() {
+      if (!this.workspace || this.targetIds.length) return this.targetChips;
+      const sess = sshAssets().slice(0, TARGET_CAP).map((n) => store.aiSessions[n.id]).filter(Boolean);
+      const state = sess.some((s) => s.state === 'error') ? 'error'
+        : sess.some((s) => s.state === 'connecting') ? 'connecting' : 'ready';
+      return [{ assetId: '__all__', name: this.$t('ai.menuAllAssets'), cur: true, noTag: true, state }];
+    },
+    /** 范围条左侧标签：工作台未选资产时标注「全部资产」，否则与内嵌面板同为「N 台」 */
+    scopeLabel() {
+      if (this.workspace && !this.targetIds.length) return this.$t('ai.wsScopeAll');
+      return this.$t('ai.targetsLabel', { n: this.targetChips.length });
     },
     /** 唯一还在等人的节点（审批或反问）。回放的记录早已带结论，不会命中这里。 */
     pending() {
@@ -695,10 +899,10 @@ export default {
       return this.historyRowsView.length;
     },
     historyGroups() {
-      const order = ['Today', 'Yesterday', 'Earlier'];
+      const order = ['Pinned', 'Today', 'Yesterday', 'Earlier'];
       const buckets = new Map();
       for (const s of this.historyRowsView) {
-        const key = this.dayKey(s.updatedAt);
+        const key = s.pinned && !s.isLive ? 'Pinned' : this.dayKey(s.updatedAt);
         if (!buckets.has(key)) buckets.set(key, { key, label: t('ai.day' + key), items: [] });
         buckets.get(key).items.push(s);
       }
@@ -756,12 +960,21 @@ export default {
       const alive = this.modelGroups.some((g) => g.options.some((o) => o.key === this.modelKey));
       if (!alive) this.pickDefaultModel();
     },
+    /** 目标范围变化：重算 chips 两行折叠，并重新挂容器尺寸监听。 */
+    targetChips() {
+      this.chipOverflow = 0;
+      this.$nextTick(() => {
+        this.layoutChips();
+        this.setupChipObserver();
+      });
+    },
   },
   created() {
     this._offEvent = null;
     this._lastSent = null;
     this._queueSeq = 0;
     this._disposed = false;
+    this.newLiveScope();
     this._boxMove = null;
     this._boxUp = null;
     this._tick = null;
@@ -770,12 +983,27 @@ export default {
     this._bodyPending = false;
     this._typeBufs = new Map();
     this._typeTimer = null;
+    // 右键菜单的全局监听用稳定引用，卸载时才能精确摘除
+    this._sessMenuClose = (e) => {
+      const el = this.$refs.sessMenuEl;
+      if (el && (e.target === el || el.contains(e.target))) return;
+      this.closeSessMenu();
+    };
+    this._sessMenuEsc = (e) => { if (e.key === 'Escape') this.closeSessMenu(); };
+    this._sessMenuBlur = () => this.closeSessMenu();
     this.subscribe();
     this.clearConversation();
   },
   mounted() {
     this.scrollToEnd();
     this.observeLog();
+    // 重开面板时目标范围可能已经存在（watch 不会触发），chips 折叠要在这里补一次
+    this.$nextTick(() => {
+      this.layoutChips();
+      this.setupChipObserver();
+    });
+    // 工作台的会话列表常驻侧栏：进页面就得有数据，不依赖用户点开历史弹窗
+    if (this.workspace) this.refreshHistory();
   },
   beforeUnmount() {
     this._disposed = true;
@@ -786,11 +1014,20 @@ export default {
       this._ro.disconnect();
       this._ro = null;
     }
+    if (this._chipRO) {
+      this._chipRO.disconnect();
+      this._chipRO = null;
+    }
     if (this._boxUp) this._boxUp();
     if (this._offEvent) {
       this._offEvent();
       this._offEvent = null;
     }
+    if (this._offAiState) {
+      this._offAiState();
+      this._offAiState = null;
+    }
+    this.closeSessMenu();
   },
   methods: {
     /** 模板里要判别图标走 el-icon 还是 svg-icon，模块导入不会暴露给模板，必须挂到 methods */
@@ -799,8 +1036,43 @@ export default {
       if (this._offEvent || !api.onAiEvent) return;
       this._offEvent = api.onAiEvent((ev) => {
         if (this._disposed || !ev || ev.sessionId !== this.sessionId) return;
+        // 工作台并行会话：其他会话（后台跑着的）事件不能灌进当前视图，只同步侧栏
+        if (this.workspace && ev.convKey && ev.convKey !== this.convKey) {
+          if (ev.type === 'title' && this.liveRowInfo && this.liveRowInfo.convKey === ev.convKey) {
+            this.liveRowInfo = { ...this.liveRowInfo, title: ev.title || this.liveRowInfo.title };
+          }
+          if (ev.type === 'done') {
+            // 只有真的落了记录才撤掉 live 快照行；失败的回合没记录，行还得留着供切回
+            if (ev.recordId && this.liveRowInfo && this.liveRowInfo.convKey === ev.convKey) this.liveRowInfo = null;
+            // 后台会话有了正式记录：它的范围表也从 live 键迁到记录键（与 done 主路径同口径），
+            // 再按现表落盘一次——回合发起时的旧清单不能盖掉运行期间的增删
+            if (ev.recordId) {
+              const liveKey = ev.convKey;
+              const recKey = 'ws:' + ev.recordId;
+              if (store.aiTargets[recKey] == null && Array.isArray(store.aiTargets[liveKey])) {
+                setAiTargets(recKey, store.aiTargets[liveKey]);
+              }
+              // 只有真·live 键才摘除（记录键就是它自己的范围表，不能删）
+              if (liveKey !== recKey && this.convKey !== liveKey) delete store.aiTargets[liveKey];
+              this.persistTargetsConv(liveKey, store.aiTargets[recKey] != null ? recKey : liveKey);
+            }
+            this.refreshHistory();
+          }
+          return;
+        }
         this.onEvent(ev);
       });
+      // AI 后台通道与终端会话共用 ssh:state 广播：按 sessionId 回填 chips 的状态点
+      if (api.onSshState && !this._offAiState) {
+        this._offAiState = api.onSshState((ev) => {
+          if (this._disposed || !ev || !ev.sessionId) return;
+          for (const [assetId, s] of Object.entries(store.aiSessions)) {
+            if (!s || s.sessionId !== ev.sessionId) continue;
+            if (ev.type === 'ready') s.state = 'ready';
+            else if (ev.type === 'ended' || ev.type === 'error') s.state = 'error';
+          }
+        });
+      }
     },
 
     pickDefaultModel() {
@@ -828,6 +1100,9 @@ export default {
       this.sessionTitle = '';
       this.recordId = '';
       this.editingId = '';
+      // 换会话/断开重连：范围键跟着换新，避免旧对话的限定范围泄进新对话。
+      // 工作台例外：live 槽位身份（convKey）必须保持稳定，否则后台并行会话的句柄会丢
+      if (!this.workspace) this.newLiveScope();
       this.pickDefaultModel();
       if (!this.available) {
         this.running = false;
@@ -840,7 +1115,7 @@ export default {
       if (!this.available || !api.aiHistory) return;
       try {
         // 这里不传 modelRef：下拉此时还停在设置默认模型上，主进程按会话覆盖值回退才是这条会话真正的窗口
-        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId }));
+        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: this.convKey }));
         if (this._disposed || !r) return;
         this.sessionPermission = r.permissionOverride || '';
         if (r.modelOverride) {
@@ -849,12 +1124,22 @@ export default {
         }
         this.sessionTitle = r.title || '';
         this.recordId = r.recordId || '';
+        // 切回 live 对话时它可能已经完成首轮：范围键从 live 键迁到记录键，与 done 路径同口径
+        this.migrateLiveScope(r.recordId);
         this.items = rowsFromRecord(r.record);
+        // 切回还在跑/已完成首轮的会话不经过 applySession：范围条要按槽位（或记录）
+        // 记着的目标清单还原，否则限定会话切回来显示「全部资产」、之后每轮都被收窄。
+        // 只在范围表还没有本会话的表项时才还原——用户本运行期增删过就以现表为准。
+        const rTargets = Array.isArray(r.targetAssets) ? r.targetAssets.map((x) => x && x.assetId).filter(Boolean) : [];
+        if (this.workspace && rTargets.length && store.aiTargets[this.scopeKey] == null) {
+          this.resolveTargetAssets(rTargets);
+        }
         for (const s of r.steering || []) this.putSteerBubble(s, 'queued');
         this.ctx = r.context || { ...EMPTY_CTX };
         // 上一轮还在跑（例如会话换了宿主）：记录里那条是已归档的片段，新事件另起一个进行中的回合
         this.running = !!r.running;
         if (this.running) this.hydratePending(this.startTurn(''), r.pending);
+        if (this.workspace) this.queued = this.queuedByConv[this.convKey] || [];
         this.follow = true;
         this.scrollToEnd();
       } catch (_) { /* 面板早于会话创建时拿不到历史，属正常 */ }
@@ -877,7 +1162,7 @@ export default {
         } else {
           turn.nodes.push({
             key: nextKey(), nk: 'ask', requestId: p.requestId, name: p.name || '', command: p.command || '',
-            reason: p.reason || '', readOnly: !!p.readOnly, decided: '', askedAt, open: false,
+            reason: p.reason || '', readOnly: !!p.readOnly, decided: '', askedAt, hosts: p.hosts || null, open: false,
           });
         }
         turn.live = '';
@@ -1034,17 +1319,29 @@ export default {
         const turn = this.turnOf(ev);
         this.endThink(turn);
         this.closeSay(turn);
-        let node = turn.nodes.find((n) => n.nk === 'cmd' && n.callId === ev.callId);
+        // 多机扇出按主机拆成多条命令卡：同一 callId 会有 N 条事件，按 hostKey 区分，不能合并。
+        // 第一条逐台结果到达时，撤掉工具启动时那条不带 hostKey 的「执行中」占位卡。
+        if (ev.hostKey) {
+          const ph = turn.nodes.find((n) => n.nk === 'cmd' && n.callId === ev.callId
+            && !n.hostKey && n.state === 'running' && !n.output);
+          if (ph) turn.nodes.splice(turn.nodes.indexOf(ph), 1);
+        }
+        let node = turn.nodes.find((n) => n.nk === 'cmd' && n.callId === ev.callId
+          && (n.hostKey || '') === (ev.hostKey || ''));
         if (!node) {
           node = {
             key: nextKey(), nk: 'cmd', callId: ev.callId, name: ev.name, command: ev.command || '',
             channel: ev.channel || 'exec', state: 'running', auto: !!ev.auto, output: '',
-            exitCode: null, ms: null, open: false,
+            exitCode: null, ms: null, open: false, hostKey: ev.hostKey || '', hosts: ev.hosts || null,
           };
           turn.nodes.push(node);
         }
         node.state = ev.state;
         node.auto = !!ev.auto || node.auto;
+        // 结果事件带 hosts 就覆盖；不带（非扇出工具）且不是逐台卡时清掉占位残留，
+        // 否则「执行中」占位附的目标清单会一直挂在完成卡上渲染出无意义的 exit ? 行
+        if (ev.hosts) node.hosts = ev.hosts;
+        else if (!ev.hostKey) node.hosts = null;
         if (ev.state === 'running') {
           this.busy(turn, '');
         } else {
@@ -1076,7 +1373,8 @@ export default {
         turn.live = '';
         const node = {
           key: nextKey(), nk: 'ask', requestId: ev.requestId, name: ev.name, command: ev.command || '',
-          reason: ev.reason || '', readOnly: !!ev.readOnly, decided: '', askedAt: Number(ev.askedAt) || Date.now(), open: false,
+          reason: ev.reason || '', readOnly: !!ev.readOnly, decided: '', askedAt: Number(ev.askedAt) || Date.now(),
+          hosts: ev.hosts || null, open: false,
         };
         turn.nodes.push(node);
         this.needInput(this.pinTitle(node));
@@ -1134,8 +1432,22 @@ export default {
         turn.clipped = !!ev.clipped;
         turn.label = ev.error ? this.$t(this.turnLabelKey(ev.error.code)) : '';
         if (closeTurn(turn)) this.removeTurn(turn);
-        // 第一轮提问起记录就存在，主进程把 id 带回来，面板立刻知道自己是「哪一条历史」
-        if (ev.recordId) this.recordId = ev.recordId;
+        // 第一轮提问起记录就存在，主进程把 id 带回来，面板立刻知道自己是「哪一条历史」。
+        // 工作台的目标范围同时从 live 本地键迁到记录键：会话隔离的键随记录落定，
+        // 之后 scopeKey 直接读记录键，live 键删除
+        if (ev.recordId) {
+          if (this.workspace) {
+            this.migrateLiveScope(ev.recordId);
+            // 这条 live 对话有了正式记录：侧栏的 live 行让位给真实记录行
+            if (this.liveRowInfo && this.liveRowInfo.convKey === this.convKey) this.liveRowInfo = null;
+          }
+          this.recordId = ev.recordId;
+        }
+        // 工作台侧栏常驻：recordId 一落，live 行就不再渲染，必须立刻把归档后的记录
+        // 刷进列表，否则当前会话会从侧栏凭空消失（用户要再点一次「新建」才回来）
+        if (ev.recordId && this.workspace) this.refreshHistory();
+        // done 归档写的是回合发起时的目标清单：运行期间用户增删过的话，这里按现表再落一次
+        if (ev.recordId) this.persistTargets();
         this.error = ev.error && ev.error.code !== 'AI_CANCELED' ? ev.error : null;
         if (ev.error && ev.error.code === 'AI_VISION' && this._lastSent && this._lastSent.attachments.length) {
           this.attachments = this._lastSent.attachments.slice();
@@ -1250,7 +1562,7 @@ export default {
     async refreshContext() {
       if (!this.available || !api.aiHistory) return;
       try {
-        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, modelRef: this.modelRef }));
+        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: this.convKey, modelRef: this.modelRef }));
         if (!this._disposed && r) this.ctx = r.context || { ...EMPTY_CTX };
       } catch (_) { /* 拿不到水位不影响提问 */ }
     },
@@ -1356,6 +1668,218 @@ export default {
       } finally {
         this.picking = false;
       }
+    },
+
+    /* ---- 多机目标范围 ---- */
+
+    onPlusCommand(cmd) {
+      if (cmd === 'attach') this.pickFiles();
+      else if (cmd === 'sessions') this.openTargetDialog();
+    },
+
+    openTargetDialog() {
+      if (!this.available) return;
+      this.targetDlg.visible = true;
+    },
+
+    /**
+     * 选择器保存：ids 是新勾选的资产 id（当前目标在树里禁用，靠 chips 移除），与现有目标合并后统一解析。
+     */
+    async onTargetsSaved({ ids }) {
+      const want = [...new Set([...this.targetAssetIds, ...(Array.isArray(ids) ? ids : [])])];
+      // 从默认「全部资产」切到限定子集：不在子集内的全部资产通道引用归零，按既定机制收走
+      if (this.workspace) {
+        const keep = new Set(want);
+        for (const n of sshAssets()) {
+          if (!keep.has(n.id) && aiTargetRefCount(n.id) === 0) dropAiSession(n.id);
+        }
+      }
+      await this.resolveTargetAssets(want);
+      this.persistTargets();
+    },
+
+    /**
+     * 默认「全部资产」范围：为资产库里全部 SSH 资产（上限 16）静默建立后台通道
+     * （与首页监控同一形态，不建页签、不抢焦点）。刻意不写 aiTargets——范围条
+     * 仍显示「全部资产」，用户点「+」选定资产才固化成子集。失败不逐台弹告警，
+     * 由全部资产 chip 的聚合状态点呈现，执行时失败的机器会被主进程跳过。
+     */
+    async ensureAllAssets() {
+      await Promise.all(sshAssets().slice(0, TARGET_CAP).map(async (n) => {
+        const live = store.aiSessions[n.id];
+        if (live && (live.state === 'connecting' || live.state === 'ready')) return;
+        const hit = findAsset(n.id);
+        const asset = hit && hit.asset;
+        if (!asset || !(asset.methods && asset.methods.ssh)) return;
+        setAiSession(n.id, '', 'connecting');
+        try {
+          const r = unwrap(await api.aiTargetConnect(n.id));
+          // 等待期间用户可能已把它固化进限定子集：通道交给子集流程管理，避免双登记抢写
+          if (aiTargetRefCount(n.id) > 0) {
+            const cur = store.aiSessions[n.id];
+            if (!cur || cur.sessionId !== r.sessionId) api.sshDisconnect(r.sessionId).catch(() => {});
+            return;
+          }
+          setAiSession(n.id, r.sessionId, 'ready');
+        } catch (_) {
+          if (aiTargetRefCount(n.id) === 0) setAiSession(n.id, '', 'error');
+        }
+      }));
+    },
+
+    /** 本轮随提问下发的目标会话：限定子集直接用已选目标的通道；默认「全部资产」
+     *  先确保全部 SSH 资产通道就绪再取（资产库里没有 SSH 资产时落回空=纯聊天）。 */
+    async turnTargets() {
+      if (!this.workspace || this.targetIds.length) return this.targetsPayload;
+      await this.ensureAllAssets();
+      return this.allTargetsPayload;
+    },
+
+    /** 把资产 id 清单落成目标范围：为每个新资产静默建立后台 SSH 通道（不建页签、不抢焦点，
+     *  与首页监控同一形态），连不上给出可见提示但不阻塞其余目标。失败的目标保留在范围里
+     *  显示红点，下次保存/加载时自动重试。 */
+    async resolveTargetAssets(assetIds) {
+      const hostId = this.tabId || this.sessionId;
+      const host = store.tabs.find((tb) => tb.id === hostId);
+      const hostAssetId = host ? host.assetId : '';
+      const want = [];
+      for (const assetId of Array.isArray(assetIds) ? assetIds : []) {
+        if (!assetId || assetId === hostAssetId) continue;
+        if (!want.includes(assetId)) want.push(assetId);
+      }
+      // 先登记目标范围再建连：建连成功后的引用计数检查以 aiTargets 已含该资产为前提。
+      // 换加载另一条会话时目标表会被替换：旧范围里这次不带上的目标，引用归零就断开其后台通道
+      for (const assetId of store.aiTargets[this.scopeKey] || []) {
+        if (!want.includes(assetId) && aiTargetRefCount(assetId) <= 1) dropAiSession(assetId);
+      }
+      setAiTargets(this.scopeKey, want.slice(0, TARGET_CAP));
+      await Promise.all(want.slice(0, TARGET_CAP).map(async (assetId) => {
+        const live = store.aiSessions[assetId];
+        // 连接中/已就绪的复用；失败的红点在这次重试
+        if (live && (live.state === 'connecting' || live.state === 'ready')) return;
+        const hit = findAsset(assetId);
+        const asset = hit && hit.asset;
+        if (!asset || !(asset.methods && asset.methods.ssh)) return;
+        setAiSession(assetId, '', 'connecting');
+        try {
+          const r = unwrap(await api.aiTargetConnect(assetId));
+          // 等待期间目标可能已被移除（引用归零）：到手的会话立即收回，不留孤儿登记
+          if (aiTargetRefCount(assetId) === 0) {
+            dropAiSession(assetId);
+            api.sshDisconnect(r.sessionId).catch(() => {});
+            return;
+          }
+          setAiSession(assetId, r.sessionId, 'ready');
+        } catch (e) {
+          if (aiTargetRefCount(assetId) === 0) {
+            dropAiSession(assetId);
+            return;
+          }
+          setAiSession(assetId, '', 'error');
+          this.$message.warning(t('ai.targetConnectFail', {
+            name: asset.name || asset.host || assetId,
+            msg: connectionErrorMessage(e),
+          }));
+        }
+      }));
+    },
+
+    removeTarget(assetId) {
+      releaseAiTarget(this.scopeKey, assetId);
+      this.persistTargets();
+    },
+
+    /**
+     * 目标范围变更立即落盘（会话记录 + 主进程槽位）：移除只留在内存的话，切走再切回
+     * 会被记录里残留的旧清单还原回来——用户眼里就是「删掉的资产又回来了」。
+     * 失败静默：下一轮提问还会带着当时的清单落盘兜底。
+     */
+    persistTargets() {
+      this.persistTargetsConv(this.convKey, this.scopeKey);
+    },
+
+    persistTargetsConv(convId, scopeKey) {
+      if (!api.aiSessionTargets) return;
+      const list = (store.aiTargets[scopeKey] || []).map((assetId) => {
+        const hit = findAsset(assetId);
+        const asset = hit && hit.asset;
+        return { assetId, assetName: (asset && (asset.name || asset.host)) || '' };
+      });
+      api.aiSessionTargets({ sessionId: this.sessionId, convId, targetAssets: list }).catch(() => {});
+    },
+
+    /** 侧栏宽度拖拽：mousedown 起挂全局 mousemove/mouseup，拖完摘掉并清掉全局拖拽态 */
+    startSideResize(e) {
+      const startX = e.clientX;
+      const startW = this.sideWidth;
+      const onMove = (ev) => {
+        this.sideWidth = Math.min(460, Math.max(180, startW + (ev.clientX - startX)));
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        document.body.classList.remove('ws-col-resizing');
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      document.body.classList.add('ws-col-resizing');
+    },
+
+    hostStateText(h) {
+      if (h.state === 'stopped') return t('ai.stateStopped');
+      if (h.state === 'failed') return t('ai.hostFailed');
+      if (h.state === 'denied') return t('ai.decided.deny');
+      // 还没有退出码（执行中占位、或连接失败没走到命令）时不编造 exit ?
+      if (h.exitCode == null) return h.state === 'done' ? '' : t('ai.stateRunning');
+      return 'exit ' + h.exitCode;
+    },
+
+    /** 命令卡头部的目标标签：逐台拆条后写资产名；聚合卡超过 3 台折叠成「N 台」 */
+    hostsTagText(hosts) {
+      if (hosts.length > 3) return t('ai.hostsTag', { n: hosts.length });
+      return hosts.map((h) => h.assetName || h.host).join('、');
+    },
+
+    /** chips 最多两行：渲染后实测每枚的行位置，第三行起藏掉、折叠成 +N。 */
+    async layoutChips() {
+      const wrap = this.$refs.chipWrap;
+      if (!wrap) return;
+      const chips = [...wrap.querySelectorAll('.t-chip:not(.is-more)')];
+      chips.forEach((c) => { c.style.display = ''; });
+      if (!chips.length) {
+        this.chipOverflow = 0;
+        return;
+      }
+      const top0 = chips[0].offsetTop;
+      const rowH = chips[0].offsetHeight + 6;
+      const over = (el) => el.offsetTop - top0 >= rowH * 2;
+      let hidden = 0;
+      for (const c of chips) {
+        if (over(c)) {
+          c.style.display = 'none';
+          hidden += 1;
+        }
+      }
+      // +N 徽标本身挤不进前两行时，把最后一枚可见 chip 也折进去给它腾位
+      if (hidden) {
+        const more = wrap.querySelector('.t-chip.is-more');
+        if (more && over(more)) {
+          const last = [...chips].reverse().find((c) => c.style.display !== 'none');
+          if (last) {
+            last.style.display = 'none';
+            hidden += 1;
+          }
+        }
+      }
+      this.chipOverflow = hidden;
+    },
+
+    setupChipObserver() {
+      if (this._chipRO) this._chipRO.disconnect();
+      const wrap = this.$refs.chipWrap;
+      if (!wrap || typeof ResizeObserver !== 'function') return;
+      this._chipRO = new ResizeObserver(() => this.layoutChips());
+      this._chipRO.observe(wrap);
     },
 
     /** 拖拽/粘贴的 File：有本地路径直接落地，图片读成 data URL，其余按文本读取。 */
@@ -1537,7 +2061,11 @@ export default {
       this._lastSent = { attachments: attachments || [] };
       try {
         unwrap(await api.aiSend({
-          sessionId: this.sessionId, text, mode: 'steer', attachmentIds: attachmentIds || [],
+          sessionId: this.sessionId, convId: this.convKey, text, mode: 'steer', attachmentIds: attachmentIds || [],
+          // 排队插话在会话空闲时会被主进程转成普通回合，目标范围必须带上，否则会按单机跑
+          targets: await this.turnTargets(),
+          targetAssets: this.targetsAssetPayload,
+          scopeAll: this.scopeAll,
         }));
       } catch (e) {
         this.logFail('steer', e, { chars: text.length, attachments: (attachmentIds || []).length });
@@ -1636,7 +2164,7 @@ export default {
       const at = this.items.indexOf(item);
       const ordinal = this.items.filter((row, i) => i < at && row.kind === 'user' && row.accepted !== false).length;
       try {
-        unwrap(await api.aiRewrite({ sessionId: this.sessionId, id: item.id, ordinal }));
+        unwrap(await api.aiRewrite({ sessionId: this.sessionId, convId: this.convKey, id: item.id, ordinal }));
       } catch (e) {
         this.logFail('rewrite', e, { ordinal });
         this.$message.warning(e.code === 'AI_BUSY' ? t('err.AI_BUSY') : (e.message || t('ai.editFailed')));
@@ -1666,9 +2194,14 @@ export default {
       this.follow = true;
       this.scrollToEnd();
       try {
+        // 默认「全部资产」范围在这里就地建连（异步）：通道就绪后才把会话 id 清单递给主进程
+        const targets = await this.turnTargets();
         unwrap(await api.aiSend({
-          sessionId: this.sessionId, text, attachmentIds: attachmentIds || [], id,
+          sessionId: this.sessionId, convId: this.convKey, text, attachmentIds: attachmentIds || [], id,
           screen: this.screenText(), cwd: this.cwd, modelRef: this.modelRef, title: this.sessionTitle,
+          targets,
+          targetAssets: this.targetsAssetPayload,
+          scopeAll: this.scopeAll,
         }));
         bubble.accepted = true;
       } catch (e) {
@@ -1711,7 +2244,7 @@ export default {
 
     async cancel() {
       if (!this.sessionId || !api.aiCancel) return;
-      try { await api.aiCancel({ sessionId: this.sessionId }); } catch (_) { /* 主进程会自己收尾 */ }
+      try { await api.aiCancel({ sessionId: this.sessionId, convId: this.convKey }); } catch (_) { /* 主进程会自己收尾 */ }
     },
 
     /** 回合占用是"停下来再点一次"就能重来的动作冲突，用 toast 说一次，不钉在面板顶部。 */
@@ -1723,22 +2256,54 @@ export default {
       this.error = { code: e.code || 'AI_REQUEST', message: e.message };
     },
 
-    /** 新建会话：先让主进程把当前对话写成一条会话记录，再清空面板重新攒。 */
+    /** 新建会话：把当前对话落成会话记录（工作台并行：跑着的直接切后台，不必等它结束） */
     async newSession() {
-      if (this.running || this.archiveBusy) return;
+      if (this.archiveBusy) return;
       if (!this.items.length) { this.clearLocal(); return; }
+      // 当前对话还在跑：不归档不阻塞，让它后台继续（done 会自动落盘），直接开新的
+      if (this.running) {
+        this.parkCurrent();
+        this.clearLocal();
+        this.refreshHistory();
+        return;
+      }
+      // 已落盘的记录不再归档一次：write 会把 updatedAt 刷成 now，列表又会乱跳
+      if (this.recordId) { this.parkCurrent(); this.clearLocal(); this.refreshHistory(); return; }
       if (!api.aiArchiveSession) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.archiveBusy = true;
       try {
-        const r = unwrap(await api.aiArchiveSession({ sessionId: this.sessionId, title: this.sessionTitle }));
+        const r = unwrap(await api.aiArchiveSession({ sessionId: this.sessionId, convId: this.convKey, title: this.sessionTitle }));
         if (this._disposed) return;
         this.clearLocal();
-        if (r && r.archived) this.$message.success(t('ai.archived', { name: r.archived.title || t('ai.untitled') }));
+        if (r && r.archived) {
+          this.$message.success(t('ai.archived', { name: r.archived.title || t('ai.untitled') }));
+          // 工作台侧栏常驻：归档出的新会话要立刻出现在列表里
+          this.refreshHistory();
+        }
       } catch (e) {
         this.reportHistoryActionError(e);
       } finally {
         this.archiveBusy = false;
       }
+    },
+
+    /** 换一个本地范围键种子：新建/清空会话时调用，让每条工作台会话的范围互不共享 */
+    newLiveScope() {
+      this.liveScopeId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      // 对话槽位身份跟着换新：主进程按 convKey 给每条工作台会话独立的上下文，可并行跑
+      if (this.workspace) this.convKey = 'ws-live:' + this.liveScopeId;
+    },
+
+    /** live 对话首轮落定：目标范围键从 live 本地键迁到记录键（done 与 loadHistory 共用） */
+    migrateLiveScope(recordId) {
+      if (!this.workspace || !recordId) return;
+      const liveKey = 'ws-live:' + this.liveScopeId;
+      if (this.convKey !== liveKey) return;
+      const recKey = 'ws:' + recordId;
+      if (store.aiTargets[recKey] == null && Array.isArray(store.aiTargets[liveKey])) {
+        setAiTargets(recKey, store.aiTargets[liveKey]);
+      }
+      delete store.aiTargets[liveKey];
     },
 
     clearLocal() {
@@ -1749,6 +2314,10 @@ export default {
       this.sessionTitle = '';
       this.recordId = '';
       this.editingId = '';
+      // 新会话换新本地范围键：旧键的范围留给旧会话（切回时仍在），互不干扰
+      this.newLiveScope();
+      this.liveRowInfo = null;
+      this.queued = [];
       this.ctx = { ...EMPTY_CTX };
       this.refreshContext();
     },
@@ -1767,7 +2336,8 @@ export default {
         if (this._disposed) return;
         this.historyRows = r.sessions || [];
         this.historyAsset = r.asset || null;
-        if (r.current) this.recordId = r.current;
+        // 工作台并行会话没有「唯一当前记录」的概念，recordId 由 loadHistory/done/applySession 管理
+        if (r.current && !this.workspace) this.recordId = r.current;
       } catch (e) {
         this.error = { code: e.code || 'AI_REQUEST', message: e.message };
       } finally {
@@ -1775,9 +2345,18 @@ export default {
       }
     },
 
-    /** 未归档的当前对话也占一行，否则用户看不到「正在写的这条」在哪。 */
+    /** 未归档的当前对话也占一行，否则用户看不到「正在写的这条」在哪。
+     *  工作台并行会话：切走后进行中的 live 对话靠快照（liveRowInfo）继续占行，点它切回。 */
     liveRow() {
-      if (!this.items.length || this.recordId) return null;
+      if (!this.workspace) {
+        if (!this.items.length || this.recordId) return null;
+        return this.buildLiveRow();
+      }
+      if (this.convKey.startsWith('ws-live:') && !this.recordId && this.items.length) return this.buildLiveRow();
+      return this.liveRowInfo || null;
+    },
+
+    buildLiveRow() {
       const texts = [];
       // 列表摘要只关心看得见的内容：提问与正文算消息，命令、审批算步骤
       let nodes = 0;
@@ -1791,7 +2370,10 @@ export default {
       }
       const at = Date.now();
       return {
-        id: 'live', isLive: true, title: this.sessionTitle, updatedAt: at,
+        id: 'live', isLive: true,
+        // 默认名 = 首条提问（与主进程归档的 autoTitle 同口径），AI 起名成功后再覆盖
+        title: this.sessionTitle || clip(String(texts[0] || '').replace(/\s+/g, ' ').trim(), 40),
+        updatedAt: at,
         messages: texts.length, steps: nodes,
         preview: clip(String(texts[texts.length - 1] || ''), 160),
       };
@@ -1814,27 +2396,57 @@ export default {
         : hm;
     },
 
-    async loadSession(s) {
-      if (s.isLive || s.id === this.recordId) { this.historyOpen = false; return; }
-      // 当前对话还没落成文件，加载会覆盖面板：先归档，用户不同意就不动
-      if (this.items.length && !this.recordId) {
-        try {
-          await this.$confirm(t('ai.loadConfirm', { name: this.sessionTitleText }), t('ai.loadConfirmTitle'), {
-            confirmButtonText: t('ai.loadConfirmOk'),
-            cancelButtonText: t('msg.cancel'),
-            type: 'warning',
-          });
-        } catch (_) { return; }
+    /** 切走当前会话前的现场保管：排队消息随会话身份存放；进行中的 live 对话打快照继续占侧栏行 */
+    parkCurrent() {
+      if (!this.workspace) return;
+      const ck = this.convKey;
+      if (!ck) return;
+      this.stopTypewriter();
+      if (this.queued.length) {
+        this.queuedByConv[ck] = this.queued;
+        this.queued = [];
       }
+      if (!ck.startsWith('ws-live:') || this.recordId || !this.items.length) return;
+      this.liveRowInfo = { ...this.buildLiveRow(), convKey: ck };
+    },
+
+    async loadSession(s) {
+      this.historyOpen = false;
+      // 点 live 行：切回进行中的那条对话（可能正在后台跑），从主进程槽位恢复现场
+      if (s.isLive) {
+        if (!this.workspace) return;
+        const ck = 'ws-live:' + this.liveScopeId;
+        if (this.convKey === ck && !this.recordId) return;
+        this.parkCurrent();
+        this.convKey = ck;
+        this.recordId = '';
+        this.items = [];
+        this.running = false;
+        this.liveRowInfo = null;
+        this.stopTypewriter();
+        await this.loadHistory();
+        this.queued = this.queuedByConv[ck] || [];
+        return;
+      }
+      if (s.id === this.recordId) return;
+      this.parkCurrent();
       if (!api.aiSessionOpen) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.historyLoading = true;
       try {
-        const r = unwrap(await api.aiSessionOpen({ sessionId: this.sessionId, id: s.id }));
+        const r = unwrap(await api.aiSessionOpen({ sessionId: this.sessionId, convId: 'ws:' + s.id, id: s.id }));
         if (this._disposed) return;
         this.applySession(r.session);
-        this.historyOpen = false;
-        this.$message.success(t('ai.loaded', { name: r.session.title || t('ai.untitled') }));
+        // 侧栏（工作台）与弹窗共用：加载后排序可能变化，列表刷一把
+        this.refreshHistory();
       } catch (e) {
+        // 该会话还有一轮在后台跑：不是错误，直接从槽位恢复运行现场（running/pending 都在）
+        if (this.workspace && e && e.code === 'AI_BUSY') {
+          this.convKey = 'ws:' + s.id;
+          this.recordId = s.id;
+          this.liveRowInfo = null;
+          await this.loadHistory();
+          return;
+        }
         this.reportHistoryActionError(e);
       } finally {
         this.historyLoading = false;
@@ -1842,11 +2454,24 @@ export default {
     },
 
     applySession(rec) {
+      this.stopTypewriter();
       this.items = rowsFromRecord(rec.messages);
       this.error = null;
       this.follow = true;
       this.sessionTitle = rec.title || '';
       this.recordId = rec.id;
+      // 工作台并行会话：载入的记录有独立对话槽位，运行态与排队消息按槽位恢复
+      if (this.workspace) {
+        this.convKey = 'ws:' + rec.id;
+        this.running = false;
+        this.liveRowInfo = null;
+        this.queued = this.queuedByConv[this.convKey] || [];
+      }
+      // 会话里引用的目标资产跟着恢复：已有的后台通道复用，没连的静默建连，chips 状态点呈现进度
+      const extras = Array.isArray(rec.targetAssets)
+        ? rec.targetAssets.map((t) => t && t.assetId).filter(Boolean)
+        : [];
+      if (extras.length) this.resolveTargetAssets(extras);
       this.refreshContext();
       this.scrollToEnd();
     },
@@ -1854,11 +2479,68 @@ export default {
     startRename(s) {
       this.editingId = s.id;
       this.editingTitle = s.title || '';
-      this.$nextTick(() => {
-        const refs = this.$refs.renameEl;
-        const el = Array.isArray(refs) ? refs[0] : refs;
-        if (el) el.focus();
-      });
+      // 重命名框在共用子组件里，聚焦由它的 editingId watch 处理
+    },
+
+    /** 会话右键菜单：定位于光标（贴边收拢），挂全局关闭监听；live 行没有落盘记录，不弹菜单 */
+    openSessMenu(row, ev) {
+      if (!row || row.isLive) return;
+      // 菜单已开着时再右键另一行：先摘干净旧监听，避免重复注册
+      this.closeSessMenu();
+      const MENU_W = 190;
+      const MENU_H = 190;
+      this.sessMenu = {
+        visible: true,
+        row,
+        x: Math.max(4, Math.min(ev.clientX, window.innerWidth - MENU_W - 8)),
+        y: Math.max(4, Math.min(ev.clientY, window.innerHeight - MENU_H - 8)),
+      };
+      document.addEventListener('mousedown', this._sessMenuClose, true);
+      document.addEventListener('keydown', this._sessMenuEsc, true);
+      window.addEventListener('blur', this._sessMenuBlur, true);
+    },
+
+    closeSessMenu() {
+      if (!this.sessMenu.visible) return;
+      this.sessMenu = { ...this.sessMenu, visible: false, row: null };
+      document.removeEventListener('mousedown', this._sessMenuClose, true);
+      document.removeEventListener('keydown', this._sessMenuEsc, true);
+      window.removeEventListener('blur', this._sessMenuBlur, true);
+    },
+
+    /** 菜单动作全部回抛既有方法：重命名走行内编辑框，删除走 deleteSession（含清空联动） */
+    async onSessMenu(cmd) {
+      const row = this.sessMenu.row;
+      this.closeSessMenu();
+      if (!row || row.isLive) return;
+      if (cmd === 'rename') { this.startRename(row); return; }
+      if (cmd === 'delete') {
+        // 原行内按钮自带 popconfirm，菜单化后确认不能丢
+        ElMessageBox.confirm(
+          t('ai.histDeleteWarn', { name: row.title || t('ai.untitled') }),
+          t('ai.histDelete'),
+          { confirmButtonText: t('ai.histDelete'), cancelButtonText: t('msg.cancel'), type: 'warning' },
+        ).then(() => this.deleteSession(row)).catch(() => {});
+        return;
+      }
+      if (cmd === 'pin') {
+        try {
+          const r = unwrap(await api.aiSessionPin({ sessionId: this.sessionId, id: row.id, pinned: !row.pinned }));
+          const hit = this.historyRows.find((x) => x.id === row.id);
+          if (hit && r && r.session) hit.pinned = !!r.session.pinned;
+        } catch (e) {
+          this.reportHistoryActionError(e);
+        }
+        return;
+      }
+      if (cmd === 'export') {
+        try {
+          const r = unwrap(await api.aiSessionExport({ sessionId: this.sessionId, id: row.id }));
+          if (r && r.ok) this.$message.success(t('ai.exported', { name: row.title || t('ai.untitled') }));
+        } catch (e) {
+          this.reportHistoryActionError(e);
+        }
+      }
     },
 
     async saveRename(s) {
@@ -1898,7 +2580,7 @@ export default {
       node.decided = decision;
       if (!api.aiApprove) return;
       try {
-        const r = unwrap(await api.aiApprove({ sessionId: this.sessionId, requestId: node.requestId, decision }));
+        const r = unwrap(await api.aiApprove({ sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, decision }));
         // stale 说明主进程早已把这条审批结掉（整轮被停止或会话结束）。把卡片恢复成可点只会永远点不动，
         // 所以按「未执行」收场，命令本身确定没有跑过。
         if (r && r.ok === false) node.decided = 'canceled';
@@ -1914,7 +2596,7 @@ export default {
       node.state = 'picked';
       if (!api.aiApprove) return;
       try {
-        const r = unwrap(await api.aiApprove({ sessionId: this.sessionId, requestId: node.requestId, choice: option, freeform: !!freeform }));
+        const r = unwrap(await api.aiApprove({ sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, choice: option, freeform: !!freeform }));
         if (r && r.ok === false) { node.picked = ''; node.state = 'skipped'; }
       } catch (e) {
         node.picked = '';
@@ -2092,6 +2774,102 @@ export default {
   flex-direction: column;
   background: var(--bg-app);
 }
+/* 工作台壳：左侧会话栏 + 右侧对话区，与终端内嵌壳（纯对话区）的布局分野 */
+.ai-panel.is-workspace { flex-direction: row; }
+.ws-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ws-side {
+  flex: none;
+  width: 238px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+}
+/* 侧栏拖拽分隔条：与首页资产栏的 .sidebar-resizer 同一套视觉——
+   8px 透明命中区 + 居中 2px 细线，悬停/拖动时由 var(--border) 加深为 var(--text-2) */
+.ws-resizer {
+  position: relative;
+  flex: none;
+  width: 8px;
+  margin-left: -4px;
+  margin-right: -4px;
+  cursor: col-resize;
+  z-index: 2;
+  background: transparent;
+}
+.ws-resizer::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--border);
+  transition: background 0.15s;
+}
+.ws-resizer:hover::after,
+body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
+/* 会话右键菜单：与行内卡片同语言的小浮层，主题变量全套跟随 */
+.sess-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 150px;
+  padding: 5px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+}
+.sess-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font-size: calc(12.5px * var(--fs-scale));
+  cursor: pointer;
+  text-align: left;
+}
+.sess-menu-item .el-icon { font-size: calc(13px * var(--fs-scale)); color: var(--text-2); }
+.sess-menu-item:hover { background: var(--bg-hover); }
+.sess-menu-item.is-danger { color: var(--danger); }
+.sess-menu-item.is-danger .el-icon { color: var(--danger); }
+.sess-menu-item.is-danger:hover { background: rgba(245, 108, 108, 0.12); }
+.sess-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+
+.ws-new {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  font-size: calc(12px * var(--fs-scale));
+}
+.ws-new:hover { border-color: var(--accent); color: var(--accent); }
+.ws-new:disabled { opacity: 0.6; cursor: default; }
+.ws-list { flex: 1; min-height: 0; overflow-y: auto; }
 .panel-head {
   flex: 0 0 auto;
   display: flex;
@@ -2104,6 +2882,8 @@ export default {
 .head-logo { color: var(--accent); font-size: calc(14px * var(--fs-scale)); }
 .panel-title { font-size: calc(12.5px * var(--fs-scale)); font-weight: 700; letter-spacing: 0.4px; color: var(--accent); }
 .panel-host { flex: 1; min-width: 0; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+/* 多机范围时头部只补一枚 +N 徽标：指示作用范围，不带交互入口 */
+.panel-host-badge { flex: none; font-size: calc(10px * var(--fs-scale)); line-height: 15px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #fff; }
 .panel-ghost,
 .panel-close {
   border: none;
@@ -2282,8 +3062,8 @@ export default {
 .blk.is-done .h-ico { color: var(--success); }
 .h-title { font-weight: 600; color: var(--text-2); white-space: nowrap; }
 .blk.is-done .h-title { color: var(--text-3); font-weight: 500; }
-.h-stat { color: var(--text-3); white-space: nowrap; }
-.h-count { margin-left: auto; color: var(--text-3); font-size: calc(10.5px * var(--fs-scale)); white-space: nowrap; }
+.h-stat { margin-left: auto; color: var(--text-3); white-space: nowrap; }
+.h-count { color: var(--text-3); font-size: calc(10.5px * var(--fs-scale)); white-space: nowrap; }
 .h-caret { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); flex: none; }
 .turn-body {
   margin: 4px 0 0 6px; padding-left: 10px; border-left: 1px solid var(--border);
@@ -2425,6 +3205,39 @@ export default {
 .pin-head .el-icon { font-size: calc(13px * var(--fs-scale)); color: var(--warning); }
 .pin-title { flex: 1; min-width: 0; font-weight: 600; }
 .pin-wait { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
+/* 多机审批：目标主机清单随命令一起展示，一次确认覆盖全部 */
+.pin-hosts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.pin-host { font-size: calc(10.5px * var(--fs-scale)); padding: 1px 7px; border-radius: 999px; background: var(--bg-hover); color: var(--text-2); }
+
+/* 多机目标范围：仅选中额外会话后渲染，chips 最多两行，超出折叠成 +N */
+.ai-targets { flex: 0 0 auto; padding: 7px 9px 8px; background: var(--bg-panel); border-top: 1px solid var(--border); }
+.tg-label { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); margin-bottom: 5px; }
+.tg-chips { display: flex; flex-wrap: wrap; gap: 5px; overflow: hidden; }
+.t-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+  border-radius: 999px; background: var(--bg-elevated); border: 1px solid var(--border);
+  font-size: calc(11px * var(--fs-scale)); white-space: nowrap;
+}
+.t-chip.is-cur { border-color: var(--accent); }
+.t-chip.is-more { border-style: dashed; color: var(--accent); cursor: default; }
+.tg-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.tg-dot.ready { background: var(--success); }
+.tg-dot.connecting { background: var(--warning); }
+.tg-dot.error { background: var(--danger); }
+.tg-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+.tg-cur { font-size: calc(10px * var(--fs-scale)); color: var(--accent); }
+.tg-x { display: inline-flex; align-items: center; color: var(--text-3); cursor: pointer; }
+.tg-x:hover { color: var(--danger); }
+/* 命令卡头部的主机数徽标与逐台结果行 */
+.a-hosts { flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(10px * var(--fs-scale)); padding: 1px 6px; border-radius: 999px; background: var(--bg-hover); color: var(--text-2); }
+.host-rows { display: flex; flex-direction: column; gap: 3px; margin: 6px 0; }
+.host-row { display: flex; align-items: center; gap: 7px; font-size: calc(11px * var(--fs-scale)); }
+.h-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.h-dot.done { background: var(--success); }
+.h-dot.failed { background: var(--danger); }
+.h-dot.stopped { background: var(--warning); }
+.h-name { color: var(--text); }
+.h-stat { margin-left: auto; color: var(--text-3); }
 .ai-input { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--bg-panel); padding: 7px 9px 9px; }
 /* 排队最多占输入区上方一小截，多条时内部滚动，不能把日志区挤没 */
 .ai-queue { display: flex; flex-direction: column; gap: 3px; margin-bottom: 5px; max-height: 116px; overflow-y: auto; }
@@ -2599,8 +3412,10 @@ export default {
 .ai-drop .drop-item.on { color: var(--accent); }
 .ai-drop .drop-info { font-size: calc(12px * var(--fs-scale)); color: var(--text-3); cursor: help; }
 .ai-drop .drop-info:hover { color: var(--accent); }
+.ai-drop .drop-sub { margin-left: auto; font-size: calc(10px * var(--fs-scale)); color: var(--text-3); }
 
-/* 历史会话弹框：append-to-body 后节点不在本组件作用域内，样式统一收在 ai-hist 命名空间 */
+/* 历史会话弹框：append-to-body 后节点不在本组件作用域内，只管弹窗骨架；
+   会话行渲染已抽到 AiSessionList（弹窗与工作台侧栏共用），行级样式随组件走 */
 .ai-hist { display: flex; flex-direction: column; max-height: 84vh; }
 .ai-hist .el-dialog__header { padding: 14px 18px 10px; border-bottom: 1px solid var(--border); }
 .ai-hist .el-dialog__body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 18px; }
@@ -2613,40 +3428,5 @@ export default {
 .ai-hist .hist-sort { width: 96px; }
 .ai-hist .hist-count { margin-left: auto; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
 .ai-hist .hist-list { flex: none; height: 430px; overflow-y: auto; padding: 4px 0 10px; }
-.ai-hist .hist-empty { padding: 44px 0; text-align: center; font-size: calc(12px * var(--fs-scale)); color: var(--text-3); }
-.ai-hist .hist-group { padding: 12px 2px 6px; font-size: calc(10.5px * var(--fs-scale)); letter-spacing: 0.8px; color: var(--text-3); }
-.ai-hist .hist-row {
-  display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 7px;
-  border: 1px solid transparent; cursor: pointer;
-}
-.ai-hist .hist-row:hover { background: var(--bg-elevated); border-color: var(--border); }
-.ai-hist .hist-row.is-cur { background: var(--accent-soft); border-color: var(--accent); }
-.ai-hist .hist-ico { width: 24px; height: 24px; flex: none; border-radius: 6px; background: var(--bg-hover); color: var(--text-3); display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale)); }
-.ai-hist .hist-row.is-cur .hist-ico { background: var(--accent); color: #fff; }
-.ai-hist .hist-main { flex: 1; min-width: 0; }
-.ai-hist .hist-line { display: flex; align-items: center; gap: 7px; }
-.ai-hist .hist-name { font-size: calc(12.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-hist .hist-chip { font-size: calc(10px * var(--fs-scale)); padding: 1px 6px; border-radius: 999px; background: var(--bg-hover); color: var(--text-2); flex: none; }
-.ai-hist .hist-chip.is-cur { background: var(--accent); color: #fff; }
-.ai-hist .hist-chip.is-open { background: rgba(230, 162, 60, 0.16); color: var(--warning); }
-.ai-hist .hist-edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
-.ai-hist .hist-yes,
-.ai-hist .hist-no {
-  flex: none; width: 24px; height: 24px; border-radius: 50%; cursor: pointer;
-  display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale));
-  border: 1px solid var(--border); background: var(--bg-panel); color: var(--text-2);
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-.ai-hist .hist-yes:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
-.ai-hist .hist-no:hover { background: var(--bg-hover); border-color: var(--text-3); color: var(--danger); }
-.ai-hist .hist-meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
-.ai-hist .hist-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-hist .hist-acts { flex: none; display: flex; align-items: center; gap: 6px; opacity: 0; transition: opacity 0.12s ease; }
-.ai-hist .hist-row:hover .hist-acts,
-.ai-hist .hist-row.is-edit .hist-acts { opacity: 1; }
-.ai-hist .hist-acts .el-button + .el-button { margin-left: 0; }
-.ai-hist .hist-acts .el-button.is-circle,
-.ai-hist .hist-acts .el-button .el-icon + span { margin-left: 0; }
-.ai-hist .hist-del:hover { color: var(--danger); border-color: var(--danger); }
 .ai-hist .hist-foot { display: flex; align-items: center; justify-content: flex-end; }
 </style>

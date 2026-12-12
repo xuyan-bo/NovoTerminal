@@ -35,6 +35,18 @@ const MIN_REASON_CHARS = 12;
 const OUTPUT_RATIO = 0.125;
 const OUTPUT_MIN = 1024;
 const OUTPUT_MAX = 8192;
+/**
+ * AI 工作台的伪会话 id：不绑定任何 SSH 会话，对话归属 a-workspace--workspace 目录落盘。
+ * 首页旁的固定页签用它提问——0 目标时只能聊天，选了资产就走后台 SSH 通道执行。
+ */
+const WORKSPACE_ID = 'ai-workspace';
+/**
+ * 会话 id 校验：普通 SSH 会话是 ssh-<uuid>，工作台伪会话是 ai-workspace（WORKSPACE_ID）。
+ * 校验点必须两者都放行，否则工作台的提问/插话/历史会被当非法 id 拒掉。
+ */
+const SESSION_ID_RE = /^(ssh-[a-zA-Z0-9-]{1,100}|ai-workspace)$/;
+/** 执行目标上限：上下文要按台数承受逐台输出，16 台之外让用户分批。 */
+const TARGET_CAP = 16;
 /** 降载的下限：再低就写不完整段答复，不如把网关的报错如实抛给用户。 */
 const OUTPUT_FLOOR = 512;
 /** 只有「这次要的输出太多」这一类拒绝才值得砍 max_tokens；模型名、鉴权错砍了也没用。 */
@@ -68,6 +80,73 @@ function autoTitle(record) {
   const first = record.find((m) => m.role === 'user') || {};
   const text = first.text || (first.attachments || []).map((a) => a.name).join(' ');
   return String(text).replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS);
+}
+
+/** 记录消息转 Markdown 段落；命令与输出收进代码围栏，保持可读可粘贴。 */
+function exportMarkdown(rec, en) {
+  const L = (zh, en2) => (en ? en2 : zh);
+  const fmt = (ts) => {
+    const d = new Date(ts);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+  const stateText = {
+    done: L('完成', 'done'), denied: L('被拒绝', 'denied'), failed: L('失败', 'failed'),
+    stopped: L('已停止', 'stopped'), canceled: L('已取消', 'canceled'), ended: L('未执行', 'not run'),
+    allow: L('允许', 'allowed'), deny: L('拒绝', 'denied'),
+  };
+  const lines = [
+    '# ' + (rec.title || L('未命名会话', 'Untitled session')),
+    '',
+    L('- 资产：', '- Asset: ') + (rec.assetName || rec.host || '-') + ' · `' + (rec.host || '-') + (rec.port ? ':' + rec.port : '') + ' · ' + String(rec.protocol || '').toUpperCase() + '`',
+    L('- 创建：', '- Created: ') + fmt(rec.createdAt) + L('　更新：', ' · Updated: ') + fmt(rec.updatedAt),
+    '',
+    '---',
+    '',
+  ];
+  const fence = (text) => '```\n' + String(text || '').replace(/```/g, '``\u200b`') + '\n```';
+  for (const m of rec.messages || []) {
+    if (m.role === 'user') {
+      lines.push('## ' + (m.steer ? L('💬 插话', '💬 Steer') : L('🧑 提问', '🧑 User')));
+      lines.push('');
+      lines.push(m.text || '');
+      const atts = (m.attachments || []).map((a) => a.name).filter(Boolean);
+      if (atts.length) lines.push('', L('> 附件：', '> Attachments: ') + atts.join('、'));
+      lines.push('');
+    } else if (m.role === 'think') {
+      lines.push('> 💭 ' + L('思考', 'Thinking'), '', '> ' + String(m.text || '').replace(/\n/g, '\n> '), '');
+    } else if (m.role === 'ai') {
+      lines.push('## ' + L('🤖 回答', '🤖 Assistant'), '', m.text || '', '');
+    } else if (m.role === 'step') {
+      lines.push('### ⚙️ ' + (m.name || 'run_command') + (m.hosts && m.hosts.length
+        ? ' → ' + m.hosts.map((h) => h.assetName || h.host).join('、') : ''));
+      lines.push('');
+      if (m.command) lines.push(fence('$ ' + m.command), '');
+      const bits = [stateText[m.state] || m.state];
+      if (Number.isInteger(m.exitCode)) bits.push('exit=' + m.exitCode);
+      if (Number.isFinite(m.ms)) bits.push(Math.round(m.ms) + 'ms');
+      lines.push('**' + bits.join(' · ') + '**', '');
+      if (m.output) lines.push(fence(m.output), '');
+    } else if (m.role === 'approval') {
+      lines.push('### ✅ ' + L('审批', 'Approval') + '：' + (m.name || 'run_command')
+        + ' — ' + (stateText[m.decision] || m.decision), '');
+      if (m.command) lines.push(fence('$ ' + m.command), '');
+    } else if (m.role === 'choice') {
+      lines.push('### ❓ ' + L('反问', 'Question'), '', m.question || '', '');
+      for (const o of m.options || []) lines.push('- ' + (o === m.choice ? '**' + o + '** ✓' : o));
+      lines.push('');
+    } else if (m.role === 'compress') {
+      lines.push('> 🗜️ ' + L(`上下文压缩：${m.moved || 0} 条消息（${m.from || 0} → ${m.to || 0}）`, `Context compressed: ${m.moved || 0} messages (${m.from || 0} → ${m.to || 0})`), '');
+    } else if (m.role === 'turn') {
+      const bits = [];
+      if (Number.isFinite(m.ms)) bits.push(Math.round(m.ms) + 'ms');
+      if (m.promptTokens) bits.push('in ' + m.promptTokens + ' tok');
+      if (m.completionTokens) bits.push('out ' + m.completionTokens + ' tok');
+      if (m.model) bits.push(m.model);
+      if (bits.length) lines.push('---', '', '*' + bits.join(' · ') + '*', '');
+    }
+  }
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
 }
 
 /** 展示记录只留附件元信息，图片 data URL 与文本内容都随临时文件一起清理。 */
@@ -113,11 +192,13 @@ function reasoningExtra(reasoning) {
 }
 
 class AiManager {
-  constructor({ ssh, store, sessions, send, log }) {
+  constructor({ ssh, store, sessions, send, log, homeMonitor }) {
     this.ssh = ssh;
     this.store = store;
     /** AiSessionStore：会话记录的落盘位置；没有它时归档动作整体跳过。 */
     this.sessions = sessions;
+    /** HomeAssetMonitor：首页监控的逐资产探测状态，list_assets 用来标注 SSH 可达性。 */
+    this.homeMonitor = homeMonitor || null;
     this.send = send || (() => {});
     this.log = log;
     this.conversations = new Map(); // sessionId -> conversation
@@ -133,11 +214,14 @@ class AiManager {
     return normalize(raw && raw.ai);
   }
 
-  _conversation(sessionId) {
-    let conv = this.conversations.get(sessionId);
+  _conversation(sessionId, convKey) {
+    // 工作台的所有会话共用伪 sessionId「ai-workspace」：对话上下文必须按会话身份（convKey）分槽，
+    // 否则整个工作台只有一个 conv，切换会话要么互踩、要么被 AI_BUSY 串行锁死。
+    const slot = this._convSlot(sessionId, convKey);
+    let conv = this.conversations.get(slot);
     if (!conv) {
       conv = {
-        sessionId, messages: [], record: [], running: false, abort: null, approvals: new Map(), seq: 0,
+        sessionId, convKey: convKey || '', messages: [], record: [], running: false, abort: null, approvals: new Map(), seq: 0,
         turnSeq: 0, turnId: '',
         /** 运行中的插话：按提交顺序挂在会话上，在下一轮模型请求前的安全边界注入。 */
         steering: [],
@@ -159,15 +243,34 @@ class AiManager {
         /** 自动命名请求在途标记：防止同一场会话并发起多个命名请求。 */
         titlePending: false,
       };
-      this.conversations.set(sessionId, conv);
+      this.conversations.set(slot, conv);
     }
     return conv;
   }
 
+  /** 对话槽位键：工作台按会话身份分槽，其余（SSH 会话）sessionId 本身就是身份。 */
+  _convSlot(sessionId, convKey) {
+    return sessionId === WORKSPACE_ID && convKey ? sessionId + '|' + String(convKey) : sessionId;
+  }
+
   /** 面板要能列出历史，就得知道这条 SSH 会话属于哪个资产；断开后靠已缓存的 meta。 */
-  _meta(sessionId) {
-    if (typeof sessionId !== 'string' || !/^ssh-[a-zA-Z0-9-]{1,100}$/.test(sessionId)) {
+  _meta(sessionId, convKey) {
+    if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
       throw aiError('AI_REQUEST', 'invalid sessionId');
+    }
+    if (sessionId === WORKSPACE_ID) {
+      const conv = this._conversation(sessionId, convKey);
+      if (!conv.meta) {
+        conv.meta = {
+          // 伪资产 id/协议必须能过 sessionStore 的目录名校验，工作台的历史才有落点
+          assetId: 'a-workspace',
+          assetName: 'AI 工作台',
+          protocol: 'workspace',
+          host: 'workspace',
+          port: 0,
+        };
+      }
+      return conv;
     }
     const cached = this.conversations.get(sessionId);
     if (cached && cached.meta) return cached;
@@ -206,14 +309,14 @@ class AiManager {
     this.send('ai:event', { ...payload, sessionId }, target ? target.ownerId : undefined);
   }
 
-  /** 节点类事件都带当前回合 id，渲染端据此把思考/命令/审批归到同一条逻辑回合。 */
+  /** 节点类事件都带当前回合 id 与会话身份（convKey），渲染端据此把事件路由到正确的会话视图。 */
   emitTurn(conv, payload) {
-    this.emit(conv.sessionId, { turnId: conv.turnId || '', ...payload });
+    this.emit(conv.sessionId, { turnId: conv.turnId || '', convKey: conv.convKey || '', ...payload });
   }
 
   /** 用户点「停止」：中断模型请求，并丢掉还在等待的审批与还没注入的插话。 */
-  cancel(sessionId) {
-    const conv = this.conversations.get(sessionId);
+  cancel(sessionId, convKey) {
+    const conv = this.conversations.get(this._convSlot(sessionId, convKey));
     if (!conv || !conv.running) return { ok: true, running: false };
     if (conv.abort) conv.abort.abort();
     this._rejectApprovals(conv, 'canceled');
@@ -227,7 +330,7 @@ class AiManager {
    */
   steer(req) {
     const sessionId = req && req.sessionId;
-    if (typeof sessionId !== 'string' || !/^ssh-[a-zA-Z0-9-]{1,100}$/.test(sessionId)) {
+    if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
       throw aiError('AI_REQUEST', 'invalid sessionId');
     }
     const text = typeof req.text === 'string' ? req.text.trim().slice(0, 8000) : '';
@@ -242,7 +345,7 @@ class AiManager {
       }
     }
     if (!text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
-    const conv = this._meta(sessionId);
+    const conv = this._meta(sessionId, req.convId);
     const meta = attachments.map(attachmentMeta);
     const item = { id: 'st-' + crypto.randomUUID(), text, attachments };
     // 没在跑时没有「等待注入」这回事，按普通提问直接起一轮，不留悬挂的插话；
@@ -266,7 +369,7 @@ class AiManager {
 
   /** 新建会话：当前对话早已落盘，这里只补写最后一轮，然后清空内存重新攒。 */
   archiveSession(req) {
-    const conv = this._meta(req && req.sessionId);
+    const conv = this._meta(req && req.sessionId, req && req.convId);
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     const archived = this._archive(conv, req && req.title);
     conv.messages = [];
@@ -277,6 +380,7 @@ class AiManager {
     conv.context = null;
     conv.tokenRatio = 1;
     conv.compressTurn = 0;
+    conv.targetAssets = null;
     return { ok: true, archived };
   }
 
@@ -292,6 +396,8 @@ class AiManager {
         ...conv.meta,
         title: (typeof title === 'string' && title.trim().slice(0, TITLE_CHARS * 3)) || conv.title || autoTitle(conv.record),
         messages: conv.record,
+        // 目标范围跟着会话走：加载这条会话时才能把引用的资产重新连回来
+        targetAssets: Array.isArray(conv.targetAssets) ? conv.targetAssets : null,
         // 上下文与展示记录一起写：只存记录的话，加载时反推出来的上下文会跟当时发给模型的不一致
         context: {
           window: conv.context ? conv.context.window : 0,
@@ -369,7 +475,7 @@ class AiManager {
   }
 
   async listSessions(req) {
-    const conv = this._meta(req && req.sessionId);
+    const conv = this._meta(req && req.sessionId, req && req.convId);
     const sessions = this.sessions ? await this.sessions.list(conv.meta.assetId, conv.meta.protocol) : [];
     return {
       ok: true,
@@ -380,7 +486,7 @@ class AiManager {
   }
 
   renameSession(req) {
-    const conv = this._meta(req && req.sessionId);
+    const conv = this._meta(req && req.sessionId, req && req.convId);
     const session = this.sessions.rename(conv.meta.assetId, conv.meta.protocol, req.id, req.title);
     // 改的正是当前这条记录时，内存里的名字必须跟着变，否则下一轮写文件会覆盖回旧名
     if (req.id === conv.recordId) {
@@ -391,7 +497,7 @@ class AiManager {
   }
 
   removeSession(req) {
-    const conv = this._meta(req && req.sessionId);
+    const conv = this._meta(req && req.sessionId, req && req.convId);
     // 与归档同一条护栏：回合还在跑时删当前记录，晚到的 _archive 会把整份内容原样写回来，等于没删掉
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     this.sessions.remove(conv.meta.assetId, conv.meta.protocol, req.id);
@@ -410,21 +516,65 @@ class AiManager {
     return { ok: true, cleared };
   }
 
+  /** 置顶/取消置顶：纯落盘标记，内存态不涉及。 */
+  pinSession(req) {
+    const conv = this._meta(req && req.sessionId, req && req.convId);
+    const session = this.sessions.pin(conv.meta.assetId, conv.meta.protocol, req.id, !!(req && req.pinned));
+    return { ok: true, session };
+  }
+
+  /**
+   * 渲染端调整目标范围（点「+」选定、chips 上移除）立即落盘：移除动作只改内存的话，
+   * 切走再切回会被记录里残留的旧清单还原回来，用户眼里就是「删掉的资产又回来了」。
+   * 空清单 = 回到「全部资产」，记录里的 targetAssets 字段一并删除。
+   */
+  updateSessionTargets(req) {
+    const conv = this._meta(req && req.sessionId, req && req.convId);
+    const seen = new Set();
+    const listed = (Array.isArray(req && req.targetAssets) ? req.targetAssets : [])
+      .filter((t) => t && typeof t.assetId === 'string' && /^a-[a-zA-Z0-9-]{1,64}$/.test(t.assetId)
+        && !seen.has(t.assetId) && (seen.add(t.assetId), true))
+      .slice(0, TARGET_CAP)
+      .map((t) => ({ assetId: t.assetId, assetName: typeof t.assetName === 'string' ? t.assetName.slice(0, 120) : '' }));
+    conv.targetAssets = listed.length ? listed : null;
+    if (conv.recordId) {
+      this.sessions.setTargetAssets(conv.meta.assetId, conv.meta.protocol, conv.recordId, listed);
+    }
+    return { ok: true };
+  }
+
+  /**
+   * 导出会话为 Markdown：按记录原文逐条转写，命令带状态与退出码、
+   * 输出收进代码围栏。只读动作，不改任何状态；保存对话框由 IPC 层负责。
+   */
+  exportSession(req) {
+    const conv = this._meta(req && req.sessionId, req && req.convId);
+    const rec = this.sessions.read(conv.meta.assetId, conv.meta.protocol, req.id);
+    if (!rec) throw aiError('AI_SESSION_GONE', '会话记录不存在');
+    const en = this.store.getSettings().lang === 'en';
+    return { title: rec.title, markdown: exportMarkdown(rec, en) };
+  }
+
   /**
    * 载入历史记录：既给面板回放，也把模型上下文恢复成当时那一份，
    * 这样用户接着提问就是在延续这条会话，而不是从空白重新开始。
    * 载入前无条件把内存里的对话写回文件，避免切走时丢掉刚产生的几轮。
    */
   openSession(req) {
-    const conv = this._meta(req && req.sessionId);
+    const conv = this._meta(req && req.sessionId, req && req.convId);
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
-    this._archive(conv, conv.title);
+    // 只归档还没落过盘的进行中对话（_archive 内部对空记录自会跳过）。
+    // 已落盘的记录每轮结束都会写盘，这里不能再归一次：write 会把 updatedAt
+    // 刷成 now，被切走的会话凭空跳到列表最前，把刚选中的会话顶到下面。
+    if (!conv.recordId) this._archive(conv, conv.title);
     const rec = this.sessions.read(conv.meta.assetId, conv.meta.protocol, req.id);
     if (!rec) throw aiError('AI_SESSION_GONE', '会话记录不存在');
     this._ensureUserMeta(rec.messages);
     conv.record = rec.messages.slice();
     conv.recordId = rec.id;
     conv.title = rec.title;
+    // 引用的目标资产一并恢复：后续归档继续带着写，面板加载后据此重连
+    conv.targetAssets = Array.isArray(rec.targetAssets) ? rec.targetAssets : null;
     // 载入的是已有记录：标题以落盘的那份为准，不再触发自动命名
     conv.titleAuto = false;
     conv.messages = this._contextFromRecord(rec);
@@ -526,7 +676,7 @@ class AiManager {
    */
   rewrite(req) {
     const sessionId = req && req.sessionId;
-    const conv = this._meta(sessionId);
+    const conv = this._meta(sessionId, req && req.convId);
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     const id = req && req.id;
     const ordinal = Number.isInteger(req && req.ordinal) ? req.ordinal : -1;
@@ -577,7 +727,7 @@ class AiManager {
    */
   history(req) {
     const sessionId = req && req.sessionId;
-    const conv = this.conversations.get(sessionId);
+    const conv = this.conversations.get(this._convSlot(sessionId, req && req.convId));
     const ov = this.overrides.get(sessionId) || {};
     const ref = this._normalizeRef(req && req.modelRef) || ov.modelRef || this.settings().defaultRef;
     let window = 0;
@@ -595,6 +745,9 @@ class AiManager {
       title: conv ? conv.title : '',
       recordId: conv ? conv.recordId : '',
       record: conv ? conv.record : [],
+      // 槽位里记着的目标范围一并交出：切回还在跑的限定会话走的是 loadHistory
+      // （applySession 不执行），面板据此把范围条还原成这条会话自己的限定
+      targetAssets: conv && Array.isArray(conv.targetAssets) ? conv.targetAssets : null,
       // 还在等人的审批/反问：结论要等用户点完才写进 record，所以必须单独交出，
       // 否则重建面板后卡片消失，而这一轮仍然 running 把输入框锁死。
       pending: conv
@@ -610,7 +763,7 @@ class AiManager {
   }
 
   approve(payload) {
-    const conv = this.conversations.get(payload && payload.sessionId);
+    const conv = this.conversations.get(this._convSlot(payload && payload.sessionId, payload && payload.convId));
     const pending = conv && conv.approvals.get(payload.requestId);
     if (!pending) return { ok: false, reason: 'stale' };
     conv.approvals.delete(payload.requestId);
@@ -708,8 +861,81 @@ class AiManager {
     });
   }
 
+  /**
+   * 工作台的资产清单（list_assets 工具数据源）：返回全部资产（含未配 SSH 的），
+   * 每台带名称与 SSH 可达状态。可达性取自两处现成的真实状态，不做同步探测——
+   * SSH 会话管理器里的活连接（AI 后台通道与终端页签共用）视为可达；首页监控的
+   * 逐资产探测结果次之；两者都没有的标 unknown，执行时不可达会被主进程跳过。
+   * 资产设置里「AI 工作台访问 = 不允许」的资产不出现在清单里（用户可在资产编辑弹窗控制）。
+   */
+  /**
+   * 默认「全部资产」范围的提示词段：范围=资产库全部 SSH 资产，hosts 只是通道就绪的
+   * 那部分。必须把「未就绪的机器也在范围内」讲清楚，否则模型会把范围误解成用户手动
+   * 收窄的子集，拒绝谈论连不上（未就绪）的机器。
+   */
+  _scopeAllText(en, readyHosts) {
+    const all = this._sshAssetList().filter((r) => r.ssh);
+    const readySet = new Set(readyHosts);
+    const notReady = all.filter((r) => !readySet.has(r.host) && !readySet.has(r.name));
+    const notReadyNames = notReady.slice(0, 20).map((r) => r.name).join(en ? ', ' : '、');
+    return en
+      ? 'Execution scope: ALL SSH assets in the library (' + all.length + ' total). Only ' + readyHosts.length
+        + ' of them have a ready SSH channel right now (' + readyHosts.join(', ') + '); run_command and file tools can only reach those. The rest'
+        + (notReadyNames ? ' (' + notReadyNames + ')' : '')
+        + ' are still IN scope — their channel just failed or has not been probed. Never claim they are "out of scope"; when the user asks about them, say the channel is not ready (retry happens on the next message) or suggest checking network/SSH config.'
+      : '当前执行范围：资产库全部 SSH 资产（共 ' + all.length + ' 台）。其中只有 ' + readyHosts.length
+        + ' 台的后台 SSH 通道已就绪（' + readyHosts.join('、') + '），run_command 与文件工具只能直接作用于这几台；'
+        + '其余' + (notReadyNames ? '（' + notReadyNames + '）' : '')
+        + '同样在范围内，只是通道尚未建立（连接失败或未探测）。绝不要说它们「不在执行范围」——用户问到时应如实说明通道未就绪（下次发消息会自动重试连接），或建议检查网络与 SSH 配置。';
+  }
+
+  _sshAssetList() {
+    const rows = [];
+    try {
+      const mon = new Map();
+      if (this.homeMonitor && typeof this.homeMonitor.states === 'function') {
+        for (const s of this.homeMonitor.states()) mon.set(s.assetId, s.status);
+      }
+      const live = new Set();
+      if (this.ssh && this.ssh.sessions && typeof this.ssh.sessions.forEach === 'function') {
+        for (const rec of this.ssh.sessions.values()) {
+          if (rec && rec.assetId) live.add(rec.assetId);
+        }
+      }
+      for (const g of (this.store.getGroups ? this.store.getGroups() : [])) {
+        for (const n of (g && g.nodes) || []) {
+          // g.nodes 下全部是资产（分组是树上的一层，不在这份列表里）；落盘节点没有 kind 字段，
+          // 「kind === 'asset'」只是渲染端视图树的概念，拿它过滤会把整份清单筛成空
+          if (!n || !n.id) continue;
+          // 「不允许」的资产对 AI 不可见，也不进执行范围
+          if (n.aiAccess === 'deny') continue;
+          const hasSsh = !!(n.methods && n.methods.ssh);
+          let sshState = 'none';
+          if (hasSsh) {
+            if (live.has(n.id)) sshState = 'ready';
+            else if (mon.get(n.id) === 'ok') sshState = 'ready';
+            else if (mon.get(n.id) === 'connecting') sshState = 'connecting';
+            else if (mon.get(n.id) === 'fail') sshState = 'failed';
+            else sshState = 'unknown';
+          }
+          rows.push({
+            id: String(n.id || ''),
+            name: String(n.name || n.host || ''),
+            host: String(n.host || ''),
+            port: hasSsh ? (Number(n.methods.ssh.port) || 22) : undefined,
+            ssh: hasSsh,
+            sshState,
+          });
+        }
+      }
+    } catch (e) {
+      this.log && this.log.warn('ai', 'ai list_assets failed', { code: e.code, message: e.message });
+    }
+    return rows;
+  }
+
   systemPrompt(ctx) {
-    const { settings, target, cwd, screen, platform, lang } = ctx;
+    const { settings, target, cwd, screen, platform, lang, hosts } = ctx;
     const en = lang === 'en';
     const permissionText = {
       ask: en ? 'every command needs the user approval' : '每条命令都要用户确认',
@@ -717,12 +943,32 @@ class AiManager {
       full: en ? 'commands run without asking' : '命令不再逐条询问',
     }[settings.permission];
     const lines = [
-      en
-        ? 'You are NovoTerminal\'s assistant embedded in an SSH terminal. You run commands on this host through a private exec channel, so the user\'s screen stays untouched, but you still inherit its working directory.'
-        : '你是 NovoTerminal 内嵌在 SSH 终端里的助手，通过独立命令通道在这台主机上执行，命令不会打进用户的终端屏幕，但会沿用终端当前目录。',
-      (en ? 'Host: ' : '主机：') + target.host + ':' + target.port
-        + (platform ? ' · ' + (en ? 'OS' : '系统') + ' ' + platform : ''),
-      (en ? 'Working directory: ' : '当前目录：') + (cwd || (en ? 'unknown' : '未知')),
+      ctx.workspace
+        ? (en
+          ? 'You are NovoTerminal\'s AI workspace assistant on the home page: a global operations console that can help the user with inspections, operations, deployment, upgrades and vulnerability fixes across all managed servers.'
+          : '你是 NovoTerminal 首页的 AI 工作台助手，一个面向全部资产的全局运维控制台，可以协助用户跨机器完成巡检、运维、部署、升级、漏洞修复等各类服务器任务。')
+        : (en
+          ? 'You are NovoTerminal\'s AI assistant embedded in an SSH terminal. You can assist the user with all kinds of server tasks, such as routine inspections, daily operations, deployment, upgrades and vulnerability fixes.'
+          : '你是 NovoTerminal 内嵌在 SSH 终端里的 AI 助手，可以协助用户完成巡检、运维、部署、升级、漏洞修复等各类服务器任务。'),
+      ...(ctx.workspace ? [
+        ctx.scopeAll && Array.isArray(hosts) && hosts.length
+          ? this._scopeAllText(en, hosts)
+          : Array.isArray(hosts) && hosts.length
+            ? (en
+              ? 'Execution scope: ' + hosts.length + ' selected host(s): ' + hosts.join(', ') + '. run_command and file tools run only on these hosts.'
+              : '当前执行范围：已选 ' + hosts.length + ' 台主机（' + hosts.join('、') + '）。run_command 与文件工具只作用于这些主机。')
+            : (ctx.scopeAll
+              ? (en
+                ? 'Execution scope: ALL assets in the library, but no SSH channel is ready right now (all failed to connect or are unprobed). run_command and file tools cannot run yet; tell the user to check network/SSH config and retry, and never claim assets are out of scope.'
+                : '当前执行范围：资产库全部 SSH 资产，但目前没有一台通道就绪（都连接失败或未探测），run_command 与文件工具暂时不可用；建议用户检查网络与 SSH 配置后重试，不要声称资产不在范围内。')
+              : (en
+                ? 'Execution scope: the asset library has no SSH assets, so run_command and file tools are unavailable. You can only chat and analyze; suggest the user add SSH assets in the asset library first.'
+                : '当前执行范围：资产库里没有可用的 SSH 资产，run_command 与文件工具都不可用，只能对话与分析；建议先在资产库添加 SSH 资产。'))
+      ] : [
+        (en ? 'Host: ' : '主机：') + target.host + ':' + target.port
+          + (platform ? ' · ' + (en ? 'OS' : '系统') + ' ' + platform : ''),
+        (en ? 'Working directory: ' : '当前目录：') + (cwd || (en ? 'unknown' : '未知')),
+      ]),
       (en ? 'Approval mode: ' : '审批模式：') + permissionText,
       en
         ? 'Rules: prefer read-only inspection; never start long-running foreground programs (top, vim, servers) because you wait for them to exit - use one-shot commands or nohup ... & instead; do not print secrets; explain what a write command will do before running it.'
@@ -733,6 +979,13 @@ class AiManager {
       en
         ? 'To change a file use the file tools, not the shell: edit_file with mode=append adds lines at the end without reading the file first; edit_file with mode=replace changes part of it, so read_file first and quote old_string verbatim; write_file is only for creating or rewriting the whole file. Never edit a file with echo >>, sed -i or tee.'
         : '改文件用文件工具，不要用 shell：往末尾追加几行直接 edit_file 的 mode=append（不必先读全文）；改其中几行先 read_file，再用 edit_file 的 mode=replace，old_string 要逐字取自读到的内容。write_file 只用于新建或整份重写。不要用 echo >>、sed -i、tee 这类命令直接改文件。',
+      ...(Array.isArray(hosts) && hosts.length > 1 ? [
+        en
+          ? 'Multi-host scope: this conversation targets ' + hosts.length + ' hosts (' + hosts.join(', ') + '). run_command runs the same command on every host in parallel ONLY when the user did not name a specific machine; when the user mentions one or more specific assets (by name), you MUST pass the host param (asset name or hostname both work) to restrict run_command and file tools to exactly those machines - never run a named-asset request on every host. Default to all hosts only when the user explicitly says "all" or names no target. Output comes back per host prefixed with [host]; mention each host when reporting. Use list_assets to look up which asset name maps to which host. File tools accept the same host param.'
+            + (ctx.workspace ? '' : ' Screen reading and cwd only apply to the primary host ' + target.host + '.')
+          : '多机范围：本会话面向 ' + hosts.length + ' 台主机（' + hosts.join('、') + '）。只有用户没有点名机器、或明确说「所有机器」时，run_command 才缺省下发到每一台；用户提到了具体资产（哪怕只说了资产名）就必须给 run_command 和文件工具传 host 参数（资产名、主机名都行）限定到那几台，绝不允许把点名请求下发到全部机器。输出按主机分节、以 [主机] 开头，汇报结果时逐台说明。资产名与主机的对应关系可用 list_assets 查询。文件工具同样支持 host 参数。'
+            + (ctx.workspace ? '' : '读屏与当前目录只作用于主主机 ' + target.host + '。'),
+      ] : []),
       en ? 'Answer in English.' : '用中文回答。',
     ];
     if (settings.search && settings.search.enabled && settings.search.apiKey) {
@@ -869,15 +1122,43 @@ class AiManager {
    */
   async turn(req) {
     const sessionId = req && req.sessionId;
-    if (typeof sessionId !== 'string' || !/^ssh-[a-zA-Z0-9-]{1,100}$/.test(sessionId)) {
+    if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
       throw aiError('AI_REQUEST', 'invalid sessionId');
     }
     const settings = this.settings();
     if (!settings.enabled) throw aiError('AI_DISABLED', 'AI 助手已在设置中关闭');
     const override = this.overrides.get(sessionId) || {};
     if (override.permission) settings.permission = override.permission;
-    const target = this.ssh.execTarget(sessionId);
-    if (!target) throw aiError('AI_SESSION_GONE', 'SSH 会话未连接');
+    // AI 工作台没有宿主 SSH 会话：target 为 null，hosts 只由渲染端选定的目标（后台通道）构成，
+    // 一个都没选时本轮就是纯聊天——执行类工具会在 aiTools 里如实报错引导用户选资产。
+    const workspace = sessionId === WORKSPACE_ID;
+    const target = workspace ? null : this.ssh.execTarget(sessionId);
+    if (!target && !workspace) throw aiError('AI_SESSION_GONE', 'SSH 会话未连接');
+    const hostLabel = target ? target.host : 'workspace';
+    // 多机目标：渲染端把当前会话的作用范围（其余 SSH 会话 id）随提问一起递进来。
+    // 主机不可用（未就绪/已断开）就跳过并记日志，不带病执行；上限 TARGET_CAP 防上下文被逐台输出撑爆。
+    const extraIds = Array.isArray(req.targets)
+      ? [...new Set(req.targets.filter((id) => typeof id === 'string'
+          && /^ssh-[a-zA-Z0-9-]{1,100}$/.test(id) && id !== sessionId))].slice(0, TARGET_CAP)
+      : [];
+    // 主机名旁边要给用户看资产名（命令卡标签、审批卡）：构造 hosts 时就带上
+    const assetNameOf = (t) => {
+      if (!t.assetId || !this.store.findAsset) return '';
+      const hit = this.store.findAsset(t.assetId);
+      return hit && hit.asset ? String(hit.asset.name || '') : '';
+    };
+    const hosts = target ? [{ sessionId, host: hostLabel, assetName: assetNameOf(target), target }] : [];
+    for (const sid of extraIds) {
+      const t = this.ssh.execTarget(sid);
+      if (!t) {
+        this.log && this.log.warn('ai', 'ai target skipped: not ready', { sessionId, target: sid });
+        continue;
+      }
+      hosts.push({ sessionId: sid, host: t.host, assetName: assetNameOf(t), target: t });
+    }
+    if (hosts.length > 1) {
+      this.log && this.log.info('ai', 'ai multi-target turn', { sessionId, host: hostLabel, targets: hosts.map((h) => h.host) });
+    }
     const text = typeof req.text === 'string' ? req.text.trim().slice(0, 8000) : '';
     const attachmentIds = Array.isArray(req.attachmentIds) ? req.attachmentIds.slice(0, 6) : [];
     let attachments = [];
@@ -891,10 +1172,36 @@ class AiManager {
     }
     if (!text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
 
-    const conv = this._meta(sessionId);
+    const conv = this._meta(sessionId, req.convId);
+    // 目标范围落盘用资产维度（页签 id 重启后会变）：优先用渲染端随提问带来的清单（断线目标也计在内），
+    // 没带就退回按本轮已就绪的 hosts 推导；主主机资产与重复项剔除，归档时写进会话记录。
+    const ownAssetId = target ? target.assetId : '';
+    const listedAssets = Array.isArray(req.targetAssets)
+      ? req.targetAssets.filter((t) => t && typeof t.assetId === 'string'
+          && /^a-[a-zA-Z0-9-]{1,64}$/.test(t.assetId) && t.assetId !== ownAssetId)
+        .slice(0, TARGET_CAP)
+        .map((t) => ({ assetId: t.assetId, assetName: typeof t.assetName === 'string' ? t.assetName.slice(0, 120) : '' }))
+      : [];
+    const hostAssets = hosts.slice(1).map((h) => {
+      const hit = this.store.findAsset ? this.store.findAsset(h.target.assetId) : null;
+      return { assetId: h.target.assetId, assetName: hit && hit.asset ? String(hit.asset.name || '') : '' };
+    }).filter((t) => t.assetId && t.assetId !== ownAssetId);
     // 插话在 finally 里接成的新一轮会预置 running=true 防止面板并发 flush；
     // 这是同会话的内部接续，必须放行，否则会被自己的忙检查挡掉、插话无声丢失且会话卡死。
     if (conv.running && !req[INTERNAL_TURN]) throw aiError('AI_BUSY', '上一轮还没结束');
+    // 目标清单必须在忙检查之后才写进 conv：被拒的并发请求不能覆盖正在跑那一轮的范围。
+    // 工作台的「全部资产」范围绝不固化：渲染端此时刻意不发限定清单（targetAssets 为空、
+    // scopeAll=true），若回退用就绪 hosts 推导，会把当时的机器集合冻进会话记录——
+    // 切走再切回就被误还原成限定子集，之后每轮还按这个子集收窄，看起来就是
+    // 「A 会话限定的资产跑到 B 会话/切回来不消失」。hostAssets 回退只服务于内嵌
+    // 单机面板（它不发 targetAssets，hosts[0] 是宿主自己，slice(1) 剔除）。
+    if (workspace && req.scopeAll === true) {
+      conv.targetAssets = null;
+    } else {
+      const seenAssets = new Set();
+      conv.targetAssets = (listedAssets.length ? listedAssets : hostAssets)
+        .filter((t) => (seenAssets.has(t.assetId) ? false : (seenAssets.add(t.assetId), true)));
+    }
     const ref = this._normalizeRef(req.modelRef);
     if (ref) {
       override.modelRef = ref;
@@ -917,7 +1224,7 @@ class AiManager {
       id: userId, at: req.steer ? 0 : Date.now(),
     });
     if (attachmentIds.length) {
-      this.log && this.log.info('ai', 'ai attachments included', { sessionId, host: target.host, count: attachmentIds.length });
+      this.log && this.log.info('ai', 'ai attachments included', { sessionId, host: hostLabel, count: attachmentIds.length });
     }
     // 面板可能已经给这条对话改过名，先接住再落盘，否则首次写文件会退回自动标题
     const named = typeof req.title === 'string' ? req.title.trim().slice(0, TITLE_CHARS * 3) : '';
@@ -929,14 +1236,27 @@ class AiManager {
     this._archive(conv, conv.title);
 
     const ctx = {
-      settings, target, cwd: typeof req.cwd === 'string' ? req.cwd.slice(0, 400) : '', screen, platform: target.cache && target.cache.platformInfo ? target.cache.platformInfo.platform : '', lang,
+      settings, target, workspace,
+      hosts: hosts.map((h) => h.host),
+      // 默认「全部资产」范围：范围条没固化子集时渲染端标记 scopeAll，提示词里声明
+      // 完整范围（含未就绪的机器），避免模型把「只有就绪通道」误解成用户手动收窄
+      scopeAll: workspace && req.scopeAll === true,
+      hostLabel,
+      cwd: typeof req.cwd === 'string' ? req.cwd.slice(0, 400) : '',
+      screen,
+      platform: target && target.cache && target.cache.platformInfo ? target.cache.platformInfo.platform : '',
+      lang,
     };
     const tools = createTools({
       sessionId,
       target,
+      hosts,
+      workspace,
       cwd: ctx.cwd,
       settings,
       log: this.log,
+      // 工作台特有：给模型看的资产清单（只读元数据），供它引导用户挑选执行范围
+      listAssets: workspace ? this._sshAssetList.bind(this) : null,
       requestApproval: (info) => this._requestApproval(conv, info),
       requestChoice: (info) => this._requestChoice(conv, info),
       readScreen: () => this._requestScreen(sessionId),
@@ -983,7 +1303,7 @@ class AiManager {
             this._record(conv, { role: 'user', text: item.text, steer: true, id: item.id, attachments: atts.map(attachmentMeta) });
             this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text, attachments: atts.map(attachmentMeta) });
           }
-          this.log && this.log.info('ai', 'ai steer injected', { sessionId, host: target.host, count: arrived.length });
+          this.log && this.log.info('ai', 'ai steer injected', { sessionId, host: hostLabel, count: arrived.length });
         }
         const system = this.systemPrompt(ctx);
         // 预算只认工具定义的数组：createTools 返回的是 {definitions, invoke}，整个塞进去会让
@@ -1041,7 +1361,7 @@ class AiManager {
           } catch (error) {
             const next = this._stepDown(conv, model, error, cap);
             if (!next) throw error;
-            this.log && this.log.warn('ai', 'ai output limit rejected, retrying with lower cap', { sessionId, host: target.host, model: model.model, from: cap, to: next });
+            this.log && this.log.warn('ai', 'ai output limit rejected, retrying with lower cap', { sessionId, host: hostLabel, model: model.model, from: cap, to: next });
             cap = next;
           }
         }
@@ -1060,7 +1380,7 @@ class AiManager {
           this._record(conv, { role: 'think', text: reasonBuf, ms });
         }
         this.log && this.log.info('ai', 'ai round completed', {
-          sessionId, host: target.host, model: model.model, round,
+          sessionId, host: hostLabel, model: model.model, round,
           finish: result.finishReason, chars: result.text.length, calls: result.toolCalls.length,
         });
         if (!result.toolCalls.length) {
@@ -1079,7 +1399,7 @@ class AiManager {
           // 仍然空就明确报错，不能让会话无声停住。
           if (!emptyRetried && round + 1 < settings.maxTurns) {
             emptyRetried = true;
-            this.log && this.log.warn('ai', 'ai round returned empty content, retrying once', { sessionId, host: target.host });
+            this.log && this.log.warn('ai', 'ai round returned empty content, retrying once', { sessionId, host: hostLabel });
             continue;
           }
           throw aiError('AI_EMPTY', 'the model returned no content');
@@ -1124,6 +1444,12 @@ class AiManager {
               // 只有「完全访问」才是真的没问就动手；自动审批下的只读命令不值得打标
               auto: settings.permission === 'full',
               state: 'running',
+              // 多机时执行中就标出目标（资产名），结果到达后这张占位卡会被逐台卡片替代。
+              // 只对 run_command 附带：它是唯一会逐台扇出的工具，其他工具（list_assets、
+              // 文件工具等）没有逐台退出码，附了 hosts 前端就会渲染出无意义的「exit ?」行
+              hosts: hosts.length > 1 && call.name === 'run_command'
+                ? hosts.map((h) => ({ sessionId: h.sessionId, host: h.host, assetName: h.assetName || '' }))
+                : undefined,
             });
           };
           let outcome;
@@ -1139,16 +1465,41 @@ class AiManager {
           const exitCode = Number.isInteger(outcome.exitCode) ? outcome.exitCode : null;
           const state = stepState(outcome, exitCode);
           if (!isAsk) {
-            this.emitTurn(conv, {
-              type: 'tool', callId: call.id, name: call.name, command, channel: outcome.channel,
-              exitCode, state, ms,
-              output,
-            });
-            this._record(conv, {
-              role: 'step', name: call.name, command, channel: outcome.channel,
-              state, exitCode,
-              ms, auto: settings.permission === 'full', output,
-            });
+            const hostStates = Array.isArray(outcome.hosts) ? outcome.hosts : undefined;
+            if (hostStates && hostStates.length > 1) {
+              // 多机扇出按主机拆成独立命令卡：每台自己的状态、退出码与输出，标签写资产名。
+              // 给模型的 tool 消息仍是聚合文本；卡片的逐台展示用每台自己的输出。
+              for (const h of hostStates) {
+                const rowState = h.state || state;
+                const rowExit = Number.isInteger(h.exitCode) ? h.exitCode : null;
+                const rowOut = String(h.text != null ? h.text : outcome.text || '').slice(0, 4000);
+                const rowHosts = [{ sessionId: h.sessionId, host: h.host, assetName: h.assetName || '', exitCode: rowExit, state: rowState }];
+                this.emitTurn(conv, {
+                  type: 'tool', callId: call.id, name: call.name, command, channel: outcome.channel,
+                  exitCode: rowExit, state: rowState, ms,
+                  hostKey: h.sessionId || h.host,
+                  hosts: rowHosts,
+                  output: rowOut,
+                });
+                this._record(conv, {
+                  role: 'step', name: call.name, command, channel: outcome.channel,
+                  state: rowState, exitCode: rowExit,
+                  ms, auto: settings.permission === 'full', hosts: rowHosts, output: rowOut,
+                });
+              }
+            } else {
+              this.emitTurn(conv, {
+                type: 'tool', callId: call.id, name: call.name, command, channel: outcome.channel,
+                exitCode, state, ms,
+                hosts: hostStates,
+                output,
+              });
+              this._record(conv, {
+                role: 'step', name: call.name, command, channel: outcome.channel,
+                state, exitCode,
+                ms, auto: settings.permission === 'full', hosts: hostStates, output,
+              });
+            }
           }
           conv.messages.push({ role: 'tool', tool_call_id: call.id, content: String(outcome.text || '(no output)') });
           answered.add(call.id);
@@ -1159,13 +1510,13 @@ class AiManager {
       const stopped = abort.signal.aborted;
       const hitLimit = !finished && !stopped;
       if (hitLimit) {
-        this.log && this.log.warn('ai', 'ai turn reached max turns', { sessionId, host: target.host, maxTurns: settings.maxTurns });
+        this.log && this.log.warn('ai', 'ai turn reached max turns', { sessionId, host: hostLabel, maxTurns: settings.maxTurns });
       }
       if (truncated) {
-        this.log && this.log.warn('ai', 'ai answer hit the max output tokens', { sessionId, host: target.host, model: model.model, maxTokens: lastCap || scope.maxTokens });
+        this.log && this.log.warn('ai', 'ai answer hit the max output tokens', { sessionId, host: hostLabel, model: model.model, maxTokens: lastCap || scope.maxTokens });
       }
       if (clipped) {
-        this.log && this.log.warn('ai', 'ai answer clipped by the gateway itself', { sessionId, host: target.host, model: model.model, completionTokens: roundOut, requestedCap: lastCap || scope.maxTokens });
+        this.log && this.log.warn('ai', 'ai answer clipped by the gateway itself', { sessionId, host: hostLabel, model: model.model, completionTokens: roundOut, requestedCap: lastCap || scope.maxTokens });
       }
       this.emitTurn(conv, {
         type: 'done',
@@ -1178,7 +1529,7 @@ class AiManager {
           // 用户点了停止：正常收场也要打标，否则面板看起来像模型自己把话说完
           : (stopped ? { code: 'AI_CANCELED', message: 'stopped by user' } : undefined),
       });
-      this.log && this.log.info('ai', stopped ? 'ai turn stopped' : 'ai turn finished', { sessionId, host: target.host, model: model.model, ms: Date.now() - started });
+      this.log && this.log.info('ai', stopped ? 'ai turn stopped' : 'ai turn finished', { sessionId, host: hostLabel, model: model.model, ms: Date.now() - started });
       return { ok: true };
     } catch (error) {
       const code = error.code || 'AI_REQUEST';
@@ -1187,11 +1538,11 @@ class AiManager {
         // 这条消息没被模型消费过，留在上下文里会让后续每轮都带着同样的图片继续报错
         const at = conv.messages.indexOf(userMessage);
         if (at >= 0) conv.messages.splice(at, 1);
-        this.log && this.log.error('ai', 'ai vision unsupported', { sessionId, host: target.host, model: model.model, code, message: error.message });
+        this.log && this.log.error('ai', 'ai vision unsupported', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
       }
       this._repairHistory(conv);
-      if (!canceled) this.log && this.log.error('ai', 'ai turn failed', { sessionId, host: target.host, model: model.model, code, message: error.message });
-      else this.log && this.log.info('ai', 'ai turn canceled', { sessionId, host: target.host, ms: Date.now() - started });
+      if (!canceled) this.log && this.log.error('ai', 'ai turn failed', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
+      else this.log && this.log.info('ai', 'ai turn canceled', { sessionId, host: hostLabel, ms: Date.now() - started });
       this.emitTurn(conv, { type: 'done', error: { code, message: error.message }, ms: closeTurn(), recordId: conv.recordId });
       return { ok: false, code, message: error.message };
     } finally {
@@ -1217,7 +1568,7 @@ class AiManager {
             attachments: (item.attachments || []).map(attachmentMeta),
           });
         }
-        this.log && this.log.info('ai', 'ai steer carried to next turn', { sessionId, host: target.host, count: leftover.length });
+        this.log && this.log.info('ai', 'ai steer carried to next turn', { sessionId, host: hostLabel, count: leftover.length });
         const nextAbort = new AbortController();
         conv.abort = nextAbort;
         const carriedIds = leftover.flatMap((item) => (item.attachments || []).map((a) => a.id));

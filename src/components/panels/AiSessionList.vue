@@ -1,0 +1,177 @@
+<template>
+  <!--
+    AI 会话列表：历史弹窗与工作台左侧栏共用的唯一实现。
+    rows 由父组件计算（liveRow + 归档记录 + 搜索/排序/分组），这里只管渲染与交互，
+    加载/重命名/删除都回抛给父组件——两个壳的行为由同一份方法驱动，后续功能只需改一处。
+  -->
+  <div v-loading="loading" class="ai-sess-list" :class="{ 'is-compact': compact }">
+    <div v-if="!groups.length && !loading" class="hist-empty">{{ emptyText }}</div>
+    <template v-for="group in groups" :key="group.key">
+      <div class="hist-group">{{ group.label }}</div>
+      <div
+        v-for="s in group.items"
+        :key="s.id"
+        class="hist-row"
+        :class="{ 'is-cur': s.id === activeId || s.isLive, 'is-edit': s.id === editingId, 'is-pinned': !!s.pinned }"
+        :title="compact ? (s.title || $t('ai.untitled')) : ''"
+        @click="compact && s.id !== editingId && $emit('load', s)"
+        @contextmenu.prevent="compact && !s.isLive && $emit('menu', s, $event)"
+      >
+        <el-icon class="hist-ico"><Edit v-if="s.isLive" /><ChatLineRound v-else /></el-icon>
+        <div class="hist-main">
+          <div class="hist-line">
+            <el-icon v-if="s.pinned" class="hist-pin" :title="$t('ai.menuPin')"><Top /></el-icon>
+            <span v-if="s.id !== editingId" class="hist-name">{{ s.title || $t('ai.untitled') }}</span>
+            <template v-if="!compact && s.id === activeId">
+              <span class="hist-chip is-cur">{{ $t('ai.histCurrent') }}</span>
+            </template>
+            <template v-if="!compact && s.isLive">
+              <span class="hist-chip is-open">{{ $t('ai.histUnarchived') }}</span>
+            </template>
+            <span v-if="s.id === editingId" class="hist-edit">
+              <el-input
+                ref="renameEl"
+                v-model="editingTitleProxy"
+                @keyup.enter="$emit('save-rename', s)"
+                @keyup.esc="$emit('cancel-rename')"
+              />
+              <button type="button" class="hist-yes" :title="$t('ai.histRename')" @click="$emit('save-rename', s)">
+                <el-icon><Check /></el-icon>
+              </button>
+              <button type="button" class="hist-no" :title="$t('msg.cancel')" @click="$emit('cancel-rename')">
+                <el-icon><Close /></el-icon>
+              </button>
+            </span>
+          </div>
+          <div class="hist-meta mono">
+            <span>{{ fmtTime(s.updatedAt) }}</span>
+            <span v-if="!compact">{{ $t('ai.histMsgs', { n: s.messages }) }}</span>
+            <span v-if="!compact && s.steps">{{ $t('ai.histSteps', { n: s.steps }) }}</span>
+            <span v-if="!compact" class="hist-preview">{{ s.preview }}</span>
+          </div>
+        </div>
+        <div v-if="!compact" class="hist-acts">
+          <el-button type="primary" plain @click="$emit('load', s)">
+            {{ s.isLive || s.id === activeId ? $t('ai.histBack') : $t('ai.histLoad') }}
+          </el-button>
+          <el-button icon="EditPen" :title="$t('ai.histRename')" @click="$emit('rename', s)" />
+          <el-popconfirm
+            v-if="!s.isLive"
+            placement="top-end"
+            :title="$t('ai.histDeleteWarn', { name: s.title || $t('ai.untitled') })"
+            :confirm-button-text="$t('ai.histDelete')"
+            :cancel-button-text="$t('msg.cancel')"
+            @confirm="$emit('delete', s)"
+          >
+            <template #reference>
+              <el-button icon="Delete" class="hist-del" :title="$t('ai.histDelete')" />
+            </template>
+          </el-popconfirm>
+        </div>
+        <!-- 侧栏窄幅：动作收进右键菜单（父组件渲染），行点击即加载 -->
+      </div>
+    </template>
+  </div>
+</template>
+
+<script>
+import { pad2 } from '../../lib/aiSession';
+
+export default {
+  name: 'AiSessionList',
+  props: {
+    /** 分好组的会话行（父组件的 historyGroups） */
+    groups: { type: Array, default: () => [] },
+    loading: { type: Boolean, default: false },
+    /** 当前会话的落盘 id（isLive 行永远视为当前） */
+    activeId: { type: String, default: '' },
+    editingId: { type: String, default: '' },
+    editingTitle: { type: String, default: '' },
+    /** 空态文案由父组件给（区分「没有会话」和「搜索无结果」） */
+    emptyText: { type: String, default: '' },
+    /** 侧栏窄幅模式：行可点击加载、动作收成小图标、隐藏摘要 */
+    compact: { type: Boolean, default: false },
+  },
+  emits: ['load', 'rename', 'save-rename', 'cancel-rename', 'delete', 'update:editingTitle', 'menu'],
+  computed: {
+    editingTitleProxy: {
+      get() { return this.editingTitle; },
+      set(v) { this.$emit('update:editingTitle', v); },
+    },
+  },
+  watch: {
+    /** 重命名框出现后自动聚焦：refs 在子组件内，父组件不用再操心 */
+    editingId(v) {
+      if (!v) return;
+      this.$nextTick(() => {
+        const refs = this.$refs.renameEl;
+        const el = Array.isArray(refs) ? refs[0] : refs;
+        if (el) el.focus();
+      });
+    },
+  },
+  methods: {
+    dayKey(ts) {
+      const a = new Date(ts);
+      const b = new Date();
+      const da = new Date(a.getFullYear(), a.getMonth(), a.getDate()).getTime();
+      const db = new Date(b.getFullYear(), b.getMonth(), b.getDate()).getTime();
+      const diff = Math.round((db - da) / 86400000);
+      return diff <= 0 ? 'Today' : diff === 1 ? 'Yesterday' : 'Earlier';
+    },
+    fmtTime(ts) {
+      const d = new Date(ts);
+      const hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+      return this.dayKey(ts) === 'Earlier'
+        ? pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + hm
+        : hm;
+    },
+  },
+};
+</script>
+
+<style scoped>
+/* 行级样式从历史弹窗搬进来：弹窗与侧栏共用同一套视觉 */
+.hist-empty { padding: 44px 0; text-align: center; font-size: calc(12px * var(--fs-scale)); color: var(--text-3); }
+.hist-group { padding: 12px 2px 6px; font-size: calc(10.5px * var(--fs-scale)); letter-spacing: 0.8px; color: var(--text-3); }
+.hist-row {
+  display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+  border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px;
+  background: var(--bg-panel); cursor: pointer;
+}
+.hist-row:hover { background: var(--bg-elevated); border-color: var(--border); }
+.hist-row.is-cur { background: var(--accent-soft); border-color: var(--accent); }
+.hist-ico {
+  width: 24px; height: 24px; flex: none; border-radius: 6px; background: var(--bg-hover); color: var(--text-3);
+  display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale));
+}
+.hist-row.is-cur .hist-ico { background: var(--accent); color: #fff; }
+.hist-main { flex: 1; min-width: 0; }
+.hist-line { display: flex; align-items: center; gap: 7px; }
+.hist-name { font-size: calc(12.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-chip { font-size: calc(10px * var(--fs-scale)); padding: 1px 6px; border-radius: 999px; background: var(--bg-hover); color: var(--text-2); flex: none; }
+.hist-chip.is-cur { background: var(--accent); color: #fff; }
+.hist-chip.is-open { background: rgba(230, 162, 60, 0.16); color: var(--warning); }
+.hist-pin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--warning); }
+.hist-edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.hist-yes,
+.hist-no {
+  flex: none; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel); color: var(--text-2); cursor: pointer;
+}
+.hist-yes:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.hist-no:hover { background: var(--bg-hover); border-color: var(--text-3); color: var(--danger); }
+.hist-meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
+.hist-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-acts { flex: none; display: flex; align-items: center; gap: 6px; opacity: 0; transition: opacity 0.12s ease; }
+.hist-row:hover .hist-acts,
+.hist-row.is-edit .hist-acts { opacity: 1; }
+.hist-acts .el-button + .el-button { margin-left: 0; }
+.hist-del:hover { color: var(--danger); border-color: var(--danger); }
+/* 侧栏窄幅专用 */
+.is-compact .hist-group { padding: 8px 2px 4px; }
+.is-compact .hist-row { padding: 7px 8px; gap: 7px; }
+.is-compact .hist-meta { margin-top: 2px; }
+.is-compact .hist-empty { padding: 28px 0; }
+.is-compact .hist-row.is-pinned .hist-name { color: var(--warning); }
+</style>
