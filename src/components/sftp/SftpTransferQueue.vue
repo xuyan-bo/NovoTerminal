@@ -280,7 +280,7 @@ export default {
   z-index: 2;
   height: 34px;
   line-height: 34px;
-  border-bottom: 1px solid var(--el-border-color);
+  border-bottom: 1px solid var(--border-strong);
   background: var(--el-fill-color-light);
   font-size: calc(12px * var(--fs-scale));
   font-weight: 500;
@@ -292,7 +292,7 @@ export default {
   display: flex;
   align-items: center;
   padding: 0 8px;
-  border-right: 1px solid var(--el-border-color-lighter);
+  border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   box-sizing: border-box;
   min-width: 0;
 }
@@ -320,7 +320,8 @@ export default {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  border: 1px solid var(--el-border-color);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   box-sizing: border-box;
   position: relative;
 }
@@ -333,7 +334,7 @@ export default {
   top: 0;
   width: 100%;
   height: 40px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   box-sizing: border-box;
   font-size: calc(12px * var(--fs-scale));
   color: var(--el-text-color-regular);
@@ -350,7 +351,7 @@ export default {
   align-items: center;
   min-width: 0;
   padding: 0 8px;
-  border-right: 1px solid var(--el-border-color-lighter);
+  border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   box-sizing: border-box;
   overflow: hidden;
   white-space: nowrap;
@@ -415,7 +416,7 @@ export default {
   flex: 1 1 auto;
   min-width: 32px;
   height: 6px;
-  border-radius: 3px;
+  border-radius: var(--r-pill);
   background: var(--bg-hover);
   overflow: hidden;
 }
@@ -427,14 +428,16 @@ export default {
 }
 .prog-num {
   flex: 0 0 auto;
+  font-family: var(--font-mono);
   font-size: calc(10px * var(--fs-scale));
+  font-variant-numeric: tabular-nums;
   color: var(--text-3);
   min-width: 36px;
   text-align: right;
 }
 .err-line {
   font-size: calc(10px * var(--fs-scale));
-  color: #f56c6c;
+  color: var(--danger);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -444,8 +447,8 @@ export default {
   width: 24px;
   height: 24px;
   margin: 0 2px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   background: var(--bg-elevated);
   color: var(--text-2);
   display: inline-flex;
@@ -454,14 +457,18 @@ export default {
   cursor: pointer;
   padding: 0;
   flex: 0 0 auto;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 .op-icon-btn:hover:not(:disabled) {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
 }
 .op-icon-btn.danger:hover:not(:disabled) {
-  color: #f56c6c;
-  border-color: #f56c6c;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .op-icon-btn:disabled {
   opacity: 0.35;

@@ -576,8 +576,8 @@ export default {
 .dev-card {
   container-type: size;
   height: 100%;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   background: var(--bg-elevated);
   min-width: 0;
   min-height: 0;
@@ -595,7 +595,7 @@ export default {
 }
 
 .dev-card.fail {
-  border-color: rgba(245, 108, 108, 0.4);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
 .d-head {
@@ -650,7 +650,7 @@ export default {
 .d-down {
   flex-shrink: 0;
   font-size: calc(10px * var(--fs-scale));
-  color: #f56c6c;
+  color: var(--danger);
 }
 
 .metrics {
@@ -685,7 +685,7 @@ export default {
   display: block;
   height: 100%;
   border-radius: 3px;
-  background: #409eff;
+  background: var(--accent);
   transition: width 0.3s;
 }
 

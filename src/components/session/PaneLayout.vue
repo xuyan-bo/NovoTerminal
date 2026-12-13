@@ -377,9 +377,9 @@ export default {
 }
 .dz {
   position: absolute;
-  border: 1px dashed var(--accent, #409eff);
-  background: var(--accent, #409eff);
-  border-radius: 6px;
+  border: 1px dashed var(--accent, #5b8cff);
+  background: var(--accent, #5b8cff);
+  border-radius: var(--r-ctl, 4px);
   opacity: 0.18;
 }
 .dz.hot {

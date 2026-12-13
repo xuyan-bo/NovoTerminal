@@ -228,15 +228,16 @@ export default {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--border, #2a3544);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   background: var(--bg-panel, #151b24);
+  box-shadow: var(--shadow-1);
   overflow: hidden;
   box-sizing: border-box;
 }
 .panel-head {
   padding: 8px;
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -255,8 +256,8 @@ export default {
 .path-icon-btn {
   width: 26px;
   height: 26px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   background: var(--bg-elevated);
   color: var(--text-2);
   display: inline-flex;
@@ -265,10 +266,13 @@ export default {
   cursor: pointer;
   flex-shrink: 0;
   padding: 0;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 .path-icon-btn:hover:not(:disabled) {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
 }
 .path-icon-btn:disabled {
   opacity: 0.5;
@@ -293,7 +297,7 @@ export default {
 }
 .file-head {
   color: var(--text-3);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-strong);
   flex: 0 0 auto;
 }
 .file-head span {
@@ -344,7 +348,7 @@ html.theme-light .file-body :deep(.el-loading-mask) {
 .file-row {
   cursor: default;
   color: var(--text-2);
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .file-row:not(.parent) {
   cursor: grab;

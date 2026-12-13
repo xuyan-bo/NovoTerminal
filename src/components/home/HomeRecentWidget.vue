@@ -144,13 +144,15 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 5px 6px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   min-width: 0;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
 
 .recent-item:hover {
   background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 
 .os-icon {
@@ -205,17 +207,18 @@ export default {
   flex-shrink: 0;
   padding: 0;
   margin: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   color: var(--text-2);
   cursor: pointer;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 
 .recent-connect-btn:not(:disabled):hover {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent-soft);
 }
 
@@ -228,8 +231,8 @@ export default {
 
 .recent-delete-btn:hover {
   color: var(--danger);
-  border-color: var(--danger);
-  background: rgba(245, 108, 108, 0.12);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .recent-connect-btn :deep(svg),

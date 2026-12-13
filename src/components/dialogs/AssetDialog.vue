@@ -715,9 +715,10 @@ export default {
   vertical-align: top;
   margin-right: 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 .icon-cell .slot {
   line-height: 0;
@@ -746,6 +747,7 @@ export default {
 }
 .icon-cell:hover:not(.disabled) {
   background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .icon-cell.on {
   border-color: var(--accent);
@@ -797,11 +799,11 @@ export default {
   padding: 0 8px;
   border: none;
   background: transparent;
-  color: var(--text-2, #9aa7b8);
+  color: var(--text-2);
   cursor: pointer;
 }
 .pass-reveal-btn:hover:not(:disabled) {
-  color: var(--accent, #409eff);
+  color: var(--accent);
 }
 .pass-reveal-btn:disabled {
   opacity: 0.5;

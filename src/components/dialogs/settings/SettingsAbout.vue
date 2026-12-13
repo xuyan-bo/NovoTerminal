@@ -121,15 +121,16 @@ export default {
 <style scoped>
 .about-hero {
   background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-1);
   padding: 22px 20px;
   text-align: center;
 }
 .about-logo {
   width: 52px;
   height: 52px;
-  border-radius: 12px;
+  border-radius: var(--r-panel);
   background: var(--accent-soft);
   display: flex;
   align-items: center;
@@ -144,7 +145,7 @@ export default {
   font-size: calc(18px * var(--fs-scale));
   font-weight: 600;
   letter-spacing: 0.3px;
-  font-family: Consolas, "JetBrains Mono", monospace;
+  font-family: var(--font-mono);
   color: var(--text);
 }
 .about-ver {
@@ -161,8 +162,9 @@ export default {
 }
 .about-card {
   background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-1);
   padding: 15px 18px;
   margin-top: 12px;
 }
@@ -208,7 +210,7 @@ export default {
   border-radius: 3px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
 }
 .about-link {
   display: inline-flex;

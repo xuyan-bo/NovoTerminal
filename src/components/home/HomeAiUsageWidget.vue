@@ -253,13 +253,16 @@ export default {
 
 .aiu-m {
   background: var(--bg-app);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: var(--r-panel);
   padding: 8px 10px;
   min-width: 0;
 }
 
 .aiu-m b {
   display: block;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: calc(17px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
@@ -341,7 +344,8 @@ export default {
   display: flex;
   gap: 2px;
   background: var(--bg-app);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: var(--r-ctl);
   padding: 2px;
   flex: none;
 }
@@ -352,7 +356,7 @@ export default {
   display: flex;
   align-items: stretch;
   gap: 4px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
 }
 
 .aiu-col {
@@ -416,21 +420,23 @@ export default {
 }
 
 .aiu-chip {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
   font-size: calc(11px * var(--fs-scale));
   padding: 2px 10px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   cursor: pointer;
   white-space: nowrap;
   flex: none;
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 
 .aiu-chip.on {
   background: var(--bg-panel);
   color: var(--text);
-  border: 1px solid var(--border);
+  border-color: color-mix(in srgb, var(--border) 85%, transparent);
 }
 
 .empty-tip {

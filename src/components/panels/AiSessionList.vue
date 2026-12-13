@@ -137,29 +137,32 @@ export default {
 <style scoped>
 /* 行级样式从历史弹窗搬进来：弹窗与侧栏共用同一套视觉 */
 .hist-empty { padding: 44px 0; text-align: center; font-size: calc(12px * var(--fs-scale)); color: var(--text-3); }
-.hist-group { padding: 12px 2px 6px; font-size: calc(10.5px * var(--fs-scale)); letter-spacing: 0.8px; color: var(--text-3); }
+/* 分组标签走等宽小字，只做位置提示，不做装饰 */
+.hist-group { padding: 13px 8px 5px; font-family: var(--font-mono); font-size: calc(10px * var(--fs-scale)); letter-spacing: 0.08em; color: var(--text-3); }
+/* 会话行去框：常态透明，悬停浅底，选中用左 2px 主色脊线 */
 .hist-row {
-  display: flex; align-items: center; gap: 10px; padding: 9px 10px;
-  border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px;
-  background: var(--bg-panel); cursor: pointer;
+  display: flex; align-items: center; gap: 10px; padding: 7px 8px;
+  border: none; border-radius: var(--r-ctl); margin-bottom: 2px;
+  background: transparent; cursor: pointer;
+  transition: background var(--dur-1) var(--ease);
 }
-.hist-row:hover { background: var(--bg-elevated); border-color: var(--border); }
-.hist-row.is-cur { background: var(--accent-soft); border-color: var(--accent); }
+.hist-row:hover { background: var(--bg-elevated); }
+.hist-row.is-cur { background: var(--bg-elevated); box-shadow: inset 2px 0 0 var(--accent); }
 .hist-ico {
-  width: 24px; height: 24px; flex: none; border-radius: 6px; background: var(--bg-hover); color: var(--text-3);
+  width: 24px; height: 24px; flex: none; border-radius: var(--r-ctl); background: transparent; color: var(--text-3);
   display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale));
 }
-.hist-row.is-cur .hist-ico { background: var(--accent); color: #fff; }
-/* 运行中：图标本身转圈，配色跟随主色；选中行是主色底、图标转白，未选中是主色图标转色 */
+.hist-row.is-cur .hist-ico { background: transparent; color: var(--accent); }
+/* 运行中：图标本身转圈，配色跟随主色；选中行不再刷主色底，图标保持主色 */
 .hist-ico.is-running { color: var(--accent); }
-.hist-row.is-cur .hist-ico.is-running { color: #fff; }
+.hist-row.is-cur .hist-ico.is-running { color: var(--accent); }
 .hist-ico.is-running svg { animation: hist-spin 0.9s linear infinite; }
 .hist-main { flex: 1; min-width: 0; }
 .hist-line { display: flex; align-items: center; gap: 7px; }
 .hist-name { font-size: calc(12.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hist-chip { font-size: calc(10px * var(--fs-scale)); padding: 1px 6px; border-radius: 999px; background: var(--bg-hover); color: var(--text-2); flex: none; }
+.hist-chip { font-size: calc(10px * var(--fs-scale)); padding: 1px 6px; border-radius: var(--r-pill); background: var(--bg-hover); color: var(--text-2); flex: none; }
 .hist-chip.is-cur { background: var(--accent); color: #fff; }
-.hist-chip.is-open { background: rgba(230, 162, 60, 0.16); color: var(--warning); }
+.hist-chip.is-open { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
 .hist-pin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--warning); }
 .hist-unread { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 @keyframes hist-spin { to { transform: rotate(360deg); } }
@@ -167,7 +170,7 @@ export default {
 .hist-yes,
 .hist-no {
   flex: none; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;
-  border: 1px solid var(--border); border-radius: 4px; background: var(--bg-panel); color: var(--text-2); cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent); border-radius: var(--r-ctl); background: var(--bg-panel); color: var(--text-2); cursor: pointer;
 }
 .hist-yes:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
 .hist-no:hover { background: var(--bg-hover); border-color: var(--text-3); color: var(--danger); }

@@ -595,32 +595,47 @@ export default {
 }
 .settings-nav {
   flex: none;
-  width: 148px;
-  padding-right: 10px;
-  border-right: 1px solid var(--border);
+  width: 180px;
+  padding-right: 12px;
+  border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 9px 12px;
-  margin-bottom: 4px;
+  height: 34px;
+  padding: 0 12px;
+  margin-bottom: 2px;
   background: none;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   color: var(--text-2);
   font-size: calc(13px * var(--fs-scale));
   text-align: left;
   cursor: pointer;
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 .nav-item:hover {
   background: var(--bg-hover);
+  color: var(--text);
 }
 .nav-item.on {
-  background: var(--bg-hover);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
+}
+/* 选中项靠左侧一条 2px 指示线定位，比整块底色更克制 */
+.nav-item.on::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
 }
 .settings-body {
   flex: 1;

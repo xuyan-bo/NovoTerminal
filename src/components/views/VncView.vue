@@ -527,21 +527,22 @@ export default {
   align-items: center;
   gap: 7.5px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg-panel, #151b24);
   flex: 0 0 auto;
   overflow: hidden;
 }
 .gear-icon-btn.is-danger {
-  color: #f56c6c;
-  border-color: rgba(245, 108, 108, 0.55);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
 }
 .gear-icon-btn.is-danger:hover:not(:disabled) {
-  color: #f56c6c;
-  border-color: #f56c6c;
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .vnc-meta {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2, #9aa7b8);
   flex: 1;
@@ -555,14 +556,14 @@ export default {
   white-space: nowrap;
 }
 .vnc-status.ready {
-  color: #67c23a;
+  color: var(--success);
 }
 .vnc-status.connecting {
-  color: #e6a23c;
+  color: var(--warning);
 }
 .vnc-status.error,
 .vnc-status.ended {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .vnc-screen {
   flex: 1;
@@ -587,21 +588,21 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(20, 28, 38, 0.92);
-  border: 1px solid var(--border, #2a3544);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-elevated-solid, var(--bg-elevated)) 92%, transparent);
+  border: 1px solid var(--border-strong);
   color: var(--text-2, #9aa7b8);
   font-size: calc(12px * var(--fs-scale));
   pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-2);
 }
 .fs-hint kbd {
   padding: 1px 7px;
-  border-radius: 4px;
-  background: #2a3544;
-  border: 1px solid #3a4657;
-  color: #d7dde8;
-  font-family: Consolas, monospace;
+  border-radius: var(--r-ctl);
+  background: var(--bg-hover);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  color: var(--text);
+  font-family: var(--font-mono);
   font-size: calc(11px * var(--fs-scale));
 }
 .fs-hint-enter-active,

@@ -406,8 +406,10 @@ export default {
   flex: none;
   width: 44px;
   text-align: right;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
+  font-variant-numeric: tabular-nums;
 }
 /* ---------- 个性化：背景预设 / 主题色共用同一套色块网格 ---------- */
 .swatch-grid {
@@ -426,19 +428,26 @@ export default {
   padding: 5px;
   background: none;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--r-ctl);
   color: var(--text-2);
   font-size: calc(11px * var(--fs-scale));
   cursor: pointer;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
-.swatch-cell:hover { background: var(--bg-hover); }
-.swatch-cell.on { border-color: var(--accent); color: var(--accent); }
+.swatch-cell:hover { background: var(--bg-hover); color: var(--text); }
+.swatch-cell.on {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .swatch {
   display: block;
   width: 100%;
   height: 26px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-1);
   overflow: hidden;
 }
 .swatch-inner {
@@ -501,19 +510,24 @@ export default {
   align-items: center;
   gap: 12px;
   padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
   color: var(--text-2);
   cursor: pointer;
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.term-item:hover { border-color: var(--text-3); }
+.term-item:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--text);
+}
 .term-item:focus-visible { border-color: var(--accent); }
 .term-item.on {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
   color: var(--text);
 }
 /* 缩略图底色用方案自身的背景色，色块是它的 16 个 ANSI 色（8 列两行） */
@@ -523,8 +537,8 @@ export default {
   grid-template-columns: repeat(8, 11px);
   gap: 2px;
   padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
 }
 .term-chip {
   display: block;
@@ -545,19 +559,21 @@ export default {
   flex: none;
   width: 26px;
   height: 26px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   color: var(--text-2);
   font-size: calc(14px * var(--fs-scale));
   cursor: pointer;
   outline: none;
-  transition: color 0.15s, border-color 0.15s;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 .term-edit:hover,
 .term-edit:focus-visible {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
 }
 .term-check {
   flex: none;

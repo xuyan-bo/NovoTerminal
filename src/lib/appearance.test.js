@@ -77,7 +77,7 @@ describe('自定义背景预设', () => {
   it('非法色值回落到默认底色而不是抛出', () => {
     const p = buildCustomPreset('not-a-color');
     expect(p.id).toBe('custom');
-    expect(p.bgApp).toBe('#151b23');
+    expect(p.bgApp).toBe('#151a20');
     expect(p.mode).toBe('dark');
   });
 
@@ -156,15 +156,15 @@ describe('applyAppearance', () => {
     expect(UI_OPACITY_MIN).toBe(0);
     expect(dom.vars.get('--bg-app')).toMatch(/, 0\)$/);
     // 浮层不跟随不透明度，始终给不透明底色
-    expect(dom.vars.get('--bg-app-solid')).toBe('#0f1419');
+    expect(dom.vars.get('--bg-app-solid')).toBe('#101418');
   });
 
   it('非法不透明度回落 1，非法主题色回落预设色', () => {
     const dom = fakeDom(false);
     const r = applyAppearance({ theme: 'dark', bgPreset: 'night', uiOpacity: 'abc', accentColor: 'red' });
     expect(dom.vars.get('--bg-app')).toMatch(/, 1\)$/);
-    expect(r.accent).toBe('#409eff');
-    expect(dom.vars.get('--el-color-primary')).toBe('#409eff');
+    expect(r.accent).toBe('#5b8cff');
+    expect(dom.vars.get('--el-color-primary')).toBe('#5b8cff');
   });
 
   it('自定义背景自己决定明暗，文本色跟着底色走', () => {
@@ -172,7 +172,7 @@ describe('applyAppearance', () => {
     const r = applyAppearance({ theme: 'dark', bgPreset: 'custom', bgCustom: '#ffffff' });
     expect(r.preset.id).toBe('custom');
     expect(r.preset.mode).toBe('light');
-    expect(dom.vars.get('--text')).toBe('#303133');
+    expect(dom.vars.get('--text')).toBe('#1b2430');
   });
 
   it('字体档位写成 CSS 变量，未知档位回落标准', () => {

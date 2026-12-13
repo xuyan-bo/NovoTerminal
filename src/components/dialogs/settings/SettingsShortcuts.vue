@@ -318,7 +318,7 @@ export default {
   align-items: center;
   gap: 10px;
   padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 .sc-search {
   max-width: 260px;
@@ -344,9 +344,10 @@ export default {
 .sc-group-count {
   min-width: 16px;
   padding: 0 5px;
-  border-radius: 8px;
+  border-radius: var(--r-pill);
   background: var(--bg-elevated);
   color: var(--text-3);
+  font-family: var(--font-mono);
   font-size: calc(10px * var(--fs-scale));
   line-height: 16px;
   text-align: center;
@@ -354,8 +355,8 @@ export default {
 .sc-group-scope {
   margin-left: auto;
   padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   color: var(--text-3);
   font-size: calc(10px * var(--fs-scale));
 }
@@ -364,19 +365,19 @@ export default {
   align-items: center;
   gap: 12px;
   padding: 7px 8px;
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   min-height: 44px;
 }
 .sc-row:hover {
   background: var(--bg-hover);
 }
 .sc-row.conflict-error {
-  background: rgba(245, 108, 108, 0.1);
-  box-shadow: inset 0 0 0 1px rgba(245, 108, 108, 0.5);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 50%, transparent);
 }
 .sc-row.conflict-warn {
-  background: rgba(230, 162, 60, 0.1);
-  box-shadow: inset 0 0 0 1px rgba(230, 162, 60, 0.42);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 42%, transparent);
 }
 .sc-main {
   flex: 1;
@@ -410,11 +411,12 @@ export default {
   padding: 2px 4px;
   background: none;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 .sc-key-btn:hover {
-  border-color: var(--border);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   background: var(--bg-elevated);
 }
 .sc-key-btn:disabled {
@@ -424,11 +426,11 @@ export default {
   min-width: 20px;
   padding: 2px 5px;
   background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   color: var(--text-2);
-  font-family: ui-monospace, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(11px * var(--fs-scale));
   line-height: 14px;
   text-align: center;

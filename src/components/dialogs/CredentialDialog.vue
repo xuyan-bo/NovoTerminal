@@ -588,7 +588,7 @@ export default {
   height: 26px;
   min-width: 26px;
   padding: 0;
-  border-radius: 7px;
+  border-radius: var(--r-ctl);
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--text-2);
@@ -612,7 +612,7 @@ export default {
 }
 .el-button.ibtn.is-del:hover,
 .el-button.ibtn.is-del:focus {
-  background: rgba(245, 108, 108, 0.15);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
   border-color: var(--danger);
   color: var(--danger);
 }
@@ -639,16 +639,14 @@ export default {
   gap: 12px;
   padding: 10px 12px;
   background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  transition: border-color 0.18s, box-shadow 0.18s;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-1);
+  transition: border-color var(--dur-2) var(--ease), box-shadow var(--dur-2) var(--ease);
 }
 .cred-card:hover {
-  border-color: var(--accent);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
-}
-html.theme-light .cred-card:hover {
-  box-shadow: 0 4px 14px rgba(31, 45, 61, 0.1);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: var(--shadow-2);
 }
 .cred-card.is-dragging {
   opacity: 0.42;
@@ -687,7 +685,7 @@ html.theme-light .cred-card:hover {
 .kind-ico {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--r-ctl);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -696,7 +694,7 @@ html.theme-light .cred-card:hover {
   color: var(--accent);
 }
 .kind-ico.is-key {
-  background: rgba(103, 194, 58, 0.14);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
   color: var(--success);
 }
 /* 基础外观与 cred-kind-* 配色在全局 main.css（下拉选项 teleport 到 body，只能全局），这里只补卡片内布局 */
@@ -798,17 +796,14 @@ html.theme-light .cred-card:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+  background: var(--bg-elevated-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-3);
 }
 .card-confirm.is-up {
   top: auto;
   bottom: calc(100% + 6px);
-}
-html.theme-light .card-confirm {
-  box-shadow: 0 10px 26px rgba(31, 45, 61, 0.16);
 }
 .card-confirm .confirm-text {
   flex: 1;

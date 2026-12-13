@@ -344,8 +344,9 @@ export default {
 .asset-box {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-1);
   /* 六行资产起步，增删不会让弹窗跳动；再多就在框里滚 */
   min-height: 288px;
   max-height: 440px;
@@ -358,7 +359,7 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg-panel);
   cursor: grab;
   /* 超出上限时整行滚动，不能被 flex 压扁 */
@@ -376,7 +377,7 @@ export default {
 
 /* 行尾也画线：列表比框短时，最后一行下面还有一块空白，没有这条线看着像被截断 */
 .asset-row:last-child {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 
 .asset-row:hover {
@@ -436,6 +437,8 @@ export default {
 .row-host {
   font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-3);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -450,7 +453,7 @@ export default {
   flex-shrink: 0;
   padding: 0;
   border: none;
-  border-radius: 5px;
+  border-radius: var(--r-ctl);
   background: transparent;
   color: var(--text-3);
   cursor: pointer;
@@ -495,6 +498,8 @@ export default {
 .p-host {
   color: var(--text-3);
   font-size: calc(11px * var(--fs-scale));
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .empty-tip {

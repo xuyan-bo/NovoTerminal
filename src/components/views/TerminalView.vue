@@ -1738,21 +1738,21 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated-solid, var(--bg-elevated));
+  border: 1px solid var(--border-strong);
   color: var(--text-2);
   font-size: calc(12px * var(--fs-scale));
   pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-2);
 }
 .fs-hint kbd {
   padding: 1px 7px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   background: var(--bg-hover);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   color: var(--text);
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(11px * var(--fs-scale));
 }
 .fs-hint-enter-active,
@@ -1769,7 +1769,7 @@ export default {
   align-items: center;
   gap: 7.5px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg-panel, #151b24);
   flex: 0 0 auto;
   overflow: hidden;
@@ -1779,15 +1779,16 @@ export default {
   margin-left: 0;
 }
 .gear-icon-btn.is-danger {
-  color: #f56c6c;
-  border-color: rgba(245, 108, 108, 0.55);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
 }
 .gear-icon-btn.is-danger:hover:not(:disabled) {
-  color: #f56c6c;
-  border-color: #f56c6c;
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .ssh-meta {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2, #9aa7b8);
   flex: 1;
@@ -1801,14 +1802,14 @@ export default {
   white-space: nowrap;
 }
 .ssh-status.ready {
-  color: #67c23a;
+  color: var(--success);
 }
 .ssh-status.connecting {
-  color: #e6a23c;
+  color: var(--warning);
 }
 .ssh-status.error,
 .ssh-status.ended {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .ssh-term {
   flex: 1;
@@ -1848,7 +1849,7 @@ export default {
   flex: 0 0 6px;
   cursor: col-resize;
   background: var(--bg-panel, #151b23);
-  border-right: 1px solid var(--border, #2a3544);
+  border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1860,9 +1861,9 @@ export default {
 .monitor-splitter .grip {
   width: 2px;
   height: 26px;
-  border-radius: 1px;
-  background: var(--border, #2a3544);
-  transition: background 0.15s ease;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: background var(--dur-1) var(--ease);
 }
 /* Semicircular monitor toggle: flat edge flush with the terminal's right side, bulges left */
 .monitor-toggle {
@@ -1874,10 +1875,10 @@ export default {
   height: 44px;
   /* 左侧圆弧吃掉视觉空间，图标略向右偏才在 D 形里显居中 */
   padding: 0 0 0 5px;
-  border: 1px solid var(--border, #2a3544);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   border-right: none;
   border-radius: 22px 0 0 22px;
-  background: rgba(21, 27, 35, 0.55);
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
   backdrop-filter: blur(2px);
   color: var(--accent, #409eff);
   font-size: calc(15px * var(--fs-scale));
@@ -1886,18 +1887,18 @@ export default {
   justify-content: center;
   cursor: pointer;
   opacity: 0.55;
-  transition: opacity 0.18s ease, background 0.18s ease;
+  transition: opacity var(--dur-2) var(--ease), background var(--dur-2) var(--ease);
 }
 .monitor-toggle:focus {
   outline: none;
 }
 .monitor-toggle:hover {
   opacity: 1;
-  background: rgba(28, 36, 48, 0.9);
+  background: var(--bg-elevated-solid, var(--bg-elevated));
 }
 .monitor-toggle.active {
   opacity: 1;
-  background: var(--bg-elevated, #1c2430);
+  background: var(--bg-elevated-solid, var(--bg-elevated));
   color: var(--text, #e6edf3);
 }
 /* AI 半圆沿用监控半圆的尺寸与悬停语义，只是贴在它下面 */
@@ -1929,7 +1930,7 @@ export default {
   min-width: 13px;
   height: 13px;
   padding: 0 3px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--danger, #f56c6c);
   color: #fff;
   font-size: calc(9px * var(--fs-scale));
@@ -1954,8 +1955,8 @@ export default {
   flex: 0 0 5px;
   cursor: row-resize;
   background: var(--bg-panel, #151b23);
-  border-top: 1px solid var(--border, #2a3544);
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1963,9 +1964,9 @@ export default {
 .side-hsplit i {
   width: 26px;
   height: 2px;
-  border-radius: 1px;
-  background: var(--border, #2a3544);
-  transition: background 0.15s ease;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: background var(--dur-1) var(--ease);
 }
 .side-hsplit:hover i {
   background: var(--accent, #409eff);
@@ -2007,10 +2008,10 @@ export default {
   gap: 4px;
   height: 30px;
   padding: 0 6px;
-  background: var(--bg-elevated, #1c2430);
-  border: 1px solid var(--border, #2a3544);
-  border-radius: 4px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  background: var(--bg-elevated-solid, var(--bg-elevated));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-2);
 }
 .find-input {
   box-sizing: border-box;
@@ -2018,22 +2019,24 @@ export default {
   height: 22px;
   padding: 0 6px;
   background: transparent;
-  border: 1px solid var(--border, #2a3544);
-  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   color: var(--text, #e6edf3);
   font-size: calc(12px * var(--fs-scale));
   outline: none;
 }
 .find-input:focus {
-  border-color: var(--accent, #409eff);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .find-input.no-match {
-  border-color: var(--danger, #f56c6c);
+  border-color: color-mix(in srgb, var(--danger) 65%, var(--border));
 }
 .find-count {
   min-width: 52px;
   text-align: center;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
+  font-variant-numeric: tabular-nums;
   color: var(--text-3, #5c6b80);
   user-select: none;
 }
@@ -2049,7 +2052,7 @@ export default {
   padding: 0;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--r-ctl);
   color: var(--text-2, #8b9bb0);
   font-size: calc(12px * var(--fs-scale));
   cursor: pointer;
@@ -2062,12 +2065,12 @@ export default {
 .find-btn.active {
   color: var(--accent, #409eff);
   background: var(--accent-soft, rgba(64, 158, 255, 0.15));
-  border-color: var(--accent, #409eff);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .find-sep {
   width: 1px;
   height: 16px;
-  background: var(--border, #2a3544);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
   margin: 0 2px;
 }
 </style>

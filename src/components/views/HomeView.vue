@@ -440,9 +440,10 @@ export default {
   gap: 8px;
   margin: 0 0 12px;
   padding: 6px 10px 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   background: var(--bg-panel);
+  box-shadow: var(--shadow-1);
 }
 
 .dash-toolbar .sp {
@@ -508,21 +509,18 @@ export default {
 .hd-card {
   position: absolute;
   background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-1);
   min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: box-shadow 0.15s;
+  transition: box-shadow var(--dur-2) var(--ease);
 }
 
 .hd-card:hover {
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
-}
-
-:global(html.theme-light) .hd-card:hover {
-  box-shadow: 0 2px 10px rgba(31, 41, 55, 0.1);
+  box-shadow: var(--shadow-2);
 }
 
 /* 编辑态才给位置做过渡：非编辑时窗口缩放不该让卡片追着跑 */
@@ -531,11 +529,11 @@ export default {
   border-color: var(--accent);
   transition: left 0.16s cubic-bezier(0.22, 0.61, 0.36, 1), top 0.16s cubic-bezier(0.22, 0.61, 0.36, 1),
     width 0.16s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.16s cubic-bezier(0.22, 0.61, 0.36, 1),
-    box-shadow 0.15s;
+    box-shadow var(--dur-2) var(--ease);
 }
 
 .hd-card.is-held {
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--shadow-3);
 }
 
 /* 落点占位：拖动时卡片跟手，真正的位置由这块虚线框表示 */
@@ -543,7 +541,7 @@ export default {
   position: absolute;
   z-index: 1;
   border: 1px dashed var(--accent);
-  border-radius: 10px;
+  border-radius: var(--r-panel);
   background: var(--accent-soft);
   pointer-events: none;
 }
@@ -586,18 +584,20 @@ export default {
   width: 24px;
   height: 24px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   color: var(--text-3);
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 0.15s, border-color 0.15s;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 
 .hd-gear:hover {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
 }
 
 .del-btn {
@@ -607,16 +607,19 @@ export default {
   width: 24px;
   height: 24px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   color: var(--text-3);
   cursor: pointer;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 
 .del-btn:hover {
   color: var(--danger);
-  border-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .grip {
@@ -698,16 +701,17 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   padding: 11px 13px;
   margin-bottom: 9px;
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
 .cat-item:hover {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
 }
 
 .cat-item.placed {
@@ -722,8 +726,8 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-elevated);
   color: var(--text-2);
   font-size: calc(15px * var(--fs-scale));

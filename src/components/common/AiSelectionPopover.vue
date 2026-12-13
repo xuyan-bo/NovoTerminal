@@ -199,10 +199,10 @@ export default {
   z-index: 3200;
   display: flex;
   flex-direction: column;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  background: var(--bg-elevated-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-3);
   animation: ai-sel-in 0.16s ease-out;
 }
 @keyframes ai-sel-in {
@@ -216,8 +216,8 @@ export default {
   gap: 8px;
   padding: 10px 12px;
   background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
-  border-radius: 12px 12px 0 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--r-panel) var(--r-panel) 0 0;
   cursor: grab;
   user-select: none;
 }
@@ -225,9 +225,9 @@ export default {
 .ai-sel-logo {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: var(--r-ctl);
   flex: 0 0 auto;
-  background: linear-gradient(135deg, var(--accent-soft), var(--think-soft));
+  background: var(--accent-soft);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -255,7 +255,7 @@ export default {
   border-left: 2px solid var(--think);
   background: var(--bg-panel);
   border-radius: 0 6px 6px 0;
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: var(--font-mono);
   font-size: calc(11px * var(--fs-scale));
   line-height: 1.6;
   color: var(--text-2);

@@ -170,22 +170,22 @@ export default {
 .md-quote {
   margin: 0 0 6px;
   padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--border);
+  border-left: 2px solid color-mix(in srgb, var(--border) 90%, transparent);
   color: var(--text-2);
   line-height: 1.7;
 }
 .md-hr {
   border: none;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   margin: 8px 0;
 }
 .md-code {
   margin: 0 0 7px;
   padding: 7px 9px;
   background: var(--bg-app);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  font-family: Consolas, "Courier New", monospace;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
+  font-family: var(--font-mono);
   font-size: calc(11.5px * var(--fs-scale));
   line-height: 1.6;
   white-space: pre;
@@ -215,12 +215,13 @@ export default {
 .md-table th,
 .md-table td {
   padding: 3px 7px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
   text-align: left;
   word-break: break-word;
 }
 .md-table th {
   background: var(--bg-app);
+  border-bottom-color: var(--border-strong);
   font-weight: 700;
   color: var(--text-2);
 }
@@ -248,12 +249,12 @@ export default {
   color: var(--text-2);
 }
 .md code.md-i-code {
-  font-family: Consolas, "Courier New", monospace;
+  font-family: var(--font-mono);
   font-size: calc(11.5px * var(--fs-scale));
   padding: 0 4px;
-  border-radius: 3px;
+  border-radius: var(--r-ctl);
   background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   white-space: pre-wrap;
 }
 .md a.md-link {

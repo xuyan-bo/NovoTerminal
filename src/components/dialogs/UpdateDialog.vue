@@ -175,12 +175,12 @@ export default {
 }
 .update-badge {
   padding: 3px 12px;
-  border-radius: 10px;
+  border-radius: var(--r-pill);
   background: var(--success);
   color: #fff;
   font-weight: 700;
   letter-spacing: 0.2px;
-  box-shadow: 0 0 0 3px rgba(103, 194, 58, 0.18);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent);
 }
 .update-current {
   color: var(--text-3);
@@ -193,8 +193,8 @@ export default {
 .update-notes {
   max-height: 240px;
   padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-elevated);
   color: var(--text);
   line-height: 1.6;

@@ -132,8 +132,8 @@ export default {
 .methods-block {
   width: 100%;
   background: var(--bg-app);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   padding: 12px;
 }
 /* 全局 .method-row 的首列是勾选框留下的 auto，这里名称列要吃满剩余宽度 */
@@ -177,8 +177,8 @@ export default {
   width: 24px;
   height: 24px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   color: var(--text-2);
   cursor: pointer;
@@ -186,15 +186,17 @@ export default {
 }
 .gear-icon-btn:hover:not(:disabled) {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--accent-soft);
 }
 .gear-icon-btn.danger:hover:not(:disabled) {
   color: var(--danger);
-  border-color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .gear-icon-btn.customized {
   color: var(--accent);
-  border-color: rgba(64, 158, 255, 0.55);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .gear-icon-btn:disabled {
   opacity: 0.4;

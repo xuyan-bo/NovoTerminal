@@ -42,11 +42,11 @@ const LOAD_AHEAD = 48;
 
 function classify(entry, tr) {
   const msg = String(entry.message || '').toLowerCase();
-  if (entry.source === 'sftp') return { act: tr('home.w.aXfer'), actBg: '#409eff', color: '#409eff' };
-  if (msg.includes('failed') || msg.includes('error')) return { act: tr('home.w.aFail'), actBg: '#f59e0b', color: '#f59e0b' };
-  if (msg.includes('connected')) return { act: tr('home.w.aConn'), actBg: '#34d399', color: '#34d399' };
+  if (entry.source === 'sftp') return { act: tr('home.w.aXfer'), actBg: 'var(--accent)', color: 'var(--accent)' };
+  if (msg.includes('failed') || msg.includes('error')) return { act: tr('home.w.aFail'), actBg: 'var(--warning)', color: 'var(--warning)' };
+  if (msg.includes('connected')) return { act: tr('home.w.aConn'), actBg: 'var(--success)', color: 'var(--success)' };
   if (msg.includes('disconnected') || msg.includes('closed') || msg.includes('stopped')) {
-    return { act: tr('home.w.aClose'), actBg: '#909399', color: '#909399' };
+    return { act: tr('home.w.aClose'), actBg: 'var(--text-3)', color: 'var(--text-3)' };
   }
   return null;
 }
@@ -231,8 +231,8 @@ export default {
         text: r.name || r.host || r.id,
         detail: [r.host, r.port].filter(Boolean).join(':'),
         act: this.$t('home.w.aConn'),
-        actBg: '#34d399',
-        color: '#34d399',
+        actBg: 'var(--success)',
+        color: 'var(--success)',
       }));
     },
   },

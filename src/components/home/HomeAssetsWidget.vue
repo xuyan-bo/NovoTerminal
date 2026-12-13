@@ -154,19 +154,17 @@ export default {
     iconSvg(icon) {
       return assetIcon(icon);
     },
-    isLight() {
-      return (
-        typeof document !== 'undefined' &&
-        (document.documentElement.classList.contains('theme-light') ||
-          (document.getElementById('app') && document.getElementById('app').classList.contains('theme-light')))
-      );
-    },
     themeTokens() {
-      const light = this.isLight();
+      // 图表颜色直接从当前生效的 CSS 变量读，预设/主题色/深浅切换都自动跟随，不再写死两套值
+      const cs = getComputedStyle(document.documentElement);
+      const read = (name, fallback) => (cs.getPropertyValue(name) || '').trim() || fallback;
       return {
-        text: light ? '#303133' : '#e6edf3',
-        text3: light ? '#909399' : '#5c6b80',
-        track: light ? 'rgba(144,147,153,0.2)' : 'rgba(148,163,184,0.18)',
+        text: read('--text', '#e8eef6'),
+        text3: read('--text-3', '#67748a'),
+        track: read('--bg-hover', 'rgba(148, 163, 184, 0.18)'),
+        panel: read('--bg-elevated-solid', '#1b222b'),
+        border: read('--border', '#262d36'),
+        mono: '"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace',
       };
     },
     initPie() {
@@ -231,8 +229,8 @@ export default {
             backgroundColor: 'transparent',
             tooltip: {
               trigger: 'item',
-              backgroundColor: th.text === '#303133' ? '#fff' : '#1c2430',
-              borderColor: th.text === '#303133' ? '#dcdfe6' : '#2a3544',
+              backgroundColor: th.panel,
+              borderColor: th.border,
               textStyle: { color: th.text, fontSize: 12 },
               formatter(p) {
                 if (!total) return '—';
@@ -255,7 +253,7 @@ export default {
                       fontSize: 18,
                       fontWeight: 700,
                       color: th.text,
-                      fontFamily: 'Consolas, monospace',
+                      fontFamily: th.mono,
                       lineHeight: 22,
                     },
                     b: { fontSize: 10, color: th.text3, lineHeight: 14 },
@@ -302,7 +300,7 @@ export default {
   font-size: calc(28px * var(--fs-scale));
   font-weight: 700;
   color: var(--text);
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   line-height: 1.1;
 }
 
@@ -331,8 +329,8 @@ export default {
   align-items: center;
   gap: 4px;
   padding: 3px 7px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: var(--r-pill);
   font-size: calc(10.5px * var(--fs-scale));
   color: var(--text-2);
   white-space: nowrap;
@@ -358,7 +356,7 @@ export default {
 .type-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: 1px;
   flex-shrink: 0;
 }
 

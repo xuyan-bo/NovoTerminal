@@ -1018,12 +1018,18 @@ export default {
 /* 需要横排的单选组：命令审批级别，窄窗口下也不折行 */
 .el-radio-group.radio-row { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 20px; }
 .el-radio-group.radio-row .el-radio { margin-right: 0; white-space: nowrap; }
-.mono { font-family: Consolas, "Courier New", monospace; }
+.mono { font-family: var(--font-mono); }
 .svc-list { display: flex; flex-direction: column; gap: 10px; width: 100%; min-width: 0; }
 /* 卡片要撑满整列，末尾的「添加服务商」按钮只按内容宽 */
 .svc-list > .el-button { align-self: flex-start; }
-.svc-card { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-.svc-card.is-bad { border-color: var(--danger); }
+.svc-card {
+  background: var(--bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-1);
+  padding: 10px 12px;
+}
+.svc-card.is-bad { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
 .svc-top { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
 .svc-name { max-width: 150px; flex: none; }
 .svc-ops { margin-left: auto; display: flex; align-items: center; flex: none; gap: 6px; }
@@ -1046,7 +1052,7 @@ export default {
 .svc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .svc-field > span { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
 .svc-warn { color: var(--warning); }
-.svc-models { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.svc-models { margin-top: 10px; padding-top: 8px; border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent); }
 .svc-models-head { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); margin-bottom: 2px; }
 .svc-models-head .el-button.head-plus { padding: 0; height: 18px; font-size: calc(13px * var(--fs-scale)); color: var(--accent); }
 /* 模型行列宽：拖拽柄 / ID / 别名 / 操作 */
@@ -1077,16 +1083,16 @@ export default {
 }
 .model-row.drop-before::before { top: 0; }
 .model-row.drop-after::after { bottom: 0; }
-.model-id { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-id { color: var(--text); font-family: var(--font-mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-alias { color: var(--text-2); font-size: calc(11.5px * var(--fs-scale)); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 操作列四颗图标钮统一尺寸与间距，整组在列内居中；星星与其他按钮同规格 */
 .model-ops { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
 .model-op { width: 20px; height: 20px; margin: 0; padding: 0; font-size: calc(15px * var(--fs-scale)); color: var(--text-3); }
 .model-op :deep(.el-icon) { font-size: calc(15px * var(--fs-scale)); }
-.model-star.on { color: #e6a23c; }
+.model-star.on { color: var(--warning); }
 /* hover 规则要压过 .model-op 的基础色，统一提亮；删除用警示色提示不可逆 */
 .model-op:hover, .model-star:hover { color: var(--accent); }
-.model-star.on, .model-star.on:hover { color: #e6a23c; }
+.model-star.on, .model-star.on:hover { color: var(--warning); }
 .model-op.model-del:hover { color: var(--danger); }
 .model-empty { font-size: calc(11.5px * var(--fs-scale)); color: var(--text-3); padding: 2px 0 4px; }
 .model-add { margin-top: 4px; }
@@ -1109,8 +1115,8 @@ export default {
 .model-round :deep(.el-icon) { font-size: calc(13px * var(--fs-scale)); }
 .model-round.is-ok { color: var(--success); }
 .model-round.is-no { color: var(--danger); }
-.model-round.is-ok:hover { background: rgba(103, 194, 58, 0.16); }
-.model-round.is-no:hover { background: rgba(245, 108, 108, 0.16); }
+.model-round.is-ok:hover { background: color-mix(in srgb, var(--success) 16%, transparent); }
+.model-round.is-no:hover { background: color-mix(in srgb, var(--danger) 16%, transparent); }
 /* 三种状态共用固定高度：加载时不会只有一行、结果回来也不会突然撑开弹窗 */
 .pick-stage { height: 320px; display: flex; flex-direction: column; }
 .pick-head { margin-bottom: 8px; }
@@ -1139,7 +1145,7 @@ export default {
 .pick-row.added { opacity: 0.55; }
 .pick-row :deep(.el-checkbox) { margin-right: 0; }
 .pick-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.pick-id { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-id { color: var(--text); font-family: var(--font-mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-added { font-size: calc(10px * var(--fs-scale)); color: var(--text-3); flex: none; }
 .pick-state { font-size: calc(12px * var(--fs-scale)); color: var(--text-3); padding: 10px 0; }
 .pick-state.bad { color: var(--danger); }
