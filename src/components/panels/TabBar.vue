@@ -11,7 +11,7 @@
       :aria-label="$t('tab.toggleTree')"
       :title="$t('tab.toggleTree')"
       @click="$emit('toggle-tree')"
-    ><el-icon><Expand v-if="treeHidden" /><Fold v-else /></el-icon></button>
+    ><svg-icon name="sidebar" size="1em" /></button>
     <button
       v-show="tabOverflow"
       class="tab-arrow"
