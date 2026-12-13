@@ -20,4 +20,6 @@ generated-*.png
 !/scripts/mock-telnet-server.js
 # local agent memory / project-local tool data, keep out of the repo
 .workbuddy/
+# third-party reference repos (cloned locally for reading only, no deps installed)
+/references/
 
