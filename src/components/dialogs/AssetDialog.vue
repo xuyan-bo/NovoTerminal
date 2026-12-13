@@ -49,6 +49,12 @@
           @change="onFolderChange"
         />
       </el-form-item>
+      <el-form-item :label="$t('asset.aiAccess')">
+        <el-radio-group v-model="form.aiAccess">
+          <el-radio value="allow">{{ $t('asset.aiAllow') }}</el-radio>
+          <el-radio value="deny">{{ $t('asset.aiDeny') }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
       <el-form-item :label="$t('asset.host')" prop="host">
         <el-input v-model="form.host" :placeholder="$t('asset.hostPh')" clearable />
       </el-form-item>
@@ -98,12 +104,6 @@
       <el-form-item :label="$t('asset.note')" prop="note">
         <el-input v-model="form.note" type="textarea" :rows="2" />
       </el-form-item>
-      <el-form-item :label="$t('asset.aiAccess')">
-        <el-radio-group v-model="form.aiAccess">
-          <el-radio value="allow">{{ $t('asset.aiAllow') }}</el-radio>
-          <el-radio value="deny">{{ $t('asset.aiDeny') }}</el-radio>
-        </el-radio-group>
-      </el-form-item>
       <el-divider content-position="left" class="section-divider">{{ $t('asset.methods') }}</el-divider>
       <el-form-item label="" label-width="0" prop="methods" class="methods-item">
         <MethodConfig
@@ -123,7 +123,6 @@
     </el-form>
 
     <template #footer>
-      <span style="float:left;color:var(--text-3);font-size: calc(11px * var(--fs-scale));line-height:28px" v-if="!isView">{{ summary }}</span>
       <el-button @click="visible = false">
         {{ isView ? $t('settings.close') : $t('settings.cancel') }}
       </el-button>
@@ -147,7 +146,7 @@ import {
   openMethodAuth,
 } from '../../store';
 import { ASSET_ICONS, assetIcon } from '../../constants';
-import { getProtocol, protocolLabel } from '../../protocols';
+import { getProtocol } from '../../protocols';
 import { cascaderOptions, folderIdPath } from '../../lib/assetTree';
 import { t } from '../../i18n';
 import MethodConfig from '../common/MethodConfig.vue';
@@ -374,12 +373,6 @@ export default {
       const hit = this.credentials.find((c) => c.id === this.form.auth.credentialId);
       return hit ? hit.kind : '';
     },
-    summary() {
-      const on = Object.keys(this.draft).map((id) => `${protocolLabel(id)}:${this.draft[id].port}`);
-      return `${this.iconName(this.form.icon)} · ${this.form.host || '?'} · ${
-        on.join(' | ') || t('asset.notEnabled')
-      }`;
-    },
     methodAdvancedResult() {
       return store.methodAdvancedResult;
     },
@@ -410,10 +403,6 @@ export default {
     },
   },
   methods: {
-    iconName(id) {
-      const hit = this.icons.find((ic) => ic.id === id);
-      return hit ? t(hit.nameKey) : '';
-    },
     iconSvg(id) {
       return assetIcon(id);
     },

@@ -9,6 +9,7 @@ const { packBackup, unpackBackup, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = 
 const { isPrivateKeyUsable } = require('../ssh/connection');
 const { verifySystemAuth } = require('../auth/systemAuth');
 const { CREDENTIAL_SECRET_MAX, cleanSettings } = require('../store/assetStore');
+const { applyProxy, systemProxyText, testProxy } = require('../proxy');
 
 module.exports = function registerStoreIpc(ctx) {
   const {
@@ -123,7 +124,7 @@ module.exports = function registerStoreIpc(ctx) {
     const s = store.getSettings();
     return isMainWindow(sender) ? s : withoutAiKeys(s);
   }, true);
-  handle('store:update-settings', (sender, patch) => {
+  handle('store:update-settings', async (sender, patch) => {
     // AI、外观、快捷键等字段统一收敛，与备份还原共用同一道边界
     const clean = cleanSettings(patch);
     // 存储位置只经 app:browse-data-path 走 switchDataPath 生效，那里会一起搬日志与 AI 会话；
@@ -143,6 +144,12 @@ module.exports = function registerStoreIpc(ctx) {
     if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();
     if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
+    // 代理是全局出口：改完立刻重设 defaultSession，更新/搜索/联网下载一起换路由
+    if ('network' in clean) {
+      await applyProxy(clean.network).catch((e) => {
+        logger.warn('settings', 'proxy apply failed', { code: e.code, message: e.message });
+      });
+    }
     rebuildTrayMenu();
     // 落盘后按设置值广播一次，已打开的子窗口才会跟着换（预览是临时的，这条才是永久生效）
     if ('theme' in clean || 'bgPreset' in clean || 'bgCustom' in clean || 'accentColor' in clean
@@ -215,6 +222,10 @@ module.exports = function registerStoreIpc(ctx) {
     const summary = restoreBackup({ store, entries: parsed.entries });
     logStore.setTotalBytes(clampedLogTotalMb(store.getSettings().logTotalMb) * MB);
     applyZoom();
+    // 备份里带着代理配置：还原后同样要重设出口，否则新配置要等下次重启才生效
+    await applyProxy(store.getSettings().network).catch((e) => {
+      logger.warn('settings', 'proxy apply failed after restore', { code: e.code, message: e.message });
+    });
     rebuildTrayMenu();
     // 备份里带着主题，导入后已打开的窗口也要跟着换
     publishTheme();
@@ -228,6 +239,26 @@ module.exports = function registerStoreIpc(ctx) {
     });
     return { ok: true, summary, manifest: parsed.manifest };
   }, true);
+  /** 设置页「系统」档要展示当前系统代理；直连时回空串，由界面说「未检测到」 */
+  handle('net:proxy-status', async () => {
+    const settings = store.getSettings();
+    return { system: await systemProxyText(), network: settings.network };
+  }, true);
+
+  /**
+   * 「测试连接」：拿设置页当前的草稿在临时 session 上试，不改全局出口。
+   * network 走与保存同一道收敛，脏值按系统代理测。
+   */
+  handle('net:proxy-test', async (sender, network) => {
+    try {
+      const r = await testProxy(network);
+      return { ok: true, status: r.status, reachable: r.ok };
+    } catch (e) {
+      logger.info('settings', 'proxy test failed', { code: e.code, message: String(e.message || '').slice(0, 200) });
+      return { ok: false, code: e.code || 'PROXY_TEST_FAILED', message: e.message || 'request failed' };
+    }
+  }, true);
+
   /** 设置里的「文件编辑器」浏览：只允许挑可执行程序，选到别的当场拒绝，不回路径。 */
   handle('app:browse-file-editor', async () => {
     const en = store.getSettings().lang === 'en';

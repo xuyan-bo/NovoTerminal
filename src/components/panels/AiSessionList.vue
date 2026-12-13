@@ -12,20 +12,26 @@
         v-for="s in group.items"
         :key="s.id"
         class="hist-row"
-        :class="{ 'is-cur': s.id === activeId || s.isLive, 'is-edit': s.id === editingId, 'is-pinned': !!s.pinned }"
+        :class="{ 'is-cur': !!s.isCur, 'is-edit': s.id === editingId, 'is-pinned': !!s.pinned }"
         :title="compact ? (s.title || $t('ai.untitled')) : ''"
         @click="compact && s.id !== editingId && $emit('load', s)"
         @contextmenu.prevent="compact && !s.isLive && $emit('menu', s, $event)"
       >
-        <el-icon class="hist-ico" :class="{ 'is-running': s.isLive || s.running }" :title="(s.isLive || s.running) ? $t('ai.runningTip') : ''">
-          <Loading v-if="s.isLive || s.running" />
+        <el-icon
+          class="hist-ico"
+          :class="{ 'is-running': s.running && !s.waiting && !s.failed, 'is-waiting': s.waiting, 'is-failed': !s.waiting && !s.running && s.failed }"
+          :title="s.waiting ? $t('ai.waitingTip') : (s.running ? $t('ai.runningTip') : (!s.waiting && s.failed ? $t('ai.failedTip') : ''))"
+        >
+          <Loading v-if="s.running && !s.waiting" />
+          <Bell v-else-if="s.waiting" />
+          <CircleCloseFilled v-else-if="s.failed" />
           <ChatLineRound v-else />
         </el-icon>
         <div class="hist-main">
           <div class="hist-line">
             <el-icon v-if="s.pinned" class="hist-pin" :title="$t('ai.menuPin')"><Top /></el-icon>
             <span v-if="s.id !== editingId" class="hist-name">{{ s.title || $t('ai.untitled') }}</span>
-            <template v-if="!compact && s.id === activeId">
+            <template v-if="!compact && s.isCur">
               <span class="hist-chip is-cur">{{ $t('ai.histCurrent') }}</span>
             </template>
             <template v-if="!compact && s.isLive">
@@ -56,7 +62,7 @@
         <span v-if="s.unread && !s.isLive && !s.running" class="hist-unread" :title="$t('ai.unreadTip')"></span>
         <div v-if="!compact" class="hist-acts">
           <el-button type="primary" plain @click="$emit('load', s)">
-            {{ s.isLive || s.id === activeId ? $t('ai.histBack') : $t('ai.histLoad') }}
+            {{ s.isCur ? $t('ai.histBack') : $t('ai.histLoad') }}
           </el-button>
           <el-button icon="EditPen" :title="$t('ai.histRename')" @click="$emit('rename', s)" />
           <el-popconfirm
@@ -84,11 +90,9 @@ import { pad2 } from '../../lib/aiSession';
 export default {
   name: 'AiSessionList',
   props: {
-    /** 分好组的会话行（父组件的 historyGroups） */
+    /** 分好组的会话行（父组件的 historyGroups）；「当前会话」由行上的 isCur 标记，不在子组件里推导 */
     groups: { type: Array, default: () => [] },
     loading: { type: Boolean, default: false },
-    /** 当前会话的落盘 id（isLive 行永远视为当前） */
-    activeId: { type: String, default: '' },
     editingId: { type: String, default: '' },
     editingTitle: { type: String, default: '' },
     /** 空态文案由父组件给（区分「没有会话」和「搜索无结果」） */
@@ -157,6 +161,9 @@ export default {
 .hist-ico.is-running { color: var(--accent); }
 .hist-row.is-cur .hist-ico.is-running { color: var(--accent); }
 .hist-ico.is-running svg { animation: hist-spin 0.9s linear infinite; }
+/* 等用户回话：提醒色 + 铃铛，不转圈；上一轮失败：异常色，一眼能区分「在跑/等你/挂了」 */
+.hist-ico.is-waiting { color: var(--warning); }
+.hist-ico.is-failed { color: var(--danger); }
 .hist-main { flex: 1; min-width: 0; }
 .hist-line { display: flex; align-items: center; gap: 7px; }
 .hist-name { font-size: calc(12.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

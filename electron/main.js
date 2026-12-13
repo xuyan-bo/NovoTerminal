@@ -41,6 +41,7 @@ const registerSessionIpc = require('./ipc/session');
 const registerSftpIpc = require('./ipc/sftp');
 const registerAiIpc = require('./ipc/ai');
 const registerHomeIpc = require('./ipc/home');
+const { applyProxy } = require('./proxy');
 const pkg = require('../package.json');
 
 // 更新检查只探测 GitHub 发行版；发行版对象没有稳定的 html_url 时发布页地址由仓库地址拼出
@@ -1358,6 +1359,10 @@ app.whenReady().then(() => {
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   // 日志目录跟随「存储位置」，因此数据仓库必须先于 LogStore 建立
   store = new AssetStore(logger);
+  // 代理先于任何出网请求生效（更新检查、搜索、AI 下载共用 defaultSession）
+  applyProxy(store.getSettings().network).catch((e) => {
+    logger.warn('settings', 'proxy apply failed at startup', { code: e.code, message: e.message });
+  });
   // 背景图协议：只暴露 backgrounds 目录下的文件名，任何路径穿越都被 basename 掐掉
   protocol.handle(BG_SCHEME, (request) => {
     try {

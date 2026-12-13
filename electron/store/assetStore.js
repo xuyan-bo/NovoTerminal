@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { app, safeStorage } = require('electron');
 const { AI_DEFAULTS, normalize: normalizeAi } = require('../ai/aiSettings');
+const { normalizeNetwork } = require('../proxy');
 
 const CIPHER_PREFIX = 'novoterminal1:';
 
@@ -265,6 +266,8 @@ function cleanSettings(raw) {
   if ('theme' in clean && !SETTING_THEMES.includes(clean.theme)) clean.theme = 'system';
   if ('lang' in clean) clean.lang = clean.lang === 'en' ? 'en' : 'zh';
   if ('closeAction' in clean && !SETTING_CLOSE_ACTIONS.includes(clean.closeAction)) clean.closeAction = 'ask';
+  // 网络代理：模式与地址由 electron/proxy.js 收敛，主进程只调它的 applyProxy 生效
+  if ('network' in clean) clean.network = normalizeNetwork(clean.network);
   if ('autoUpdateCheck' in clean) clean.autoUpdateCheck = !!clean.autoUpdateCheck;
   if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
   if ('bgPreset' in clean) clean.bgPreset = String(clean.bgPreset || '').trim().slice(0, 40);
@@ -337,6 +340,8 @@ function defaultData() {
       // 终端配色全局统一：内置方案 id 或 custom + 自定义配色
       terminalTheme: { id: 'xshell', custom: null },
       logTotalMb: LOG_TOTAL_DEFAULT_MB,
+      // 网络代理：默认跟随系统，与升级前的 Chromium 默认行为一致
+      network: { proxyMode: 'system', proxyUrl: '', proxyBypass: '' },
       // AI 助手配置：结构与取值范围由 electron/ai/aiSettings.js 收敛，这里只给持久化默认值
       ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
     },

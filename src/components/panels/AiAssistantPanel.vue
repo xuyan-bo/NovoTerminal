@@ -11,7 +11,6 @@
         compact
         :groups="historyGroups"
         :loading="historyLoading"
-        :active-id="recordId"
         :editing-id="editingId"
         :editing-title="editingTitle"
         :empty-text="$t('ai.histEmpty')"
@@ -293,7 +292,6 @@
         <ai-session-list
           :groups="historyGroups"
           :loading="false"
-          :active-id="recordId"
           :editing-id="editingId"
           :editing-title="editingTitle"
           :empty-text="$t(historyRows.length ? 'ai.histNoMatch' : 'ai.histEmpty')"
@@ -629,6 +627,7 @@ const TOOL_LABELS = {
   list_dir: 'ai.toolListDir',
   upload_file: 'ai.toolUploadFile',
   download_file: 'ai.toolDownloadFile',
+  fetch_url: 'ai.toolFetchUrl',
   copy_between_hosts: 'ai.toolCopyHosts',
 };
 /** 过程行每个工具的图标：Element Plus 组件名（main.js 已全量注册）或 public/icons 里的自有 SVG 名；
@@ -643,6 +642,7 @@ const TOOL_ICONS = {
   list_dir: 'Folder',
   upload_file: 'Upload',
   download_file: 'Download',
+  fetch_url: 'Link',
   copy_between_hosts: 'Sort',
 };
 
@@ -705,6 +705,8 @@ export default {
       historyRows: [],
       /** 正在后台运行的已归档会话 id（转圈图标） */
       runningSessionIds: [],
+      /** 卡在审批/反问上等用户回话的会话 id：侧栏换提醒图标，不再转圈 */
+      waitingSessionIds: [],
       /** 运行中会话的真实槽位 convKey（多轮会话在 ws-live: 跑、侧栏是 ws: 记录行，切回要用它） */
       runningConvs: {},
       /** 各会话最后查看时的 updatedAt；之后有新内容且未再查看才显示绿点 */
@@ -896,10 +898,22 @@ export default {
       if (!a) return this.hostText;
       return [a.assetName || a.host, a.host + ':' + a.port, String(a.protocol).toUpperCase()].filter(Boolean).join(' · ');
     },
+    /** 有一张审批卡或反问卡在等用户回话：此时回合仍在进行，但不是机器在跑。 */
+    awaitingInput() {
+      for (const i of this.items) {
+        if (i.kind !== 'turn') continue;
+        for (const n of i.nodes) {
+          if (n.nk === 'ask' && !n.decided) return true;
+          if (n.nk === 'choice' && n.state === 'waiting') return true;
+        }
+      }
+      return false;
+    },
     /** 归档过的记录加上未归档的当前对话，过滤与排序都在这里收敛，模板只管分组渲染。 */
     historyRowsView() {
       const live = this.liveRow();
       const running = new Set(this.runningSessionIds);
+      const waiting = new Set(this.waitingSessionIds);
       // recordId → 真实运行槽位 convKey：多轮会话切回必须用它，否则事件对不上、内容停在旧快照
       const runKeyOf = {};
       for (const [ck, rid] of Object.entries(this.runningConvs)) {
@@ -911,6 +925,9 @@ export default {
       const recRows = this.historyRows.map((s) => ({
         ...s,
         running: running.has(s.id),
+        // 等用户回话的会话不转圈；上一轮失败的会话给异常图标
+        waiting: waiting.has(s.id),
+        failed: !!s.lastError,
         runConvKey: runKeyOf[s.id] || '',
         // 当前正在查看的不算未读
         unread: s.id !== this.recordId && !running.has(s.id)
@@ -923,6 +940,12 @@ export default {
         .filter((r) => r && r.convKey && !runKeys.has(r.convKey)
           && (r.convKey !== this.convKey || !live));
       const rows = (live ? [live] : []).concat(pending).concat(recRows);
+      // 「当前会话」只认正在看的那一场：后台跑着、只是留在侧栏占位的 live 快照行不能被高亮，
+      // 否则切到历史会话后新建的那条还挂着选中脊线，看起来像两个会话同时选中。
+      const liveCur = this.recordId ? '' : (this.convKey || '');
+      for (const r of rows) {
+        r.isCur = r.isLive ? (r.convKey || '') === liveCur : (!!r.id && r.id === this.recordId);
+      }
       const kw = this.historyKeyword.trim().toLowerCase();
       const hit = kw
         ? rows.filter((s) => ((s.title || '') + ' ' + (s.preview || '')).toLowerCase().includes(kw))
@@ -1011,6 +1034,8 @@ export default {
   created() {
     this._offEvent = null;
     this._lastSent = null;
+    // 正在发给主进程、还没被接手的提问：切走再切回时用它补视图，主进程落盘后作废
+    this._pendingSend = null;
     this._queueSeq = 0;
     this._disposed = false;
     this.newLiveScope();
@@ -1099,6 +1124,10 @@ export default {
           if (ev.type === 'done') {
             // 只有真的落了记录才撤掉 live 快照行；失败的回合没记录，行还得留着供切回
             if (ev.recordId && this.liveRows[ev.convKey]) delete this.liveRows[ev.convKey];
+            // 没落记录的失败回合：快照行留着，但必须收掉「还在跑」的转圈，否则一直转
+            else if (this.liveRows[ev.convKey]) {
+              this.liveRows[ev.convKey] = { ...this.liveRows[ev.convKey], running: false };
+            }
             // 后台会话有了正式记录：它的范围表也从 live 键迁到记录键（与 done 主路径同口径），
             // 再按现表落盘一次——回合发起时的旧清单不能盖掉运行期间的增删
             if (ev.recordId) {
@@ -1185,9 +1214,10 @@ export default {
         this.migrateLiveScope(r.recordId);
         // 以 record 重建已完成的轮次（后台最新进展），再把主进程给的进行中节点补成一条现场 turn
         this.items = rowsFromRecord(r.record);
-        if (Array.isArray(r.liveNodes) && r.liveNodes.length) {
+        const liveNodes = this.nodesFromLive(r.liveNodes);
+        if (liveNodes.length) {
           const live = newTurn(r.turnId || '');
-          live.nodes = this.nodesFromLive(r.liveNodes);
+          live.nodes = liveNodes;
           live.live = '';
           this.items.push(live);
         }
@@ -1205,9 +1235,18 @@ export default {
         this.running = !!r.running;
         if (this.running) {
           const liveTurn = this.items.filter((i) => i.kind === 'turn' && i.running).pop();
-          this.hydratePending(liveTurn || this.startTurn(r.turnId || ''), r.pending);
+          const turn = liveTurn || this.startTurn(r.turnId || '');
+          // 切回正在跑的会话时，这一轮可能还没产生任何可见节点（模型还在思考、等网关首包）：
+          // 补上占位提示，否则面板里只剩自己那条提问气泡，像「回答已经丢了」。
+          if (!turn.live && !this.turnHasContent(turn)) {
+            turn.live = this.$t('ai.liveRequest');
+            turn.liveStart = Date.now();
+          }
+          this.hydratePending(turn, r.pending);
         }
         if (this.workspace) this.queued = this.queuedByConv[this.convKey] || [];
+        // 提问还没交给主进程时，这条会话在主进程里什么都没有：只按它重建会得到一张空白页
+        this.restorePendingSend(ck);
         // 切回来时上一轮可能已经结束（state 事件在后台被丢弃过）：空闲就地续发排队消息，不能永远挂着
         if (!this.running) this.flushQueue();
         this.follow = true;
@@ -1215,14 +1254,47 @@ export default {
       } catch (_) { /* 面板早于会话创建时拿不到历史，属正常 */ }
     },
 
+    /**
+     * 补回「在途提问」：发消息前要先让「全部资产」的后台通道就绪（异步、可能要几秒），
+     * 这段间隙里主进程还没建会话槽位，切走再切回按主进程重建就只剩空白页。
+     * 按发起时记下的消息 id 判断主进程是否已经接手：record 里已有同一个 id 就不再补。
+     */
+    restorePendingSend(ck) {
+      const pend = this._pendingSend;
+      if (!pend || pend.convKey !== (ck || '')) return;
+      if (this.items.some((row) => isUserRow(row) && row.id === pend.id)) return;
+      this.items.push({
+        key: nextKey(), kind: 'user', text: pend.text, attachments: pend.attachments || [],
+        id: pend.id, at: pend.at, accepted: false,
+      });
+      const turn = newTurn('');
+      turn.live = this.$t('ai.liveRequest');
+      turn.liveStart = pend.at || Date.now();
+      this.items.push(turn);
+      // 提问确实还在路上：输入框保持锁定，等待与计时照常进行
+      this.running = true;
+    },
+
+    /** 这一轮有没有能直接看到的内容：纯空节点（还没吐字的思考/正文）不算，用来看要不要补占位提示。 */
+    turnHasContent(turn) {
+      return (turn.nodes || []).some((n) => n.nk === 'cmd' || n.nk === 'ask' || n.nk === 'choice'
+        || n.nk === 'zip' || String(n.text || '').trim());
+    },
+
     /** 主进程进行中节点快照 → 面板节点：一次性填入、不开打字机，避免切回时重播思考动画 */
     nodesFromLive(rows) {
       const out = [];
       for (const n of rows || []) {
         if (n.nk === 'think') {
-          out.push({ key: nextKey(), nk: 'think', text: n.text || '', ms: null, running: true, startedAt: 0, open: true });
+          if (!String(n.text || '').trim()) continue;
+          // startedAt 必须给真实时间：给 0 的话这一折的耗时会被算成纪元级天文数字
+          out.push({
+            key: nextKey(), nk: 'think', text: n.text || '', ms: null, running: true,
+            startedAt: Date.now(), open: true,
+          });
         } else if (n.nk === 'say') {
           // 未闭合的正文续上打字状态，切回后新 delta 才并进同一段，不会断成两块
+          if (!String(n.text || '').trim()) continue;
           out.push({ key: nextKey(), nk: 'say', text: n.text || '', typing: !n.closed });
         } else if (n.nk === 'cmd') {
           out.push({ key: nextKey(), nk: 'cmd', callId: '', name: n.name || '', command: n.command || '', channel: 'exec',
@@ -1322,7 +1394,9 @@ export default {
       for (const n of turn.nodes) {
         if (n.nk === 'think' && n.running) {
           n.running = false;
-          n.ms = Date.now() - n.startedAt;
+          // startedAt 缺失（切回会话时从快照还原的节点）时不能拿 0 去减，否则会算出
+          // 「1797180317.9s」这种纪元级耗时，并把这条折叠块的时长永久写歪
+          n.ms = n.startedAt ? Math.max(0, Date.now() - n.startedAt) : 0;
           n.open = false;
         }
       }
@@ -1370,7 +1444,13 @@ export default {
         // 命令/审批用 closeSay 收掉真正的段落边界，边界之后的正文另起一行留在时间线上。
         const say = turn.nodes.filter((n) => n.nk === 'say' && n.typing).pop();
         if (say) this.type(say, ev.text || '');
-        else turn.nodes.push({ key: nextKey(), nk: 'say', text: '', typing: true });
+        else {
+          // 新起一段正文时首片内容也要进去：以前建完空节点就把这一片丢了，切回会话后
+          // 首段正文会少开头（非流式网关只有一片时整段答复都看不到）
+          const node = { key: nextKey(), nk: 'say', text: '', typing: true };
+          turn.nodes.push(node);
+          this.type(node, ev.text || '');
+        }
         this.stick();
         return;
       }
@@ -1517,6 +1597,17 @@ export default {
         if (api.aiScreenReply) api.aiScreenReply({ sessionId: this.sessionId, requestId: ev.requestId, text: this.screenText() });
         return;
       }
+      if (ev.type === 'record') {
+        // 提问一发出主进程就先落了一次盘（updatedAt 即此刻），这里立刻认领记录身份：
+        // 侧栏的时间与排序当场就跟上，也不会同时出现「未归档」快照行与记录行两条；
+        // 不必等整轮答完才刷新。内嵌面板的「新会话」依赖 archiveSession 清空主进程槽位，
+        // 提前认领会让它走成「已落盘直接开新的」分支，所以只在工作台生效。
+        if (!ev.recordId || !this.workspace) return;
+        this.migrateLiveScope(ev.recordId);
+        this.recordId = ev.recordId;
+        this.refreshHistory(true);
+        return;
+      }
       if (ev.type === 'title') {
         // 主进程用模型给会话自动起的标题：头部展示与历史列表同步换名；
         // 用户手动改过名的话主进程根本不会发这条事件，这里不必再做取舍。
@@ -1549,9 +1640,8 @@ export default {
           }
           this.recordId = ev.recordId;
         }
-        // 工作台侧栏常驻：recordId 一落，live 行就不再渲染，必须立刻把归档后的记录
-        // 刷进列表，否则当前会话会从侧栏凭空消失（用户要再点一次「新建」才回来）
-        if (ev.recordId && this.workspace) this.refreshHistory();
+        // 工作台侧栏常驻：一轮答完时间与排序都要跟上，静默刷一把即可，不亮 loading 免得每次都闪
+        if (ev.recordId && this.workspace) this.refreshHistory(true);
         // done 归档写的是回合发起时的目标清单：运行期间用户增删过的话，这里按现表再落一次
         if (ev.recordId) this.persistTargets();
         this.error = ev.error && ev.error.code !== 'AI_CANCELED' ? ev.error : null;
@@ -1628,7 +1718,8 @@ export default {
       // 段内耗时只累计思考与命令本身，网络等待不计；没有可计的时间就不显示
       let ms = 0;
       for (const n of seg.nodes) {
-        if (n.nk === 'think') ms += n.running ? this.tickNow - n.startedAt : n.ms || 0;
+        // startedAt 缺省时按「没有可计时间」处理，绝不能拿 0 去减 tickNow（会算出纪元级耗时）
+        if (n.nk === 'think') ms += n.running ? Math.max(0, this.tickNow - (n.startedAt || this.tickNow)) : n.ms || 0;
         else if (n.nk === 'cmd') ms += n.ms || 0;
       }
       return ms > 0 ? fmtS(ms) : '';
@@ -1726,6 +1817,7 @@ export default {
       // 传输类审批必须点明动作：用户要清楚这是把文件搬去别处，而不是改一行内容
       if (node.name === 'upload_file') return this.$t('ai.needUpload');
       if (node.name === 'download_file') return this.$t('ai.needDownload');
+      if (node.name === 'fetch_url') return this.$t('ai.needFetch');
       if (node.name === 'copy_between_hosts') return this.$t('ai.needCopy');
       return this.$t('ai.needApproval');
     },
@@ -2335,13 +2427,17 @@ export default {
       this.error = null;
       this.running = true;
       this.follow = true;
+      // 主进程接手之前这条提问只存在于本地：记下来，切走再切回时按它把空白视图补回去
+      this._pendingSend = { convKey: convId, id, text, attachments: attachments || [], at: bubble.at };
       this.scrollToEnd();
       try {
         // 默认「全部资产」范围在这里就地建连（异步）：通道就绪后才把会话 id 清单递给主进程
         const targets = await this.turnTargets();
         unwrap(await api.aiSend({ ...req, targets }));
         bubble.accepted = true;
+        if (this._pendingSend && this._pendingSend.id === id) this._pendingSend = null;
       } catch (e) {
+        if (this._pendingSend && this._pendingSend.id === id) this._pendingSend = null;
         const mine = convId === this.convKey;
         if (mine) {
           this.running = false;
@@ -2475,9 +2571,10 @@ export default {
       await this.refreshHistory();
     },
 
-    async refreshHistory() {
+    /** silent=true 用于提问即刷新（时间/排序当场更新）：不亮侧栏 loading，避免每次提问都闪一下 */
+    async refreshHistory(silent) {
       if (!this.available || !api.aiSessionList) return;
-      this.historyLoading = true;
+      if (!silent) this.historyLoading = true;
       try {
         const r = unwrap(await api.aiSessionList({ sessionId: this.sessionId }));
         if (this._disposed) return;
@@ -2486,10 +2583,16 @@ export default {
           // 首次见到这条会话时按当前 updatedAt 记作已读：历史不该一进来就全是绿点；
           // 之后它在后台完成新一轮、updatedAt 变大且没被打开，才算未读。
           if (nextSeen[s.id] == null) nextSeen[s.id] = Number(s.updatedAt) || 0;
+          // 正在看的这一条永远算已读：它的每一轮都在用户眼前写完，
+          // 不跟着刷已读就会出现「刚看完回答，切走反而冒出未读点」。
+          if (s.id && s.id === this.recordId) {
+            nextSeen[s.id] = Math.max(Number(nextSeen[s.id]) || 0, Number(s.updatedAt) || 0);
+          }
         }
         this.seenRecords = nextSeen;
         this.historyRows = r.sessions || [];
         this.runningSessionIds = Array.isArray(r.runningIds) ? r.runningIds : [];
+        this.waitingSessionIds = Array.isArray(r.waitingIds) ? r.waitingIds : [];
         this.runningConvs = r.runningConvs && typeof r.runningConvs === 'object' ? r.runningConvs : {};
         this.historyAsset = r.asset || null;
         // 工作台并行会话没有「唯一当前记录」的概念，recordId 由 loadHistory/done/applySession 管理
@@ -2497,7 +2600,7 @@ export default {
       } catch (e) {
         this.error = { code: e.code || 'AI_REQUEST', message: e.message };
       } finally {
-        this.historyLoading = false;
+        if (!silent) this.historyLoading = false;
       }
     },
 
@@ -2531,6 +2634,11 @@ export default {
         id: this.convKey ? 'live:' + this.convKey : 'live', isLive: true,
         // 带上槽位身份：切走后点这条行要切回的正是这一场会话，不能用当前面板的 liveScopeId 去猜
         convKey: this.convKey,
+        // 未归档不等于还在跑：失败/停止后留在侧栏的那条快照不能再转圈
+        running: !!this.running,
+        // 等用户在面板里选/确认时给提醒图标；上一轮失败且没有在跑给异常图标
+        waiting: !!this.awaitingInput,
+        failed: !this.running && !!this.error,
         // 默认名 = 首条提问（与主进程归档的 autoTitle 同口径），AI 起名成功后再覆盖
         title: this.sessionTitle || clip(String(texts[0] || '').replace(/\s+/g, ' ').trim(), 40),
         updatedAt: at,
@@ -2563,6 +2671,14 @@ export default {
       const ck = this.convKey;
       if (!ck) return;
       this.stopTypewriter();
+      // 离开前把「这条会话已经看到最新」记下来：只在它没有在跑时才补记，
+      // 后台还在跑的会话结束后仍应正常冒出未读点。
+      if (this.recordId && !this.running) {
+        this.seenRecords = {
+          ...this.seenRecords,
+          [this.recordId]: Math.max(Number(this.seenRecords[this.recordId]) || 0, Date.now()),
+        };
+      }
       if (this.queued.length) {
         this.queuedByConv[ck] = this.queued;
         this.queued = [];
@@ -2585,7 +2701,8 @@ export default {
         if (!this.workspace) return;
         // 切回的是被点那条 live 会话，不是当前新会话：必须用行自带的 convKey。
         const ck = s.convKey || ('ws-live:' + this.liveScopeId);
-        if (this.convKey === ck && !this.recordId) return;
+        // 点的就是当前正在看的这场：槽位没变，重新从主进程拉一遍只会白闪
+        if (this.convKey === ck) return;
         this.parkCurrent();
         this.convKey = ck;
         // scopeKey 依赖 liveScopeId：不同步的话切回后目标范围表会读写到新建会话的槽位
@@ -2603,6 +2720,15 @@ export default {
         return;
       }
       if (s.id === this.recordId) return;
+      // 列表可能停在「上一刻」：点开记录前先静默刷一次，拿到这条会话真实的运行槽位。
+      // 否则后台还在跑的会话会被当成纯历史记录去读盘，只能看到上一次落盘的半截内容
+      // （表现为「点进去只有自己的提问气泡，回答没了」）。
+      if (this.workspace) {
+        await this.refreshHistory(true);
+        if (this._disposed || seq !== this._loadSeq) return;
+        const fresh = this.historyRowsView.find((row) => row.id === s.id);
+        if (fresh && fresh.runConvKey) s = fresh;
+      }
       this.parkCurrent();
       // 正在后台跑的会话：必须用真实运行槽位（可能是 ws-live:）恢复现场。
       // 多轮会话的现场在 ws-live: 槽位，用 ws:recordId 读只会拿到落盘快照、且事件 convKey 对不上。

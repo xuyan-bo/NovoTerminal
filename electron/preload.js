@@ -39,6 +39,9 @@ const api = {
   browseCredentialKey: () => ipcRenderer.invoke('credential:browse-key'),
   getSettings: () => ipcRenderer.invoke('store:settings'),
   updateSettings: (patch) => ipcRenderer.invoke('store:update-settings', patch),
+  /** 网络代理：读取当前系统代理用于展示、测试草稿配置，改动本身走 updateSettings */
+  proxyStatus: () => ipcRenderer.invoke('net:proxy-status'),
+  proxyTest: (network) => ipcRenderer.invoke('net:proxy-test', network),
   /** 设置页的主题预览：只切外观不落盘，取消时再用已保存的值调一次 */
   previewTheme: (theme) => ipcRenderer.invoke('theme:preview', theme),
   /** 外观预览：主题色/背景预设/不透明度/背景图一起预览，payload = { theme, appearance } */

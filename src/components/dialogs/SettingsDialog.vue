@@ -42,12 +42,15 @@
             :lang="form.lang"
             :close-action="form.closeAction"
             :log-total-mb="form.logTotalMb"
+            :network="form.network"
             @update:auto-launch="form.autoLaunch = $event"
             @update:auto-update-check="form.autoUpdateCheck = $event"
             @lang-change="onLang"
             @update:close-action="form.closeAction = $event"
             @update:log-total-mb="form.logTotalMb = $event"
+            @update:network="form.network = $event"
           />
+          <div class="set-group-title">{{ $t('settings.groupData') }}</div>
           <settings-data
             ref="data"
             :data-path="form.dataPath"
@@ -119,9 +122,6 @@
     </div>
 
     <template #footer>
-      <span style="float:left;color:var(--text-3);font-size: calc(11px * var(--fs-scale));line-height:28px">
-        {{ $t('settings.summary', { theme: themeLabel, lang: form.lang === 'zh' ? '中文' : 'English' }) }}
-      </span>
       <el-button @click="visible = false">{{ $t('settings.cancel') }}</el-button>
       <el-button type="primary" :loading="saving" @click="save">
         {{ $t('settings.save') }}
@@ -226,6 +226,7 @@ export default {
         uiOpacity: 1,
         terminalTheme: { id: 'xshell', custom: defaultCustomTheme() },
         logTotalMb: LOG_TOTAL_DEFAULT_MB,
+        network: { proxyMode: 'system', proxyUrl: '', proxyBypass: '' },
         fileEditor: '',
         shortcuts: defaultBindings(),
       },
@@ -270,9 +271,6 @@ export default {
           if (this.$refs.form) this.$nextTick(() => this.$refs.form.clearValidate());
         }
       },
-    },
-    themeLabel() {
-      return this.$t('settings.theme.' + this.form.theme);
     },
     /** 预设按当前明暗过滤：浅色主题下选深色背景会让文本色与背景打架 */
     lightMode() {
@@ -379,6 +377,11 @@ export default {
           custom: (s.terminalTheme && s.terminalTheme.custom) || defaultCustomTheme(),
         },
         logTotalMb: this.clampedLogTotalMb(s.logTotalMb),
+        network: {
+          proxyMode: ['none', 'system', 'manual'].includes(s.network && s.network.proxyMode) ? s.network.proxyMode : 'system',
+          proxyUrl: (s.network && s.network.proxyUrl) || '',
+          proxyBypass: (s.network && s.network.proxyBypass) || '',
+        },
         fileEditor: s.fileEditor || '',
         shortcuts: resolveBindings(s.shortcuts),
       };
@@ -542,6 +545,13 @@ export default {
           this.$message.error(t('shortcuts.conflictBlock'));
           return;
         }
+        // 手动代理没写地址就等于把整个应用的出网掐掉，宁可不保存
+        const net = this.form.network || {};
+        if (net.proxyMode === 'manual' && !/^(https?|socks[45]?):\/\/[^\s/]+$/i.test(String(net.proxyUrl || '').trim())) {
+          this.activeMenu = 'general';
+          this.$message.error(t('settings.proxyUrlRequired'));
+          return;
+        }
         this.saving = true;
         try {
           unwrap(
@@ -562,6 +572,11 @@ export default {
               uiOpacity: this.clampedOpacity(this.form.uiOpacity),
               terminalTheme: this.form.terminalTheme,
               logTotalMb: this.clampedLogTotalMb(this.form.logTotalMb),
+              network: {
+                proxyMode: net.proxyMode || 'system',
+                proxyUrl: (net.proxyUrl || '').trim(),
+                proxyBypass: (net.proxyBypass || '').trim(),
+              },
               fileEditor: this.form.fileEditor,
               shortcuts: this.form.shortcuts,
               ai: ai.payload(),

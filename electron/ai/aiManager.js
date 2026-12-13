@@ -95,6 +95,9 @@ function xferLabel(call) {
   if (call.name === 'download_file') {
     return joinArrow([a.remote_path, a.local_path || '(默认下载目录)']);
   }
+  if (call.name === 'fetch_url') {
+    return joinArrow([a.url, a.filename || '']);
+  }
   if (call.name === 'copy_between_hosts') {
     return joinArrow([
       [a.source_host, a.source_path].filter((x) => typeof x === 'string' && x).join(':'),
@@ -447,8 +450,12 @@ class AiManager {
     return { ok: true, archived };
   }
 
-  /** 把展示记录写回同一个文件；空对话不落盘，写失败只记日志，不能打断对话。 */
-  _archive(conv, title) {
+  /**
+   * 把展示记录写回同一个文件；空对话不落盘，写失败只记日志，不能打断对话。
+   * touch=false 用于「只换了标题、内容没变」的写回（自动命名）：不能刷新 updatedAt，
+   * 否则刚看完的会话会凭空跳到列表最前，还会冒出一个未读点。
+   */
+  _archive(conv, title, touch = true) {
     if (!this.sessions || !conv.meta || !conv.record.length) return null;
     try {
       // 写文件时既没有指定名也没有内存名，说明最终用的是 autoTitle 兜底：
@@ -461,6 +468,7 @@ class AiManager {
         messages: conv.record,
         // 目标范围跟着会话走：加载这条会话时才能把引用的资产重新连回来
         targetAssets: Array.isArray(conv.targetAssets) ? conv.targetAssets : null,
+        touch,
         // 上下文与展示记录一起写：只存记录的话，加载时反推出来的上下文会跟当时发给模型的不一致
         context: {
           window: conv.context ? conv.context.window : 0,
@@ -527,7 +535,7 @@ class AiManager {
       if (!conv.titleAuto || conv.title !== atTitle || conv.recordId !== atRecordId) return;
       conv.title = title;
       conv.titleAuto = false;
-      this._archive(conv, title);
+      this._archive(conv, title, false);
       this.emitTurn(conv, { type: 'title', title, recordId: conv.recordId });
       this.log && this.log.info('ai', 'ai session title generated', { sessionId: conv.sessionId, host: conv.meta ? conv.meta.host : '', model: model.model, title });
     } catch (error) {
@@ -545,6 +553,8 @@ class AiManager {
     // 否则事件 convKey 对不上，内容会永远停在落盘那一刻、看起来像「切回来内容没了」。
     const runningIds = [];
     const runningConvs = {};
+    // 卡在审批或反问上的会话：侧栏不该继续显示「转圈」，那是等用户，不是机器在跑
+    const waitingIds = [];
     if (req && req.sessionId === WORKSPACE_ID) {
       const prefix = WORKSPACE_ID + '|';
       for (const [slot, c] of this.conversations) {
@@ -555,6 +565,7 @@ class AiManager {
         const rid = convKey.startsWith('ws:') ? convKey.slice(3) : (c.recordId || '');
         if (rid) runningIds.push(rid);
         runningConvs[convKey] = rid;
+        if (rid && c.approvals && c.approvals.size) waitingIds.push(rid);
       }
     }
     return {
@@ -564,6 +575,7 @@ class AiManager {
       sessions,
       runningIds,
       runningConvs,
+      waitingIds,
     };
   }
 
@@ -711,8 +723,9 @@ class AiManager {
         // 老记录没存工具参数，只能按展示行重建：文件工具回填路径，搜索回填查询词，正文确实拿不回来
         const args = item.name === 'read_terminal_screen' ? {}
           : item.name === 'web_search' ? { query: item.command || '' }
-            : item.name === 'read_file' || item.name === 'write_file' || item.name === 'edit_file' ? { path: item.command || '' }
-              : { command: item.command };
+            : item.name === 'fetch_url' ? { url: item.command || '' }
+              : item.name === 'read_file' || item.name === 'write_file' || item.name === 'edit_file' ? { path: item.command || '' }
+                : { command: item.command };
         out.push({
           role: 'assistant',
           content: null,
@@ -1074,8 +1087,8 @@ class AiManager {
         ? 'To change a file use the file tools, not the shell: edit_file with mode=append adds lines at the end without reading the file first; edit_file with mode=replace changes part of it, so read_file first and quote old_string verbatim; write_file is only for creating or rewriting the whole file. Never edit a file with echo >>, sed -i or tee.'
         : '改文件用文件工具，不要用 shell：往末尾追加几行直接 edit_file 的 mode=append（不必先读全文）；改其中几行先 read_file，再用 edit_file 的 mode=replace，old_string 要逐字取自读到的内容。write_file 只用于新建或整份重写。不要用 echo >>、sed -i、tee 这类命令直接改文件。',
       en
-        ? 'Local files: a path the user mentions without naming a host is on the user\'s own machine. Inspect it with list_dir (no host param), send it to an asset with upload_file, and pull a remote file back with download_file (it lands in the app download folder unless you pass local_path). For a directory, call list_dir first to see what is inside, then pass recursive=true. To move files between two assets use copy_between_hosts: it streams directly and never touches the local disk, so prefer it over download-then-upload for cluster rollouts. The user\'s local files are read-only for you — never delete or rename them, and do not overwrite an existing local file unless the user explicitly agreed.'
-        : '本地文件：用户没点名主机、只给了一个路径时，那是他自己的电脑。看不带 host 的 list_dir，传到资产用 upload_file，从资产取回用 download_file（不给 local_path 就落到应用下载目录）。目录要先 list_dir 看清里面有什么，再传 recursive=true。两台资产之间搬文件用 copy_between_hosts，它流式直传、不落本地磁盘，集群分发比「先下载再上传」快一倍。用户的本地文件对你只读：不要删除或重命名，也不要覆盖已有本地文件，除非用户明确同意。',
+        ? 'Local files: a path the user mentions without naming a host is on the user\'s own machine. Inspect it with list_dir (no host param), send it to an asset with upload_file, and pull a remote file back with download_file (it lands in the app download folder unless you pass local_path). For a directory, call list_dir first to see what is inside, then pass recursive=true. To move files between two assets use copy_between_hosts: it streams directly and never touches the local disk, so prefer it over download-then-upload for cluster rollouts. When you need an artifact from the public internet (installer, dependency library, patch), fetch it onto this machine with fetch_url and then distribute it with upload_file: servers usually have no outbound access, so never detour through another server just to grab a public file, and do not keep retrying curl on a host that cannot reach the internet. Apart from the fetch_url download folder, the user\'s local files are read-only for you — never delete or rename them, and do not overwrite an existing local file unless the user explicitly agreed.'
+        : '本地文件：用户没点名主机、只给了一个路径时，那是他自己的电脑。看不带 host 的 list_dir，传到资产用 upload_file，从资产取回用 download_file（不给 local_path 就落到应用下载目录）。目录要先 list_dir 看清里面有什么，再传 recursive=true。两台资产之间搬文件用 copy_between_hosts，它流式直传、不落本地磁盘，集群分发比「先下载再上传」快一倍。要公网上的安装包、依赖库、补丁时用 fetch_url 下到本机，再用 upload_file 分发：服务器不通外网是常态，不要为了取一个公网文件绕到别的机器上，也不要对着不通外网的机器反复试 curl。除了 fetch_url 的下载目录，用户的本地文件对你只读：不要删除或重命名，也不要覆盖已有本地文件，除非用户明确同意。',
       ...(Array.isArray(hosts) && hosts.length > 1 ? [
         en
           ? 'Multi-host scope: this conversation targets ' + hosts.length + ' hosts: ' + named.join(', ') + '. Always call each machine by its asset name (the part before the parentheses) when reporting — never by its raw hostname or IP; the hostname in parentheses is only for running commands. run_command runs the same command on every host in parallel ONLY when the user did not name a specific machine; when the user mentions one or more specific assets (by name), you MUST pass the host param (asset name or hostname both work) to restrict run_command and file tools to exactly those machines - never run a named-asset request on every host. Default to all hosts only when the user explicitly says "all" or names no target. Output comes back per host; report each by its asset name.'
@@ -1331,6 +1344,9 @@ class AiManager {
       conv.titleAuto = false;
     }
     this._archive(conv, conv.title);
+    // 提问即落盘，把记录身份立刻递给面板：侧栏的时间与排序当场更新成这一次提问，
+    // 不必等整轮答完（也能避免同一条会话同时出现「未归档」快照行和记录行两条）。
+    if (conv.recordId) this.emitTurn(conv, { type: 'record', recordId: conv.recordId });
 
     const ctx = {
       settings, target, workspace,
@@ -1387,11 +1403,12 @@ class AiManager {
     let tokenOut = 0;
     /** 本轮最后一个生效的预算范围，收尾时用它重算一次水位给圆环。 */
     let scope = null;
-    /** 整轮统计要落盘，历史回放才有耗时与用量可显示；异常收场同样记一条。 */
-    const closeTurn = () => {
+    /** 整轮统计要落盘，历史回放才有耗时与用量可显示；异常收场同样记一条。
+     *  error 只在该轮以失败告终时带上：侧栏据此给这条会话打异常标记，下一轮成功会把它覆盖掉。 */
+    const closeTurn = (errorCode) => {
       const ms = Date.now() - started;
       // model 随整轮落盘：一次提问内模型不会变（中途新请求会被 AI_BUSY 挡掉），用量统计按它归属
-      this._record(conv, { role: 'turn', ms, promptTokens: tokenIn, completionTokens: tokenOut, truncated, clipped, model: model.model });
+      this._record(conv, { role: 'turn', ms, promptTokens: tokenIn, completionTokens: tokenOut, truncated, clipped, model: model.model, error: errorCode || '' });
       return ms;
     };
     try {
@@ -1528,7 +1545,8 @@ class AiManager {
           // 过程行的展示文本：命令用 command，文件工具用路径（回放与老记录重建都靠它）
           const isFileTool = call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file';
           const isXferTool = call.name === 'list_dir' || call.name === 'upload_file'
-            || call.name === 'download_file' || call.name === 'copy_between_hosts';
+            || call.name === 'download_file' || call.name === 'copy_between_hosts'
+            || call.name === 'fetch_url';
           const command = isFileTool && typeof call.args?.path === 'string'
             ? call.args.path.trim().slice(0, 400)
             : isXferTool ? xferLabel(call)
@@ -1655,7 +1673,7 @@ class AiManager {
       this._repairHistory(conv);
       if (!canceled) this.log && this.log.error('ai', 'ai turn failed', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
       else this.log && this.log.info('ai', 'ai turn canceled', { sessionId, host: hostLabel, ms: Date.now() - started });
-      this.emitTurn(conv, { type: 'done', error: { code, message: error.message }, ms: closeTurn(), recordId: conv.recordId });
+      this.emitTurn(conv, { type: 'done', error: { code, message: error.message }, ms: closeTurn(code), recordId: conv.recordId });
       return { ok: false, code, message: error.message };
     } finally {
       conv.running = false;

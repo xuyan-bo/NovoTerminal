@@ -96,6 +96,11 @@ function summaryOf(rec) {
       break;
     }
   }
+  // 只认最后一条整轮统计：这一轮成功就没标记，失败才留错误码，下一轮成功即自动消掉
+  let lastTurn = null;
+  for (let i = rec.messages.length - 1; i >= 0; i -= 1) {
+    if (rec.messages[i].role === 'turn') { lastTurn = rec.messages[i]; break; }
+  }
   return {
     id: rec.id,
     title: rec.title,
@@ -107,6 +112,7 @@ function summaryOf(rec) {
     protocol: rec.protocol,
     host: rec.host,
     port: rec.port,
+    lastError: lastTurn && lastTurn.error ? lastTurn.error : '',
     // 与面板里「未归档」那一行同口径：提问与正文算消息，命令/审批/反问算步骤，否则同一段对话两处数字对不上
     messages: rec.messages.filter((m) => m.role === 'user' || m.role === 'ai').length,
     steps: rec.messages.filter((m) => m.role === 'step' || m.role === 'approval' || m.role === 'choice').length,
@@ -195,6 +201,9 @@ class AiSessionStore {
     const file = this.fileOf(record.assetId, record.protocol, record.id);
     const prev = this._readFile(file);
     const context = record.context && Array.isArray(record.context.messages) ? normalizeContext(record.context) : null;
+    // touch=false 表示「内容没变、只换了标题」的写回（AI 自动命名）：沿用原来的 updatedAt，
+    // 否则列表排序与未读标记都会被这次纯展示性的写盘搅乱。
+    const keepTime = record.touch === false && prev;
     const rec = {
       version: 2,
       id: record.id,
@@ -205,7 +214,7 @@ class AiSessionStore {
       port: Number.isInteger(record.port) ? record.port : 0,
       title: str(record.title, 120),
       createdAt: prev ? prev.createdAt : record.createdAt || Date.now(),
-      updatedAt: Date.now(),
+      updatedAt: keepTime ? (Number(prev.updatedAt) || Date.now()) : Date.now(),
       // 置顶标记不在归档链路里传：只认磁盘上的现值，后续每轮覆盖写不会把它洗掉
       pinned: prev ? !!prev.pinned : false,
       messages: (record.messages || []).map(normalizeMessage).filter(Boolean),
@@ -223,6 +232,7 @@ class AiSessionStore {
     return summary;
   }
 
+  /** 改名只改标题，不动 updatedAt：改个名字不该把会话顶到最前，也不该让它变成「未读」。 */
   rename(assetId, protocol, id, title) {
     const file = this.fileOf(assetId, protocol, id);
     const rec = this._readFile(file);
@@ -230,7 +240,6 @@ class AiSessionStore {
     const next = str(title, 120).trim();
     if (!next) throw this.error('AI_REQUEST', 'empty title');
     rec.title = next;
-    rec.updatedAt = Date.now();
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
     fs.renameSync(file + '.tmp', file);
     const summary = summaryOf(rec);
@@ -505,6 +514,9 @@ function normalizeMessage(m) {
     if (m.clipped) out.clipped = true;
     const model = str(m.model, 120);
     if (model) out.model = model;
+    // 失败那轮的错码：列表摘要据此给出异常标记，成功轮不带这个字段
+    const error = str(m.error, 40);
+    if (error) out.error = error;
     return out;
   }
   if (m.role === 'compress') {

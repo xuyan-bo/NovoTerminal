@@ -52,6 +52,7 @@ const RESTORE_SETTINGS_KEYS = [
   'uiOpacity',
   'terminalTheme',
   'logTotalMb',
+  'network',
   'ai',
   'shortcuts',
   'homeDashboard',

@@ -28,6 +28,9 @@
 const iconv = require('iconv-lite');
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
 const { exec, platformOf } = require('../ssh/exec');
 const { searchWeb } = require('./webSearch');
 const {
@@ -752,6 +755,12 @@ const FILE_MARK_SIZE = '@@NOVO-S';
 /** 路径只收安全字符集：引号、反斜杠、`$` 与反引号一律排除，跳不出单引号；空格是安全的。 */
 const FILE_PATH_RE = /^[\w./~+:@\- ]+$/;
 
+/** 联网下载是本机唯一「从公网落盘」的入口：只放 http/https，单文件封顶，超时按空闲算。 */
+const FETCH_MAX_REDIRECTS = 5;
+const FETCH_MAX_BYTES = 512 * 1024 * 1024;
+const FETCH_IDLE_TIMEOUT_MS = 30000;
+const FETCH_PROGRESS_MS = 250;
+
 function aiToolError(code, message) {
   return Object.assign(new Error(message), { code });
 }
@@ -761,6 +770,258 @@ function clip(text, limit = TOOL_OUTPUT_LIMIT) {
   const s = String(text == null ? '' : text);
   if (s.length <= limit) return s;
   return s.slice(0, limit * 0.6) + '\n…(已截断 ' + (s.length - limit) + ' 字)…\n' + s.slice(-limit * 0.4);
+}
+
+/** 只放 http/https：重定向的每一跳都要重新过一遍，否则 302 到 file:// 就绕开了白名单。 */
+function fetchUrlParts(raw) {
+  let u;
+  try {
+    u = new URL(String(raw).trim());
+  } catch (_) {
+    throw aiToolError('AI_FETCH_URL', '不是合法的 URL：' + String(raw).slice(0, 200));
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw aiToolError('AI_FETCH_URL', '只支持 http/https 地址，收到 ' + u.protocol);
+  }
+  return u;
+}
+
+/** 落点文件名只取 URL 最后一段（或模型显式给的 filename），去掉目录分隔与控制字符，跳不出下载目录。 */
+function fetchFileName(given, u) {
+  let raw = typeof given === 'string' ? given.trim() : '';
+  if (!raw) {
+    const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+    try {
+      raw = decodeURIComponent(seg);
+    } catch (_) {
+      raw = seg;
+    }
+  }
+  const name = raw.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '').slice(0, 120);
+  if (!name) {
+    throw aiToolError('AI_FETCH_URL', '这个地址里取不到可用的文件名，请用 filename 指定一个。');
+  }
+  return name;
+}
+
+/**
+ * 主进程里一律优先用 Electron 的 net：它走 Chromium 网络栈，默认跟随系统代理（梯子），
+ * 而 Node 的 http/https 完全不认系统代理——开了代理的用户反而绕不过去、慢在直连上。
+ * 单测与脚本里没有 electron 模块，回落 Node 实现。
+ */
+function electronNet() {
+  try {
+    const electron = require('electron');
+    if (electron && electron.net && typeof electron.net.request === 'function') return electron.net;
+  } catch (_) { /* 非 Electron 环境 */ }
+  return null;
+}
+
+/** 发起 GET 并跟随重定向，返回可读的响应流；非 200 与协议不合法都在这里拦下。 */
+function openFetchStream(u, signal, redirects = 0) {
+  const net = electronNet();
+  if (net) return openNetStream(net, u, signal);
+  return openNodeStream(u, signal, redirects);
+}
+
+/** Electron net 版：重定向交给 Chromium（默认 follow），协议范围也由它保证只有 http/https。 */
+function openNetStream(net, u, signal) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const done = (res) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+    const onAbort = () => {
+      req.abort();
+      fail(aiToolError('AI_FETCH_CANCELED', '用户已停止这一轮，下载没有完成'));
+    };
+    const req = net.request({ url: u.toString(), method: 'GET', redirect: 'follow' });
+    req.setHeader('user-agent', 'NovoTerminal');
+    req.setHeader('accept', '*/*');
+    // Electron 的 ClientRequest 没有 setTimeout，空闲超时自己盯
+    timer = setTimeout(() => {
+      req.abort();
+      fail(aiToolError('AI_FETCH_TIMEOUT', '连接超过 ' + Math.round(FETCH_IDLE_TIMEOUT_MS / 1000) + ' 秒没有响应'));
+    }, FETCH_IDLE_TIMEOUT_MS);
+    req.on('response', (res) => {
+      const code = Number(res.statusCode) || 0;
+      if (code !== 200) {
+        if (typeof res.resume === 'function') res.resume();
+        return fail(aiToolError('AI_FETCH_HTTP', 'HTTP ' + code + (res.statusMessage ? ' ' + res.statusMessage : '') + '，这个地址拿不到文件'));
+      }
+      done(res);
+    });
+    req.on('error', (error) => {
+      if (settled) return;
+      fail(aiToolError('AI_FETCH_HTTP', '请求失败：' + String((error && error.message) || error).slice(0, 200)));
+    });
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.end();
+  });
+}
+
+/** 纯 Node 版（单测、脚本）：不认系统代理，只用于没有 Electron net 的场合。 */
+function openNodeStream(u, signal, redirects) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const mod = u.protocol === 'https:' ? https : http;
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const done = (res) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+    const onAbort = () => {
+      req.destroy();
+      fail(aiToolError('AI_FETCH_CANCELED', '用户已停止这一轮，下载没有完成'));
+    };
+    const req = mod.get(u, {
+      headers: { 'user-agent': 'NovoTerminal', accept: '*/*' },
+      timeout: FETCH_IDLE_TIMEOUT_MS,
+    }, (res) => {
+      const code = Number(res.statusCode) || 0;
+      if (code >= 300 && code < 400 && res.headers.location) {
+        res.resume();
+        if (redirects >= FETCH_MAX_REDIRECTS) {
+          return fail(aiToolError('AI_FETCH_HTTP', '重定向超过 ' + FETCH_MAX_REDIRECTS + ' 次，已放弃'));
+        }
+        let next;
+        try {
+          next = fetchUrlParts(new URL(res.headers.location, u).toString());
+        } catch (error) {
+          return fail(error);
+        }
+        return openNodeStream(next, signal, redirects + 1).then(done, fail);
+      }
+      if (code !== 200) {
+        res.resume();
+        return fail(aiToolError('AI_FETCH_HTTP', 'HTTP ' + code + (res.statusMessage ? ' ' + res.statusMessage : '') + '，这个地址拿不到文件'));
+      }
+      done(res);
+    });
+    req.on('timeout', () => {
+      req.destroy(aiToolError('AI_FETCH_TIMEOUT', '连接或传输超过 ' + Math.round(FETCH_IDLE_TIMEOUT_MS / 1000) + ' 秒没有进展'));
+    });
+    req.on('error', fail);
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+/**
+ * 把响应流写成文件：先落 .part，校验通过才改名，失败或中断就删掉——
+ * 半截文件一旦留在下载目录里，下一步上传就会把坏包发到服务器上。
+ */
+function writeFetchStream(res, dest, opts = {}) {
+  const { signal, onBytes, expectSha256 } = opts;
+  return new Promise((resolve, reject) => {
+    const part = dest + '.part';
+    const hash = crypto.createHash('sha256');
+    const total = Number(res.headers['content-length']) || 0;
+    const ws = fs.createWriteStream(part);
+    let bytes = 0;
+    let last = 0;
+    let ended = false;
+    let settled = false;
+    const onAbort = () => fail(aiToolError('AI_FETCH_CANCELED', '用户已停止这一轮，下载中断，未完成的文件已删除'));
+    // 传输阶段的空闲超时：代理断了或对端不吐数据时不能一直挂着
+    let idle = setTimeout(() => fail(aiToolError('AI_FETCH_TIMEOUT', '传输超过 ' + Math.round(FETCH_IDLE_TIMEOUT_MS / 1000) + ' 秒没有进展')), FETCH_IDLE_TIMEOUT_MS);
+    const finish = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idle);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn(arg);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idle);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      res.destroy();
+      ws.once('close', () => {
+        try { fs.unlinkSync(part); } catch (_) { /* 没写成就不用删 */ }
+        reject(err);
+      });
+      ws.destroy();
+    };
+    res.on('data', (chunk) => {
+      if (settled) return;
+      clearTimeout(idle);
+      idle = setTimeout(() => fail(aiToolError('AI_FETCH_TIMEOUT', '传输超过 ' + Math.round(FETCH_IDLE_TIMEOUT_MS / 1000) + ' 秒没有进展')), FETCH_IDLE_TIMEOUT_MS);
+      bytes += chunk.length;
+      if (bytes > FETCH_MAX_BYTES) {
+        return fail(aiToolError('AI_FETCH_SIZE', '文件超过单次下载上限 ' + fmtSize(FETCH_MAX_BYTES) + '，已中断'));
+      }
+      hash.update(chunk);
+      // 背压：Electron 的响应流同样是 Readable，但不保证实现了 pause/resume
+      if (!ws.write(chunk) && typeof res.pause === 'function') res.pause();
+      const now = Date.now();
+      if (onBytes && (now - last >= FETCH_PROGRESS_MS || (total > 0 && bytes === total))) {
+        last = now;
+        onBytes(bytes, total);
+      }
+    });
+    ws.on('drain', () => {
+      if (typeof res.resume === 'function') res.resume();
+    });
+    res.on('error', fail);
+    ws.on('error', fail);
+    res.on('end', () => {
+      ended = true;
+      ws.end();
+    });
+    // 等 fd 真的关掉再改名：Windows 上开着句柄改名的结果不确定
+    ws.on('close', () => {
+      if (settled || !ended) return;
+      const digest = hash.digest('hex');
+      const want = typeof expectSha256 === 'string' ? expectSha256.trim().toLowerCase() : '';
+      if (want && digest !== want) {
+        try { fs.unlinkSync(part); } catch (_) { /* 删不掉也要如实报错 */ }
+        return finish(reject, aiToolError('AI_FETCH_SHA', 'sha256 不匹配：期望 ' + want + '，实际 ' + digest + '，文件已丢弃'));
+      }
+      try {
+        fs.renameSync(part, dest);
+      } catch (error) {
+        try { fs.unlinkSync(part); } catch (_) { /* 同上 */ }
+        return finish(reject, error);
+      }
+      finish(resolve, { bytes, sha256: digest });
+    });
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 
 const DEFINITIONS = [
@@ -897,6 +1158,24 @@ const DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'fetch_url',
+      description: '从公网下载一个文件到用户本机（就是运行 NovoTerminal 的这台电脑），返回它的绝对路径。目标服务器不能上外网、而用户本机可以时，用它把安装包、依赖库、补丁先拉到本机，再用 upload_file 分发到各台资产——不要为了取一个公网文件去别的服务器上绕。落点固定在应用数据目录的 ai-downloads 下，只接受 http/https 地址并跟随重定向，文件名默认取地址最后一段。同名文件已在时不会覆盖，确实要覆盖才传 overwrite=true。给了 sha256 会校验，不匹配就丢弃文件。它只负责下载：不在本机解压或安装，把包传到目标机上用 yum localinstall、dpkg -i 或 tar 处理。',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: '要下载的 http/https 地址' },
+          filename: { type: 'string', description: '可选：保存成的文件名，只写名字不带目录；地址里取不到文件名时必填' },
+          sha256: { type: 'string', description: '可选：下载完校验的 sha256，不匹配视为失败' },
+          overwrite: { type: 'boolean', description: '同名文件已存在时是否覆盖，默认否' },
+          rationale: { type: 'string', description: '确认卡片正文给用户看的一句话：下什么、为什么要下' },
+        },
+        required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'copy_between_hosts',
       description: '在两台资产之间直接搬文件或目录，数据从源主机流式传到目标主机，不经过用户本机磁盘。source_host 与 target_host 都必须在本次会话的目标范围内，可以相同也可以不同。源是目录时传 recursive=true。集群部署时把一台机器上已有的包直接分发到另一台，用它比「下载到本地再上传」快一倍且不占本地磁盘。',
       parameters: {
@@ -946,7 +1225,7 @@ const DEFINITIONS = [
     type: 'function',
     function: {
       name: 'list_assets',
-      description: '列出本会话可见的资产（id、名称、主机、端口、SSH 可达状态 sshState）。sshState 取值：ready=SSH 通道已就绪可直接下发命令；connecting=连接中；failed=最近一次连接失败；unknown=尚未探测过，本轮范围没含它且执行时不可达会被跳过；none=未配置 SSH 访问方式。用户已限定目标时，本清单只含限定的资产——这就是本会话的全部执行范围，不得对清单外的机器执行或声称其在范围内；只有用户明确要求扩大范围时才引导用户点输入框旁的「+」追加资产。资产设置里「AI 工作台访问=不允许」的资产不会出现在清单中。用户可以用资产名指代目标机器。',
+      description: '列出本会话可见的资产（id、名称、主机、端口、SSH 可达状态 sshState）。sshState 取值：ready=SSH 通道已就绪可直接下发命令；connecting=连接中；failed=最近一次连接失败；unknown=尚未探测过，本轮范围没含它且执行时不可达会被跳过；none=未配置 SSH 访问方式。用户已限定目标时，本清单只含限定的资产——这就是本会话的全部执行范围，不得对清单外的机器执行或声称其在范围内；只有用户明确要求扩大范围时才引导用户点输入框旁的「+」追加资产。资产设置里「AI访问=不允许」的资产不会出现在清单中。用户可以用资产名指代目标机器。',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -1784,6 +2063,73 @@ function createTools(ctx) {
     }
   }
 
+  /**
+   * 本机联网下载：唯一能在这台机器上凭空生成文件的能力，也是「服务器不通外网」时
+   * 正规的取材路径。审批口径按对外请求 + 写本地算：默认要确认，完全访问模式才静默。
+   */
+  async function fetchUrlTool(args, opts = {}) {
+    const raw = typeof args.url === 'string' ? args.url.trim() : '';
+    if (!raw) return { channel: 'file', failed: true, text: 'url required' };
+    let target;
+    try {
+      target = path.join(downloadDir(), fetchFileName(args.filename, fetchUrlParts(raw)));
+    } catch (error) {
+      return { channel: 'file', failed: true, text: error.message };
+    }
+    if (!path.isAbsolute(target)) {
+      return { channel: 'file', failed: true, text: '拿不到应用数据目录，无法确定下载落点。' };
+    }
+    if (args.overwrite !== true && fs.existsSync(target)) {
+      return {
+        channel: 'file', failed: true,
+        text: '本地已存在 ' + target + '。确认要覆盖时传 overwrite=true，或用一个不同的 filename。',
+      };
+    }
+
+    if (settings.permission !== 'full') {
+      const reason = (typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '') + ' · 从公网下载到本机';
+      const decision = await requestApproval({ name: 'fetch_url', command: raw + ' → ' + target, reason, readOnly: false });
+      if (decision !== 'allow') return deniedOutcome(decision, '下载');
+    }
+
+    if (opts.onStart) opts.onStart();
+    const started = Date.now();
+    let res;
+    try {
+      res = await openFetchStream(fetchUrlParts(raw), signal);
+    } catch (error) {
+      if (error.code === 'AI_FETCH_CANCELED') return { channel: 'file', canceled: true, text: error.message };
+      log && log.warn('ai', 'ai fetch_url open failed', { sessionId, url: raw.slice(0, 200), code: error.code, message: error.message });
+      return {
+        channel: 'file', failed: true,
+        text: '下载失败：' + error.message + '。先确认这台电脑能访问该地址，或换一个镜像地址再试；如果本机需要代理才能访问它，请确认代理已开启（应用跟随系统代理）。',
+      };
+    }
+    try {
+      const got = await writeFetchStream(res, target, {
+        signal,
+        expectSha256: args.sha256,
+        onBytes: (bytes, total) => {
+          if (typeof opts.onProgress === 'function') {
+            opts.onProgress({ files: 1, done: 1, total: 1, bytes, totalBytes: total });
+          }
+        },
+      });
+      log && log.info('ai', 'ai fetch_url finished', {
+        sessionId, url: raw.slice(0, 200), to: target, bytes: got.bytes, sha256: got.sha256, ms: Date.now() - started,
+      });
+      return {
+        channel: 'file', exitCode: 0,
+        text: '已下载 ' + raw + ' → ' + target + '（' + fmtSize(got.bytes) + '，sha256 ' + got.sha256
+          + '，耗时 ' + ((Date.now() - started) / 1000).toFixed(1) + ' 秒）。这是用户本机上的文件，可以直接用 upload_file 传到资产。',
+      };
+    } catch (error) {
+      if (error.code === 'AI_FETCH_CANCELED') return { channel: 'file', canceled: true, text: error.message };
+      log && log.warn('ai', 'ai fetch_url failed', { sessionId, url: raw.slice(0, 200), code: error.code, message: error.message });
+      return { channel: 'file', failed: true, text: '下载失败：' + error.message };
+    }
+  }
+
   async function copyHostsTool(args, opts = {}) {
     if (!hosts.length) return noHostOutcome('file');
     const srcHost = pickHost(args.source_host);
@@ -1949,6 +2295,7 @@ function createTools(ctx) {
     if (call.name === 'list_dir') return listDirTool(args, { onStart });
     if (call.name === 'upload_file') return uploadTool(args, { onStart, onProgress });
     if (call.name === 'download_file') return downloadTool(args, { onStart, onProgress });
+    if (call.name === 'fetch_url') return fetchUrlTool(args, { onStart, onProgress });
     if (call.name === 'copy_between_hosts') return copyHostsTool(args, { onStart, onProgress });
     if (call.name === 'list_assets') {
       if (onStart) onStart();

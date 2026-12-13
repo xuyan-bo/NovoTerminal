@@ -1650,3 +1650,28 @@ button {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* 设置页的分区标题：小字 + 一条贯穿的细线。Element 的 el-divider 把文字压在线上，
+   透明背景时线会从字缝里穿过去，所以分区头自己画 */
+.set-group-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 24px 0 12px;
+  font-size: calc(11.5px * var(--fs-scale));
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-3);
+  user-select: none;
+}
+.set-group-title::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+/* 表单里第一个分区贴着顶部，不要多出一段空白 */
+.set-group-title:first-child {
+  margin-top: 0;
+}
+
