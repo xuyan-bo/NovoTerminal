@@ -64,7 +64,7 @@
     <span class="proxy-note mono">{{ $t('settings.proxyBypassBuiltin') }}</span>
   </el-form-item>
   <template v-if="network.proxyMode === 'manual'">
-    <el-form-item :label="$t('settings.proxyUrl')">
+    <el-form-item :label="$t('settings.proxyUrl')" prop="network.proxyUrl">
       <el-input
         :model-value="network.proxyUrl"
         clearable

@@ -115,10 +115,7 @@ async function testProxy(network) {
 }
 
 module.exports = {
-  PROXY_MODES,
-  PROXY_URL_RE,
   normalizeNetwork,
-  setProxyConfig,
   applyProxy,
   systemProxyText,
   testProxy,

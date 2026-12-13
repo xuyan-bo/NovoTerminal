@@ -146,7 +146,9 @@ module.exports = function registerStoreIpc(ctx) {
     if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
     // 代理是全局出口：改完立刻重设 defaultSession，更新/搜索/联网下载一起换路由
     if ('network' in clean) {
-      await applyProxy(clean.network).catch((e) => {
+      await applyProxy(clean.network).then((r) => {
+        logger.info('settings', 'proxy applied', { mode: r.mode });
+      }).catch((e) => {
         logger.warn('settings', 'proxy apply failed', { code: e.code, message: e.message });
       });
     }

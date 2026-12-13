@@ -249,6 +249,17 @@ export default {
             trigger: 'change',
           },
         ],
+        'network.proxyUrl': [
+          {
+            // 这个表单项只在手动模式渲染，所以不必再判断模式；空值与格式错误都拦下来
+            validator(rule, value, cb) {
+              const url = String(value || '').trim();
+              if (/^(https?|socks[45]?):\/\/[^\s/]+$/i.test(url)) return cb();
+              return cb(new Error(t('settings.proxyUrlRequired')));
+            },
+            trigger: 'blur',
+          },
+        ],
       },
     };
   },
@@ -547,11 +558,6 @@ export default {
         }
         // 手动代理没写地址就等于把整个应用的出网掐掉，宁可不保存
         const net = this.form.network || {};
-        if (net.proxyMode === 'manual' && !/^(https?|socks[45]?):\/\/[^\s/]+$/i.test(String(net.proxyUrl || '').trim())) {
-          this.activeMenu = 'general';
-          this.$message.error(t('settings.proxyUrlRequired'));
-          return;
-        }
         this.saving = true;
         try {
           unwrap(

@@ -1360,7 +1360,9 @@ app.whenReady().then(() => {
   // 日志目录跟随「存储位置」，因此数据仓库必须先于 LogStore 建立
   store = new AssetStore(logger);
   // 代理先于任何出网请求生效（更新检查、搜索、AI 下载共用 defaultSession）
-  applyProxy(store.getSettings().network).catch((e) => {
+  applyProxy(store.getSettings().network).then((r) => {
+    logger.info('settings', 'proxy applied at startup', { mode: r.mode });
+  }).catch((e) => {
     logger.warn('settings', 'proxy apply failed at startup', { code: e.code, message: e.message });
   });
   // 背景图协议：只暴露 backgrounds 目录下的文件名，任何路径穿越都被 basename 掐掉
