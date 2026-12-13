@@ -17,7 +17,10 @@
         @click="compact && s.id !== editingId && $emit('load', s)"
         @contextmenu.prevent="compact && !s.isLive && $emit('menu', s, $event)"
       >
-        <el-icon class="hist-ico"><Edit v-if="s.isLive" /><ChatLineRound v-else /></el-icon>
+        <el-icon class="hist-ico" :class="{ 'is-running': s.isLive || s.running }" :title="(s.isLive || s.running) ? $t('ai.runningTip') : ''">
+          <Loading v-if="s.isLive || s.running" />
+          <ChatLineRound v-else />
+        </el-icon>
         <div class="hist-main">
           <div class="hist-line">
             <el-icon v-if="s.pinned" class="hist-pin" :title="$t('ai.menuPin')"><Top /></el-icon>
@@ -50,6 +53,7 @@
             <span v-if="!compact" class="hist-preview">{{ s.preview }}</span>
           </div>
         </div>
+        <span v-if="s.unread && !s.isLive && !s.running" class="hist-unread" :title="$t('ai.unreadTip')"></span>
         <div v-if="!compact" class="hist-acts">
           <el-button type="primary" plain @click="$emit('load', s)">
             {{ s.isLive || s.id === activeId ? $t('ai.histBack') : $t('ai.histLoad') }}
@@ -146,6 +150,10 @@ export default {
   display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale));
 }
 .hist-row.is-cur .hist-ico { background: var(--accent); color: #fff; }
+/* 运行中：图标本身转圈，配色跟随主色；选中行是主色底、图标转白，未选中是主色图标转色 */
+.hist-ico.is-running { color: var(--accent); }
+.hist-row.is-cur .hist-ico.is-running { color: #fff; }
+.hist-ico.is-running svg { animation: hist-spin 0.9s linear infinite; }
 .hist-main { flex: 1; min-width: 0; }
 .hist-line { display: flex; align-items: center; gap: 7px; }
 .hist-name { font-size: calc(12.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -153,6 +161,8 @@ export default {
 .hist-chip.is-cur { background: var(--accent); color: #fff; }
 .hist-chip.is-open { background: rgba(230, 162, 60, 0.16); color: var(--warning); }
 .hist-pin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--warning); }
+.hist-unread { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+@keyframes hist-spin { to { transform: rotate(360deg); } }
 .hist-edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .hist-yes,
 .hist-no {

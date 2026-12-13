@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { isReadOnly, createTools } = require('./aiTools');
@@ -106,13 +109,14 @@ describe('AI 工作台（无宿主会话）的工具集', () => {
     expect(out.text).toContain('db.local:2222');
     expect(out.text).toContain('可达(通道已就绪)');
     expect(out.text).toContain('未探测');
-    expect(out.text).toContain('不要替用户决定范围');
+    expect(out.text).toContain('全部可见资产与执行范围');
+    expect(out.text).toContain('不得对清单外的机器执行');
   });
 
   it('list_assets 无数据时如实回报', async () => {
     const tools = createTools(baseCtx({ listAssets: () => [] }));
     const out = await tools.invoke({ name: 'list_assets', args: {} });
-    expect(out.text).toContain('还没有任何资产');
+    expect(out.text).toContain('没有可见资产');
   });
 
   it('工作台单一目标时 run_command 走该主机（通过扇出路径），不再依赖宿主 target', async () => {
@@ -144,5 +148,94 @@ describe('AI 工作台（无宿主会话）的工具集', () => {
     expect(bad.text).toContain('不在本轮目标范围内');
     expect(bad.text).toContain('DK本地开发机(h1)');
     expect(bad.text).toContain('web-1(h2)');
+  });
+});
+
+describe('文件列举与传输工具', () => {
+  let root;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-aitools-'));
+    fs.writeFileSync(path.join(root, 'app.jar'), Buffer.alloc(1024));
+    fs.mkdirSync(path.join(root, 'conf'));
+    fs.writeFileSync(path.join(root, 'conf', 'app.yml'), 'port: 8080\n');
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('四个工具在单机会话里都下发，且列举/传输带 host 参数', () => {
+    const names = createTools(baseCtx({
+      workspace: false,
+      hosts: [{ sessionId: 'ssh-h1', host: 'h1', assetName: 'web-1', target: { host: 'h1', port: 22, charset: 'UTF-8', client: {} } }],
+    })).definitions.map((d) => d.function.name);
+    expect(names).toContain('list_dir');
+    expect(names).toContain('upload_file');
+    expect(names).toContain('download_file');
+    expect(names).toContain('copy_between_hosts');
+
+    const defs = createTools(baseCtx({
+      workspace: false,
+      hosts: [{ sessionId: 'ssh-h1', host: 'h1', assetName: 'web-1', target: { host: 'h1', port: 22, charset: 'UTF-8', client: {} } }],
+    })).definitions;
+    // 单机也必须能选远端：不传 host 表示本机目录，传 host 才是资产
+    for (const name of ['list_dir', 'upload_file', 'download_file']) {
+      const def = defs.find((d) => d.function.name === name);
+      expect(def.function.parameters.properties.host).toBeTruthy();
+      expect(def.function.parameters.properties.host.description).toContain('本机');
+    }
+  });
+
+  it('list_dir 不带 host 时列举用户本机目录', async () => {
+    const tools = createTools(baseCtx({ workspace: false }));
+    const out = await tools.invoke({ name: 'list_dir', args: { path: root } });
+    expect(out.ok).not.toBe(false);
+    expect(out.text).toContain('app.jar');
+    expect(out.text).toContain('[目录] conf');
+  });
+
+  it('list_dir 拒绝相对路径，避免落到进程 cwd 上', async () => {
+    const tools = createTools(baseCtx({ workspace: false }));
+    const out = await tools.invoke({ name: 'list_dir', args: { path: 'conf' } });
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('绝对路径');
+  });
+
+  it('没有目标资产时传输工具如实报错，而不是假装成功', async () => {
+    const tools = createTools(baseCtx({ workspace: true, hosts: [] }));
+    const out = await tools.invoke({
+      name: 'upload_file',
+      args: { local_path: path.join(root, 'app.jar'), remote_path: '/opt/app' },
+    });
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('没有选择任何目标资产');
+  });
+
+  it('上传目录没传 recursive 时要求先看清内容，不静默只传空壳', async () => {
+    const tools = createTools(baseCtx({
+      workspace: false,
+      hosts: [{ sessionId: 'ssh-h1', host: 'h1', assetName: 'web-1', target: { host: 'h1', port: 22, charset: 'UTF-8', client: {} } }],
+    }));
+    const out = await tools.invoke({
+      name: 'upload_file',
+      args: { local_path: root, remote_path: '/opt/app' },
+    });
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('list_dir');
+    expect(out.text).toContain('recursive=true');
+  });
+
+  it('上传的单机通道缺失时给出可操作的说明', async () => {
+    const tools = createTools(baseCtx({
+      workspace: false,
+      hosts: [{ sessionId: 'ssh-h1', host: 'h1', assetName: 'web-1', target: { host: 'h1', port: 22, charset: 'UTF-8' } }],
+    }));
+    const out = await tools.invoke({
+      name: 'upload_file',
+      args: { local_path: path.join(root, 'app.jar'), remote_path: '/opt/app' },
+    });
+    // client 不存在 → 开不了 SFTP，必须是「确认连接就绪」这类可操作提示
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('web-1');
+    expect(out.text).toContain('SFTP');
   });
 });

@@ -8,6 +8,14 @@ export const pad2 = (n) => (n < 10 ? '0' + n : String(n));
 export const clip = (text, n) => (text.length > n ? text.slice(0, n) + '…' : text);
 export const fmtS = (ms) => (Math.max(0, ms) / 1000).toFixed(1) + 's';
 export const fmtK = (n) => (n >= 1000 ? Math.round(n / 100) / 10 + 'k' : String(n || 0));
+/** 传输进度的体量显示：和 SFTP 面板同一套千进制口径，用户看到的大小才对得上。 */
+export const fmtBytes = (n) => {
+  const v = Number(n) || 0;
+  if (v < 1024) return v + ' B';
+  if (v < 1048576) return (v / 1024).toFixed(1) + ' KB';
+  if (v < 1073741824) return (v / 1048576).toFixed(1) + ' MB';
+  return (v / 1073741824).toFixed(2) + ' GB';
+};
 
 /** 回退事件按 id 找目标行：插话也是用户消息，和普通提问一起参与匹配。 */
 export const isUserRow = (row) => row.kind === 'user' || row.kind === 'steer';

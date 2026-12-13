@@ -75,6 +75,35 @@ function stepState(outcome, exitCode) {
   return 'done';
 }
 
+/**
+ * 传输类工具的卡片标题：直接写成「源 → 目标」，
+ * 用户不用展开就知道在搬什么、落到哪台机器——这是它和 run_command 最需要区分的地方。
+ */
+function xferLabel(call) {
+  const a = call.args || {};
+  const clip400 = (s) => String(s).trim().slice(0, 400);
+  const joinArrow = (parts) => parts
+    .filter((x) => typeof x === 'string' && x.trim())
+    .map(clip400)
+    .join(' → ');
+  if (call.name === 'list_dir') {
+    return typeof a.path === 'string' ? clip400(a.path) : '';
+  }
+  if (call.name === 'upload_file') {
+    return joinArrow([a.local_path, a.remote_path]);
+  }
+  if (call.name === 'download_file') {
+    return joinArrow([a.remote_path, a.local_path || '(默认下载目录)']);
+  }
+  if (call.name === 'copy_between_hosts') {
+    return joinArrow([
+      [a.source_host, a.source_path].filter((x) => typeof x === 'string' && x).join(':'),
+      [a.target_host, a.target_path].filter((x) => typeof x === 'string' && x).join(':'),
+    ]);
+  }
+  return '';
+}
+
 /** 没改名时用首条用户提问当会话名；只有附件时退到文件名。 */
 function autoTitle(record) {
   const first = record.find((m) => m.role === 'user') || {};
@@ -223,6 +252,9 @@ class AiManager {
       conv = {
         sessionId, convKey: convKey || '', messages: [], record: [], running: false, abort: null, approvals: new Map(), seq: 0,
         turnSeq: 0, turnId: '',
+        /** 进行中轮次的节点快照：流式 think/正文/tool 都要聚合在这里，供切回时还原最新进展；
+         *  落盘由 record 负责，本字段仅内存、轮末/回合末清空。 */
+        liveNodes: [],
         /** 运行中的插话：按提交顺序挂在会话上，在下一轮模型请求前的安全边界注入。 */
         steering: [],
         /** 估算系数：真实 usage.prompt_tokens / 上一轮估算，让没有 tokenizer 的估算越跑越准。 */
@@ -312,6 +344,37 @@ class AiManager {
   /** 节点类事件都带当前回合 id 与会话身份（convKey），渲染端据此把事件路由到正确的会话视图。 */
   emitTurn(conv, payload) {
     this.emit(conv.sessionId, { turnId: conv.turnId || '', convKey: conv.convKey || '', ...payload });
+    this._accumulateLive(conv, payload);
+  }
+
+  /**
+   * 把进行中轮次的可上屏节点累积到 conv.liveNodes，供切回会话时还原最新进展。
+   * 结构对齐渲染端 onEvent 产生的节点，切回后直接渲染，不重播打字机、不误判为「处理中」。
+   * 只在内存维护；落盘仍由 record 负责，回合收尾时清空。
+   */
+  _accumulateLive(conv, p) {
+    if (!Array.isArray(conv.liveNodes)) conv.liveNodes = [];
+    const nodes = conv.liveNodes;
+    const textOf = (s) => typeof s === 'string' ? s : '';
+    if (p.type === 'think' && p.state === 'delta') {
+      let n = nodes.filter((x) => x.nk === 'think').pop();
+      if (!n) { n = { nk: 'think', text: '', running: true }; nodes.push(n); }
+      n.text += textOf(p.text);
+    } else if (p.type === 'delta') {
+      let n = nodes.filter((x) => x.nk === 'say').pop();
+      if (!n || n.closed) { n = { nk: 'say', text: '', closed: false }; nodes.push(n); }
+      n.text += textOf(p.text);
+    } else if (p.type === 'tool' || p.type === 'call' || p.type === 'compress') {
+      // 正文到此收口：后续正文是新的一段，别再并回旧 say
+      const say = nodes.filter((x) => x.nk === 'say').pop();
+      if (say) say.closed = true;
+      if (p.type === 'tool') {
+        nodes.push({ nk: 'cmd', name: p.name || '', command: textOf(p.command), state: p.state || 'done',
+          exitCode: p.exitCode, output: textOf(p.output), hosts: p.hosts || null });
+      } else if (p.type === 'compress') {
+        nodes.push({ nk: 'zip', moved: p.moved, from: p.from, to: p.to });
+      }
+    }
   }
 
   /** 用户点「停止」：中断模型请求，并丢掉还在等待的审批与还没注入的插话。 */
@@ -477,11 +540,30 @@ class AiManager {
   async listSessions(req) {
     const conv = this._meta(req && req.sessionId, req && req.convId);
     const sessions = this.sessions ? await this.sessions.list(conv.meta.assetId, conv.meta.protocol) : [];
+    // 工作台里正在后台跑的会话：给出 recordId（侧栏转圈/绿点）与真实运行槽位 convKey 的映射。
+    // 多轮会话在 ws-live: 槽位运行、侧栏却是 ws:recordId 记录行，切回必须按真实槽位还原现场，
+    // 否则事件 convKey 对不上，内容会永远停在落盘那一刻、看起来像「切回来内容没了」。
+    const runningIds = [];
+    const runningConvs = {};
+    if (req && req.sessionId === WORKSPACE_ID) {
+      const prefix = WORKSPACE_ID + '|';
+      for (const [slot, c] of this.conversations) {
+        if (!c || !c.running || typeof slot !== 'string' || !slot.startsWith(prefix)) continue;
+        const convKey = slot.slice(prefix.length);
+        if (!convKey.startsWith('ws')) continue;
+        // 归档槽位 ws:<id> 直接取 id；live 槽位取 conv 上记着的 recordId（多轮会话已落过盘）
+        const rid = convKey.startsWith('ws:') ? convKey.slice(3) : (c.recordId || '');
+        if (rid) runningIds.push(rid);
+        runningConvs[convKey] = rid;
+      }
+    }
     return {
       ok: true,
       asset: conv.meta,
       current: conv.recordId || '',
       sessions,
+      runningIds,
+      runningConvs,
     };
   }
 
@@ -740,11 +822,14 @@ class AiManager {
     return {
       ok: true,
       running: !!(conv && conv.running),
+      turnId: conv ? (conv.turnId || '') : '',
       permissionOverride: ov.permission || '',
       modelOverride: ov.modelRef || null,
       title: conv ? conv.title : '',
       recordId: conv ? conv.recordId : '',
       record: conv ? conv.record : [],
+      // 进行中轮次的实时节点快照：record 只含已完成的轮次，切回时用它补上当前正在流式的这一轮
+      liveNodes: conv && Array.isArray(conv.liveNodes) ? conv.liveNodes : [],
       // 槽位里记着的目标范围一并交出：切回还在跑的限定会话走的是 loadHistory
       // （applySession 不执行），面板据此把范围条还原成这条会话自己的限定
       targetAssets: conv && Array.isArray(conv.targetAssets) ? conv.targetAssets : null,
@@ -889,9 +974,10 @@ class AiManager {
         + '同样在范围内，只是通道尚未建立（连接失败或未探测）。绝不要说它们「不在执行范围」——用户问到时应如实说明通道未就绪（下次发消息会自动重试连接），或建议检查网络与 SSH 配置。';
   }
 
-  _sshAssetList() {
+  _sshAssetList(allowedIds) {
     const rows = [];
     try {
+      const allowed = allowedIds && allowedIds instanceof Set ? allowedIds : null;
       const mon = new Map();
       if (this.homeMonitor && typeof this.homeMonitor.states === 'function') {
         for (const s of this.homeMonitor.states()) mon.set(s.assetId, s.status);
@@ -909,6 +995,8 @@ class AiManager {
           if (!n || !n.id) continue;
           // 「不允许」的资产对 AI 不可见，也不进执行范围
           if (n.aiAccess === 'deny') continue;
+          // 会话已限定目标时，清单只给这批资产：AI 查到的和能操作的是同一批，不允许跨界
+          if (allowed && !allowed.has(String(n.id))) continue;
           const hasSsh = !!(n.methods && n.methods.ssh);
           let sshState = 'none';
           if (hasSsh) {
@@ -935,8 +1023,12 @@ class AiManager {
   }
 
   systemPrompt(ctx) {
-    const { settings, target, cwd, screen, platform, lang, hosts } = ctx;
+    const { settings, target, cwd, screen, platform, lang, hosts, hostRows, hostAssetName } = ctx;
     const en = lang === 'en';
+    // 汇报一律用用户命名的资产名，括号里附主机仅供定位；没有名字的资产才退回主机名
+    const named = Array.isArray(hostRows) && hostRows.length
+      ? hostRows.map((h) => h.assetName ? h.assetName + '（' + h.host + '）' : h.host)
+      : (hosts || []);
     const permissionText = {
       ask: en ? 'every command needs the user approval' : '每条命令都要用户确认',
       auto: en ? 'read-only commands run silently, writes need approval' : '只读命令自动执行，写操作需确认',
@@ -945,8 +1037,8 @@ class AiManager {
     const lines = [
       ctx.workspace
         ? (en
-          ? 'You are NovoTerminal\'s AI workspace assistant on the home page: a global operations console that can help the user with inspections, operations, deployment, upgrades and vulnerability fixes across all managed servers.'
-          : '你是 NovoTerminal 首页的 AI 工作台助手，一个面向全部资产的全局运维控制台，可以协助用户跨机器完成巡检、运维、部署、升级、漏洞修复等各类服务器任务。')
+          ? 'You are NovoTerminal\'s AI workspace assistant on the home page: an operations console that helps the user with inspections, operations, deployment, upgrades and vulnerability fixes on the servers available to this conversation.'
+          : '你是 NovoTerminal 首页的 AI 工作台助手，协助用户在本会话可用的服务器上完成巡检、运维、部署、升级、漏洞修复等各类任务。')
         : (en
           ? 'You are NovoTerminal\'s AI assistant embedded in an SSH terminal. You can assist the user with all kinds of server tasks, such as routine inspections, daily operations, deployment, upgrades and vulnerability fixes.'
           : '你是 NovoTerminal 内嵌在 SSH 终端里的 AI 助手，可以协助用户完成巡检、运维、部署、升级、漏洞修复等各类服务器任务。'),
@@ -955,8 +1047,8 @@ class AiManager {
           ? this._scopeAllText(en, hosts)
           : Array.isArray(hosts) && hosts.length
             ? (en
-              ? 'Execution scope: ' + hosts.length + ' selected host(s): ' + hosts.join(', ') + '. run_command and file tools run only on these hosts.'
-              : '当前执行范围：已选 ' + hosts.length + ' 台主机（' + hosts.join('、') + '）。run_command 与文件工具只作用于这些主机。')
+              ? 'Execution scope is locked to ' + hosts.length + ' selected host(s): ' + hosts.join(', ') + '. run_command and file tools run ONLY on these hosts; never target a machine outside this list, even if you know its name from elsewhere.'
+              : '当前执行范围已锁定为 ' + hosts.length + ' 台主机（' + hosts.join('、') + '）。run_command 与文件工具只作用于这些主机；绝不允许对清单外的机器执行，即使从别处知道它的名字。')
             : (ctx.scopeAll
               ? (en
                 ? 'Execution scope: ALL assets in the library, but no SSH channel is ready right now (all failed to connect or are unprobed). run_command and file tools cannot run yet; tell the user to check network/SSH config and retry, and never claim assets are out of scope.'
@@ -965,8 +1057,10 @@ class AiManager {
                 ? 'Execution scope: the asset library has no SSH assets, so run_command and file tools are unavailable. You can only chat and analyze; suggest the user add SSH assets in the asset library first.'
                 : '当前执行范围：资产库里没有可用的 SSH 资产，run_command 与文件工具都不可用，只能对话与分析；建议先在资产库添加 SSH 资产。'))
       ] : [
-        (en ? 'Host: ' : '主机：') + target.host + ':' + target.port
-          + (platform ? ' · ' + (en ? 'OS' : '系统') + ' ' + platform : ''),
+        (en ? 'Asset: ' : '资产：') + (hostAssetName || target.host)
+          + ' (' + target.host + ':' + target.port + ')'
+          + (platform ? ' · ' + (en ? 'OS' : '系统') + ' ' + platform : '')
+          + (en ? '. Call this machine by its asset name when reporting.' : '。汇报时用该资产名称呼，不要用主机名或 IP。'),
         (en ? 'Working directory: ' : '当前目录：') + (cwd || (en ? 'unknown' : '未知')),
       ]),
       (en ? 'Approval mode: ' : '审批模式：') + permissionText,
@@ -979,12 +1073,15 @@ class AiManager {
       en
         ? 'To change a file use the file tools, not the shell: edit_file with mode=append adds lines at the end without reading the file first; edit_file with mode=replace changes part of it, so read_file first and quote old_string verbatim; write_file is only for creating or rewriting the whole file. Never edit a file with echo >>, sed -i or tee.'
         : '改文件用文件工具，不要用 shell：往末尾追加几行直接 edit_file 的 mode=append（不必先读全文）；改其中几行先 read_file，再用 edit_file 的 mode=replace，old_string 要逐字取自读到的内容。write_file 只用于新建或整份重写。不要用 echo >>、sed -i、tee 这类命令直接改文件。',
+      en
+        ? 'Local files: a path the user mentions without naming a host is on the user\'s own machine. Inspect it with list_dir (no host param), send it to an asset with upload_file, and pull a remote file back with download_file (it lands in the app download folder unless you pass local_path). For a directory, call list_dir first to see what is inside, then pass recursive=true. To move files between two assets use copy_between_hosts: it streams directly and never touches the local disk, so prefer it over download-then-upload for cluster rollouts. The user\'s local files are read-only for you — never delete or rename them, and do not overwrite an existing local file unless the user explicitly agreed.'
+        : '本地文件：用户没点名主机、只给了一个路径时，那是他自己的电脑。看不带 host 的 list_dir，传到资产用 upload_file，从资产取回用 download_file（不给 local_path 就落到应用下载目录）。目录要先 list_dir 看清里面有什么，再传 recursive=true。两台资产之间搬文件用 copy_between_hosts，它流式直传、不落本地磁盘，集群分发比「先下载再上传」快一倍。用户的本地文件对你只读：不要删除或重命名，也不要覆盖已有本地文件，除非用户明确同意。',
       ...(Array.isArray(hosts) && hosts.length > 1 ? [
         en
-          ? 'Multi-host scope: this conversation targets ' + hosts.length + ' hosts (' + hosts.join(', ') + '). run_command runs the same command on every host in parallel ONLY when the user did not name a specific machine; when the user mentions one or more specific assets (by name), you MUST pass the host param (asset name or hostname both work) to restrict run_command and file tools to exactly those machines - never run a named-asset request on every host. Default to all hosts only when the user explicitly says "all" or names no target. Output comes back per host prefixed with [host]; mention each host when reporting. Use list_assets to look up which asset name maps to which host. File tools accept the same host param.'
-            + (ctx.workspace ? '' : ' Screen reading and cwd only apply to the primary host ' + target.host + '.')
-          : '多机范围：本会话面向 ' + hosts.length + ' 台主机（' + hosts.join('、') + '）。只有用户没有点名机器、或明确说「所有机器」时，run_command 才缺省下发到每一台；用户提到了具体资产（哪怕只说了资产名）就必须给 run_command 和文件工具传 host 参数（资产名、主机名都行）限定到那几台，绝不允许把点名请求下发到全部机器。输出按主机分节、以 [主机] 开头，汇报结果时逐台说明。资产名与主机的对应关系可用 list_assets 查询。文件工具同样支持 host 参数。'
-            + (ctx.workspace ? '' : '读屏与当前目录只作用于主主机 ' + target.host + '。'),
+          ? 'Multi-host scope: this conversation targets ' + hosts.length + ' hosts: ' + named.join(', ') + '. Always call each machine by its asset name (the part before the parentheses) when reporting — never by its raw hostname or IP; the hostname in parentheses is only for running commands. run_command runs the same command on every host in parallel ONLY when the user did not name a specific machine; when the user mentions one or more specific assets (by name), you MUST pass the host param (asset name or hostname both work) to restrict run_command and file tools to exactly those machines - never run a named-asset request on every host. Default to all hosts only when the user explicitly says "all" or names no target. Output comes back per host; report each by its asset name.'
+            + (ctx.workspace ? '' : ' Screen reading and cwd only apply to the primary host ' + named[0] + '.')
+          : '多机范围：本会话面向 ' + hosts.length + ' 台资产（' + named.join('、') + '）。括号前是用户命名的资产名，括号内是主机名/IP 仅供定位——汇报时一律用资产名称呼每一台，绝不要用裸主机名或 IP。只有用户没有点名机器、或明确说「所有机器」时，run_command 才缺省下发到每一台；用户提到了具体资产（哪怕只说了资产名）就必须给 run_command 和文件工具传 host 参数（资产名、主机名都行）限定到那几台，绝不允许把点名请求下发到全部机器。输出按资产分节，汇报结果时逐台用资产名说明。文件工具同样支持 host 参数。'
+            + (ctx.workspace ? '' : '读屏与当前目录只作用于主主机 ' + named[0] + '。'),
       ] : []),
       en ? 'Answer in English.' : '用中文回答。',
     ];
@@ -1238,10 +1335,13 @@ class AiManager {
     const ctx = {
       settings, target, workspace,
       hosts: hosts.map((h) => h.host),
+      // 资产名↔主机对照：汇报时用用户命名的资产名，而不是裸主机名/IP
+      hostRows: hosts.map((h) => ({ host: h.host, assetName: h.assetName || '' })),
       // 默认「全部资产」范围：范围条没固化子集时渲染端标记 scopeAll，提示词里声明
       // 完整范围（含未就绪的机器），避免模型把「只有就绪通道」误解成用户手动收窄
       scopeAll: workspace && req.scopeAll === true,
       hostLabel,
+      hostAssetName: target ? assetNameOf(target) : '',
       cwd: typeof req.cwd === 'string' ? req.cwd.slice(0, 400) : '',
       screen,
       platform: target && target.cache && target.cache.platformInfo ? target.cache.platformInfo.platform : '',
@@ -1255,11 +1355,18 @@ class AiManager {
       cwd: ctx.cwd,
       settings,
       log: this.log,
-      // 工作台特有：给模型看的资产清单（只读元数据），供它引导用户挑选执行范围
-      listAssets: workspace ? this._sshAssetList.bind(this) : null,
+      // 工作台特有：给模型看的资产清单（只读元数据）。已限定目标时只暴露这批资产，
+      // 与执行边界保持一致——不允许借 list_assets 跨界看到或点名范围外的资产。
+      listAssets: workspace
+        ? () => this._sshAssetList(conv.targetAssets ? new Set(conv.targetAssets.map((t) => t.assetId)) : null)
+        : null,
       requestApproval: (info) => this._requestApproval(conv, info),
       requestChoice: (info) => this._requestChoice(conv, info),
       readScreen: () => this._requestScreen(sessionId),
+      // 下载默认落在数据目录下，和 ai-uploads 并列；工具层只调用不回写
+      dataDir: () => this.store.dataDir(),
+      // 传输进度按 callId 回推面板：大文件只转圈不显示进度，用户分不清是在传还是卡死
+      reportProgress: (info) => this.emitTurn(conv, { type: 'toolProgress', ...info }),
       // 停止按钮要能掐断正在跑的远程命令，否则命令得自己等到 commandTimeoutSec 才放手
       signal: abort.signal,
     });
@@ -1290,6 +1397,8 @@ class AiManager {
     try {
       for (let round = 0; round < settings.maxTurns; round += 1) {
         if (abort.signal.aborted) break;
+        // 新一轮：上一轮的 live 节点已落进 record，清空内存快照重新累积
+        conv.liveNodes = [];
         // 工具调用之间才是安全边界：在模型请求组装之前把插话并进上下文，
         // 既不打断正在跑的命令，也能让模型在下一步就看到新的约束。
         if (conv.steering.length) {
@@ -1418,10 +1527,13 @@ class AiManager {
         for (const call of result.toolCalls) {
           // 过程行的展示文本：命令用 command，文件工具用路径（回放与老记录重建都靠它）
           const isFileTool = call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file';
+          const isXferTool = call.name === 'list_dir' || call.name === 'upload_file'
+            || call.name === 'download_file' || call.name === 'copy_between_hosts';
           const command = isFileTool && typeof call.args?.path === 'string'
             ? call.args.path.trim().slice(0, 400)
-            : call.name === 'web_search' && typeof call.args?.query === 'string' ? call.args.query.trim().slice(0, 400)
-              : (call.args && typeof call.args.command === 'string' ? call.args.command : '');
+            : isXferTool ? xferLabel(call)
+              : call.name === 'web_search' && typeof call.args?.query === 'string' ? call.args.query.trim().slice(0, 400)
+                : (call.args && typeof call.args.command === 'string' ? call.args.command : '');
           // ask_user 自己发 ask / 落 choice，不能再套一层命令卡片
           const isAsk = call.name === 'ask_user';
           // OpenAI 要求每个 tool_call 都有对应回包，缺一条下一轮请求就会被拒
@@ -1548,6 +1660,11 @@ class AiManager {
     } finally {
       conv.running = false;
       conv.abort = null;
+      // 回合结束：进行中节点已全部落进 record，内存快照不再需要
+      conv.liveNodes = [];
+      // SFTP 通道不在这里关：同一资产的多个会话共用一条 SSH 连接和一个 SFTP 子系统，
+      // 这轮结束就关会掐断另一个会话正在进行的传输。改由 aiTransfer 的空闲计时回收，
+      // SSH 连接断开时它自己挂的 close 监听会兜底清理。
       this._rejectApprovals(conv, 'ended');
       // 收尾这轮又追加了正文与工具回包，圆环要显示的是真正留下来的量
       if (scope) this.emitContext(conv, this._budget(conv, scope));

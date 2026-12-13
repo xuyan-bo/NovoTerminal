@@ -26,8 +26,13 @@
  */
 
 const iconv = require('iconv-lite');
+const fs = require('fs');
+const path = require('path');
 const { exec, platformOf } = require('../ssh/exec');
 const { searchWeb } = require('./webSearch');
+const {
+  listDir, transfer, inspectSource, resolveTargetPath, openSftp, fmtSize, posixBase,
+} = require('./aiTransfer');
 
 /** 日志只记命令名与长度：整条命令行常带明文口令（mysql -p…、curl -u…），不能进持久化日志。 */
 function commandBrief(text) {
@@ -840,6 +845,77 @@ const DEFINITIONS = [
   {
     type: 'function',
     function: {
+      name: 'list_dir',
+      description: '列出目录内容，传 host 就是那台资产上的目录，不传 host 就是用户本机电脑上的目录。path 必须是绝对路径。depth 控制递归层数（0 只列当前层，最大 3）；pattern 按文件名过滤（支持 * 和 ?，如 *.jar）。单次最多返回 200 项，超出会明确告诉你还有更多未显示。用户给的是一个文件夹地址、你要先看清里面有什么再决定传哪些时用它。注意 run_command 只能看远端主机，看不到用户本机目录——列本地目录只能用这个工具。',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '目录绝对路径' },
+          depth: { type: 'integer', description: '递归层数，0 表示只列当前层，最大 3' },
+          pattern: { type: 'string', description: '文件名通配过滤，如 *.jar、app-?.tar' },
+          limit: { type: 'integer', description: '本次最多返回多少项，默认 200，最大 500' },
+        },
+        required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'upload_file',
+      description: '把用户本机电脑上的文件或目录上传到指定资产。local_path 是本机绝对路径；remote_path 是资产上的绝对路径，目标是已存在的目录时按 scp 习惯把源的名字放进去，父目录会自动逐级创建。源是目录时必须先用 list_dir 看清内容并传 recursive=true。上传会覆盖目标端的同名文件，但不会删除目标目录里的其他文件。确认卡片会显示本地源路径、目标资产与路径、文件数和总大小，用户据此判断能不能传——rationale 要说明这次传什么、落到哪、是新建还是覆盖。',
+      parameters: {
+        type: 'object',
+        properties: {
+          local_path: { type: 'string', description: '本机绝对路径，文件或目录' },
+          remote_path: { type: 'string', description: '资产上的绝对路径' },
+          recursive: { type: 'boolean', description: '源是目录时为 true，整目录递归上传' },
+          rationale: { type: 'string', description: '确认卡片正文给用户看的一句话：传什么、落到哪、新建还是覆盖' },
+        },
+        required: ['local_path', 'remote_path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'download_file',
+      description: '把指定资产上的文件或目录下载到用户本机。remote_path 是资产上的绝对路径；local_path 省略时落到应用的下载目录（工具会告诉你实际路径），指定时必须是本机绝对路径，且默认不覆盖已存在的文件，确实要覆盖才传 overwrite=true。源是目录时传 recursive=true。这个工具只能新建或覆盖（需显式确认）本地文件，不会删除或重命名用户已有的文件。',
+      parameters: {
+        type: 'object',
+        properties: {
+          remote_path: { type: 'string', description: '资产上的绝对路径' },
+          local_path: { type: 'string', description: '本机绝对路径；省略则落到应用下载目录' },
+          recursive: { type: 'boolean', description: '源是目录时为 true' },
+          overwrite: { type: 'boolean', description: '是否允许覆盖已存在的本地文件，默认否' },
+          rationale: { type: 'string', description: '确认卡片正文给用户看的一句话：从哪台下什么、落到本地哪里' },
+        },
+        required: ['remote_path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'copy_between_hosts',
+      description: '在两台资产之间直接搬文件或目录，数据从源主机流式传到目标主机，不经过用户本机磁盘。source_host 与 target_host 都必须在本次会话的目标范围内，可以相同也可以不同。源是目录时传 recursive=true。集群部署时把一台机器上已有的包直接分发到另一台，用它比「下载到本地再上传」快一倍且不占本地磁盘。',
+      parameters: {
+        type: 'object',
+        properties: {
+          source_host: { type: 'string', description: '源资产（资产名或主机名）' },
+          source_path: { type: 'string', description: '源资产上的绝对路径' },
+          target_host: { type: 'string', description: '目标资产（资产名或主机名）' },
+          target_path: { type: 'string', description: '目标资产上的绝对路径' },
+          recursive: { type: 'boolean', description: '源是目录时为 true' },
+          rationale: { type: 'string', description: '确认卡片正文给用户看的一句话：从哪台搬什么到哪台' },
+        },
+        required: ['source_host', 'source_path', 'target_host', 'target_path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'ask_user',
       description: '向用户提一个带候选项的问题。只在「信息不足以决定下一步，且选错方向代价明显」时使用，例如要清理哪些目录、重启哪个服务；用户可以选择某一项，也可以在候选项下面的输入框里自由回答。不要用它的结果代替命令执行结果。',
       parameters: {
@@ -870,7 +946,7 @@ const DEFINITIONS = [
     type: 'function',
     function: {
       name: 'list_assets',
-      description: '列出资产库里全部资产（id、名称、主机、端口、SSH 可达状态 sshState）。sshState 取值：ready=SSH 通道已就绪可直接下发命令；connecting=连接中；failed=最近一次连接失败；unknown=尚未探测过，本轮范围没含它且执行时不可达会被跳过；none=未配置 SSH 访问方式。资产设置里「AI 工作台访问=不允许」的资产不会出现在本清单中，也不在执行范围里；用户问起某台找不到的资产时可以提示去资产编辑里检查这项设置。默认执行范围是「全部资产」，sshState=ready 的资产已建好通道；要临时收窄范围时引导用户点输入框旁的「+」添加资产，不要擅自替用户决定范围。用户可以用资产名指代目标机器。',
+      description: '列出本会话可见的资产（id、名称、主机、端口、SSH 可达状态 sshState）。sshState 取值：ready=SSH 通道已就绪可直接下发命令；connecting=连接中；failed=最近一次连接失败；unknown=尚未探测过，本轮范围没含它且执行时不可达会被跳过；none=未配置 SSH 访问方式。用户已限定目标时，本清单只含限定的资产——这就是本会话的全部执行范围，不得对清单外的机器执行或声称其在范围内；只有用户明确要求扩大范围时才引导用户点输入框旁的「+」追加资产。资产设置里「AI 工作台访问=不允许」的资产不会出现在清单中。用户可以用资产名指代目标机器。',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -1014,11 +1090,12 @@ function createTools(ctx) {
       sessionId, hosts: hostsList.map((h) => h.host), ms: Date.now() - started,
       failed: failedCount, command: commandBrief(command),
     });
-    const sections = results.map((r) => {
+    const sections = results.map((r, i) => {
       const head = r.canceled ? '[已停止] '
         : r.failed ? '[失败] '
           : '[exit ' + (r.exitCode == null ? '?' : r.exitCode) + '] ';
-      return '[' + r.host + '] ' + head + '\n' + (r.text || '(no output)');
+      // 用用户命名的资产名作前缀，模型才不会照抄裸主机名/IP 去汇报
+      return '[' + (probed[i].assetName || r.host) + '] ' + head + '\n' + (r.text || '(no output)');
     });
     const outcome = {
       channel: 'exec',
@@ -1477,8 +1554,318 @@ function createTools(ctx) {
     }
   }
 
+  /** 卡片与确认文案里的主机称呼：用户认得资产名，不认得裸 IP。 */
+  function hostLabel(host) {
+    return (host && (host.assetName || host.host)) || '';
+  }
+
+  /** 下载默认落点：应用数据目录下的 ai-downloads，与 ai-uploads 并列，不污染桌面与其他目录。 */
+  function downloadDir() {
+    const base = typeof ctx.dataDir === 'function' ? ctx.dataDir() : '';
+    if (!base) return '';
+    const dir = path.join(base, 'ai-downloads');
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (_) { /* 建不出来就让后续写入报错，这里不吞 */ }
+    return dir;
+  }
+
+  function localPathError(raw, label) {
+    const p = typeof raw === 'string' ? raw.trim() : '';
+    if (!p) return label + ' required';
+    if (!path.isAbsolute(p)) return label + ' 必须是本机绝对路径（Windows 形如 C:\\dir\\file，Linux 形如 /home/you/file），收到的是：' + p;
+    return '';
+  }
+
+  function remotePathError(raw) {
+    const p = typeof raw === 'string' ? raw.trim() : '';
+    if (!p) return '远端路径 required';
+    if (p[0] !== '/') return '远端路径必须是绝对路径（以 / 开头），收到的是：' + p;
+    return '';
+  }
+
+  /** 打开某台资产的 SFTP 子系统；失败时给一句能指导下一步的话，而不是裸错误码。 */
+  async function sftpOf(host) {
+    try {
+      return { sftp: await openSftp(host) };
+    } catch (err) {
+      return { error: '拿不到 ' + hostLabel(host) + ' 的 SFTP 通道（' + err.message + '）。先确认这台资产的 SSH 连接是就绪状态。' };
+    }
+  }
+
+  /** 三个传输工具共用的审批口径：写远端或写本地都必须让用户看到源、目标、体量。 */
+  async function approveTransfer(name, command, reason, host, hostList) {
+    if (settings.permission === 'full') return 'allow';
+    return requestApproval({
+      name, command, reason, readOnly: false,
+      hosts: hostList || hostRows(host),
+    });
+  }
+
+  function deniedOutcome(decision, what) {
+    return decision === 'deny'
+      ? { channel: 'file', denied: 'deny', text: '用户拒绝了这次' + what + '。不要重试同一操作，先说明为什么需要它。' }
+      : { channel: 'file', denied: decision, text: '这一轮已经结束，' + what + '没有执行。' };
+  }
+
+  async function listDirTool(args, opts = {}) {
+    if (opts.onStart) opts.onStart();
+    const raw = typeof args.path === 'string' ? args.path.trim() : '';
+    if (!raw) return { channel: 'file', failed: true, text: 'path required' };
+    const wantHost = args.host != null && args.host !== '';
+    const listOpts = { depth: args.depth, pattern: args.pattern, limit: args.limit };
+
+    if (!wantHost) {
+      const bad = localPathError(raw, 'path');
+      if (bad) return { channel: 'file', failed: true, text: bad };
+      try {
+        const out = await listDir({ kind: 'local', path: raw }, listOpts);
+        return { channel: 'file', exitCode: out.ok ? 0 : 1, text: out.text };
+      } catch (error) {
+        return { channel: 'file', failed: true, text: '列举本地目录失败：' + error.message };
+      }
+    }
+
+    if (!hosts.length) return noHostOutcome('file');
+    const host = pickHost(args.host);
+    if (!host) return { channel: 'file', failed: true, text: 'host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
+    const bad = remotePathError(raw);
+    if (bad) return { channel: 'file', failed: true, text: bad };
+    const open = await sftpOf(host);
+    if (open.error) return { channel: 'file', failed: true, text: open.error };
+    try {
+      const out = await listDir({ kind: 'remote', sftp: open.sftp, path: raw }, listOpts);
+      return tagHosts({ channel: 'file', exitCode: out.ok ? 0 : 1, text: out.text }, host);
+    } catch (error) {
+      return tagHosts({ channel: 'file', failed: true, text: '列举远端目录失败：' + error.message }, host);
+    }
+  }
+
+  async function uploadTool(args, opts = {}) {
+    if (!hosts.length) return noHostOutcome('file');
+    const host = pickHost(args.host);
+    if (!host) return { channel: 'file', failed: true, text: 'host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
+    const badLocal = localPathError(args.local_path, 'local_path');
+    if (badLocal) return { channel: 'file', failed: true, text: badLocal };
+    const badRemote = remotePathError(args.remote_path);
+    if (badRemote) return { channel: 'file', failed: true, text: badRemote };
+
+    const localPath = String(args.local_path).trim();
+    const remotePath = String(args.remote_path).trim();
+    const recursive = args.recursive === true;
+    const from = { kind: 'local', path: localPath };
+    let info;
+    try {
+      info = await inspectSource(from, localPath, recursive);
+    } catch (error) {
+      return { channel: 'file', failed: true, text: error.message };
+    }
+    if (info.needRecursive) {
+      return { channel: 'file', failed: true, text: localPath + ' 是目录。先用 list_dir 看清里面有什么，再传 recursive=true 整目录上传。' };
+    }
+    if (info.truncated) {
+      return { channel: 'file', failed: true, text: '目录里文件数超过单次上限，请用 list_dir 缩小范围后分批上传。' };
+    }
+    if (!info.files) {
+      return { channel: 'file', failed: true, text: localPath + ' 里没有可上传的文件（空目录或全部被过滤）。' };
+    }
+
+    const reason = [(typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : ''),
+      info.files + ' 个文件 · ' + fmtSize(info.bytes)].filter(Boolean).join(' · ');
+    const decision = await approveTransfer('upload_file',
+      localPath + ' → ' + hostLabel(host) + ':' + remotePath, reason, host);
+    if (decision !== 'allow') return deniedOutcome(decision, '上传');
+
+    if (opts.onStart) opts.onStart();
+    const open = await sftpOf(host);
+    if (open.error) return { channel: 'file', failed: true, text: open.error };
+    const to = { kind: 'remote', sftp: open.sftp, path: remotePath };
+    const started = Date.now();
+    try {
+      const dst = await resolveTargetPath(from, to, localPath);
+      const res = await transfer(from, { ...to, path: dst }, {
+        recursive, signal, onProgress: opts.onProgress,
+      });
+      log && log.info('ai', 'ai upload finished', {
+        sessionId: host.sessionId, host: host.host, from: localPath, to: dst,
+        files: res.files, bytes: res.bytes, ms: Date.now() - started,
+      });
+      return tagHosts({
+        channel: 'file', exitCode: 0,
+        text: '已上传 ' + localPath + ' → ' + hostLabel(host) + ':' + dst
+          + '（' + res.files + ' 个文件，' + fmtSize(res.bytes) + '，耗时 ' + ((Date.now() - started) / 1000).toFixed(1) + ' 秒）。',
+      }, host);
+    } catch (error) {
+      if (error.code === 'AI_XFER_CANCELED') {
+        return { channel: 'file', canceled: true, text: '用户已停止这一轮，上传被中断，目标端可能留有部分文件。' };
+      }
+      log && log.error('ai', 'ai upload failed', {
+        sessionId: host.sessionId, host: host.host, from: localPath, to: remotePath,
+        code: error.code, message: error.message,
+      });
+      return tagHosts({ channel: 'file', failed: true, text: '上传失败：' + error.message }, host);
+    }
+  }
+
+  async function downloadTool(args, opts = {}) {
+    if (!hosts.length) return noHostOutcome('file');
+    const host = pickHost(args.host);
+    if (!host) return { channel: 'file', failed: true, text: 'host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
+    const badRemote = remotePathError(args.remote_path);
+    if (badRemote) return { channel: 'file', failed: true, text: badRemote };
+    const remotePath = String(args.remote_path).trim();
+    const recursive = args.recursive === true;
+
+    const open = await sftpOf(host);
+    if (open.error) return { channel: 'file', failed: true, text: open.error };
+    const from = { kind: 'remote', sftp: open.sftp, path: remotePath };
+    let info;
+    try {
+      info = await inspectSource(from, remotePath, recursive);
+    } catch (error) {
+      return tagHosts({ channel: 'file', failed: true, text: '读不到源：' + error.message }, host);
+    }
+    if (info.needRecursive) {
+      return { channel: 'file', failed: true, text: remotePath + ' 是目录。先用 list_dir 看清里面有什么，再传 recursive=true 整目录下载。' };
+    }
+    if (info.truncated) {
+      return { channel: 'file', failed: true, text: '目录里文件数超过单次上限，请先用 list_dir 缩小范围后分批下载。' };
+    }
+
+    let localPath = typeof args.local_path === 'string' ? args.local_path.trim() : '';
+    if (!localPath) {
+      const dir = downloadDir();
+      if (!dir) return { channel: 'file', failed: true, text: '拿不到应用数据目录，无法确定默认下载位置；请显式给 local_path。' };
+      localPath = path.join(dir, posixBase(remotePath));
+    } else {
+      const badLocal = localPathError(localPath, 'local_path');
+      if (badLocal) return { channel: 'file', failed: true, text: badLocal };
+    }
+    // 不覆盖用户已有文件：这是「只读本地」承诺的落地。要覆盖必须显式 overwrite。
+    if (args.overwrite !== true && fs.existsSync(localPath)) {
+      return {
+        channel: 'file', failed: true,
+        text: '本地已存在 ' + localPath + '。换一个文件名/目录，或确认要覆盖时传 overwrite=true。',
+      };
+    }
+
+    const reason = [(typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : ''),
+      info.files + ' 个文件 · ' + fmtSize(info.bytes)].filter(Boolean).join(' · ');
+    const decision = await approveTransfer('download_file',
+      hostLabel(host) + ':' + remotePath + ' → ' + localPath, reason, host);
+    if (decision !== 'allow') return deniedOutcome(decision, '下载');
+
+    if (opts.onStart) opts.onStart();
+    const to = { kind: 'local', path: localPath };
+    const started = Date.now();
+    try {
+      const dst = await resolveTargetPath(from, to, remotePath);
+      const res = await transfer(from, { ...to, path: dst }, {
+        recursive, signal, onProgress: opts.onProgress,
+      });
+      log && log.info('ai', 'ai download finished', {
+        sessionId: host.sessionId, host: host.host, from: remotePath, to: dst,
+        files: res.files, bytes: res.bytes, ms: Date.now() - started,
+      });
+      return tagHosts({
+        channel: 'file', exitCode: 0,
+        text: '已下载 ' + hostLabel(host) + ':' + remotePath + ' → ' + dst
+          + '（' + res.files + ' 个文件，' + fmtSize(res.bytes) + '，耗时 ' + ((Date.now() - started) / 1000).toFixed(1) + ' 秒）。',
+      }, host);
+    } catch (error) {
+      if (error.code === 'AI_XFER_CANCELED') {
+        return { channel: 'file', canceled: true, text: '用户已停止这一轮，下载被中断，本地可能留有部分文件。' };
+      }
+      log && log.error('ai', 'ai download failed', {
+        sessionId: host.sessionId, host: host.host, from: remotePath, to: localPath,
+        code: error.code, message: error.message,
+      });
+      return tagHosts({ channel: 'file', failed: true, text: '下载失败：' + error.message }, host);
+    }
+  }
+
+  async function copyHostsTool(args, opts = {}) {
+    if (!hosts.length) return noHostOutcome('file');
+    const srcHost = pickHost(args.source_host);
+    if (!srcHost) return { channel: 'file', failed: true, text: 'source_host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
+    const dstHost = pickHost(args.target_host);
+    if (!dstHost) return { channel: 'file', failed: true, text: 'target_host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
+    const badSrc = remotePathError(args.source_path);
+    if (badSrc) return { channel: 'file', failed: true, text: badSrc };
+    const badDst = remotePathError(args.target_path);
+    if (badDst) return { channel: 'file', failed: true, text: badDst };
+    const srcPath = String(args.source_path).trim();
+    const dstPathRaw = String(args.target_path).trim();
+    const recursive = args.recursive === true;
+
+    const srcOpen = await sftpOf(srcHost);
+    if (srcOpen.error) return { channel: 'file', failed: true, text: srcOpen.error };
+    const dstOpen = await sftpOf(dstHost);
+    if (dstOpen.error) return { channel: 'file', failed: true, text: dstOpen.error };
+
+    const from = { kind: 'remote', sftp: srcOpen.sftp, path: srcPath };
+    let info;
+    try {
+      info = await inspectSource(from, srcPath, recursive);
+    } catch (error) {
+      return { channel: 'file', failed: true, text: '读不到源：' + error.message };
+    }
+    if (info.needRecursive) {
+      return { channel: 'file', failed: true, text: srcPath + ' 是目录。先用 list_dir 看清里面有什么，再传 recursive=true。' };
+    }
+    if (info.truncated) {
+      return { channel: 'file', failed: true, text: '目录里文件数超过单次上限，请先用 list_dir 缩小范围后分批搬运。' };
+    }
+
+    const to = { kind: 'remote', sftp: dstOpen.sftp, path: dstPathRaw };
+    const dstPath = await resolveTargetPath(from, to, srcPath);
+    if (srcHost.sessionId === dstHost.sessionId && srcPath === dstPath) {
+      return { channel: 'file', failed: true, text: '源和目标指向同一个文件（' + srcPath + '），不会对自己做无意义的复制。' };
+    }
+
+    const labels = hostLabel(srcHost) + ':' + srcPath + ' → ' + hostLabel(dstHost) + ':' + dstPath;
+    const reason = [(typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : ''),
+      info.files + ' 个文件 · ' + fmtSize(info.bytes)].filter(Boolean).join(' · ');
+    const decision = await approveTransfer('copy_between_hosts', labels, reason, dstHost, [
+      { sessionId: srcHost.sessionId, host: srcHost.host, assetName: srcHost.assetName || '' },
+      { sessionId: dstHost.sessionId, host: dstHost.host, assetName: dstHost.assetName || '' },
+    ]);
+    if (decision !== 'allow') return deniedOutcome(decision, '跨机复制');
+
+    if (opts.onStart) opts.onStart();
+    const started = Date.now();
+    try {
+      const res = await transfer(from, { ...to, path: dstPath }, {
+        recursive, signal, onProgress: opts.onProgress,
+      });
+      log && log.info('ai', 'ai host-to-host copy finished', {
+        sessionId: srcHost.sessionId, src: srcPath,
+        targetSession: dstHost.sessionId, target: dstPath,
+        files: res.files, bytes: res.bytes, ms: Date.now() - started,
+      });
+      return {
+        channel: 'file', exitCode: 0,
+        text: '已复制 ' + hostLabel(srcHost) + ':' + srcPath + ' → ' + hostLabel(dstHost) + ':' + dstPath
+          + '（' + res.files + ' 个文件，' + fmtSize(res.bytes) + '，流式直传未落本地磁盘，耗时 '
+          + ((Date.now() - started) / 1000).toFixed(1) + ' 秒）。',
+      };
+    } catch (error) {
+      if (error.code === 'AI_XFER_CANCELED') {
+        return { channel: 'file', canceled: true, text: '用户已停止这一轮，复制被中断，目标端可能留有部分文件。' };
+      }
+      log && log.error('ai', 'ai host-to-host copy failed', {
+        src: srcPath, target: dstPath, code: error.code, message: error.message,
+      });
+      return { channel: 'file', failed: true, text: '跨机复制失败：' + error.message };
+    }
+  }
+
   async function invoke(call, onStart) {
     const args = call.args || {};
+    const onProgress = (info) => {
+      if (typeof ctx.reportProgress !== 'function') return;
+      ctx.reportProgress({ callId: call.id, name: call.name, ...info });
+    };
     if (call.name === 'run_command') {
       if (typeof args.command !== 'string' || !args.command.trim()) throw aiToolError('AI_ARGS', 'command required');
       if (!hosts.length) return noHostOutcome('exec');
@@ -1559,16 +1946,20 @@ function createTools(ctx) {
       if (!query) throw aiToolError('AI_ARGS', 'query required');
       return webSearchTool(query, { onStart });
     }
+    if (call.name === 'list_dir') return listDirTool(args, { onStart });
+    if (call.name === 'upload_file') return uploadTool(args, { onStart, onProgress });
+    if (call.name === 'download_file') return downloadTool(args, { onStart, onProgress });
+    if (call.name === 'copy_between_hosts') return copyHostsTool(args, { onStart, onProgress });
     if (call.name === 'list_assets') {
       if (onStart) onStart();
       const rows = typeof ctx.listAssets === 'function' ? ctx.listAssets() : [];
-      if (!rows.length) return { channel: 'assets', text: '资产库里还没有任何资产。' };
+      if (!rows.length) return { channel: 'assets', text: '本会话范围内没有可见资产。' };
       const stateText = { ready: '可达(通道已就绪)', connecting: '连接中', failed: '最近连接失败', unknown: '未探测', none: '未配置SSH' };
       const text = '共 ' + rows.length + ' 台资产：\n' + rows.map((r) => '- ' + r.name
         + ' · ' + r.host + (r.ssh && r.port && r.port !== 22 ? ':' + r.port : '')
         + ' · ' + (stateText[r.sshState] || r.sshState)).join('\n')
-        + '\n默认执行范围是「全部资产」：ready 状态的资产可直接对其执行（不可达的会被跳过并说明）；'
-        + '用户点「+」添加资产后范围收窄为所选。不要替用户决定范围。';
+        + '\n以上即本会话的全部可见资产与执行范围：ready 状态的资产可直接执行（不可达的会被跳过并说明）。'
+        + '不得对清单外的机器执行或声称其在范围内；只有用户明确要求扩大范围时才引导其点「+」追加资产。';
       return { channel: 'assets', text };
     }
     throw aiToolError('AI_UNKNOWN_TOOL', 'unknown tool: ' + String(call.name).slice(0, 60));
@@ -1624,6 +2015,29 @@ function createTools(ctx) {
       };
     });
   }
+  // 列举与传输工具在任何会话形态下都要能指定主机：不传 host 表示用户本机目录，
+  // 传 host 才是远端资产。单机内嵌面板也必须带这个参数，否则列不了远端目录。
+  const xferHostParam = {
+    type: 'string',
+    description: '目标资产（资产名或主机名）；省略表示用户本机电脑上的目录，'
+      + (hosts.length === 1
+        ? '本会话只有 ' + hostLabel(hosts[0]) + ' 可选'
+        : '可选：' + hostListText()),
+  };
+  definitions = definitions.map((d) => {
+    const name = d.function.name;
+    if (name !== 'list_dir' && name !== 'upload_file' && name !== 'download_file') return d;
+    return {
+      ...d,
+      function: {
+        ...d.function,
+        parameters: {
+          ...d.function.parameters,
+          properties: { ...d.function.parameters.properties, host: xferHostParam },
+        },
+      },
+    };
+  });
   return { definitions, invoke };
 }
 

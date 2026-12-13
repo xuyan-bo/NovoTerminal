@@ -221,6 +221,10 @@
                                 </div>
                                 <div v-if="n.nk === 'cmd' && n.auto" class="step-note">{{ $t('ai.autoRanNote') }}</div>
                                 <div v-if="n.reason" class="step-note">{{ n.reason }}</div>
+                                <div v-if="n.nk === 'cmd' && n.progress" class="xfer">
+                                  <div class="xfer-bar"><div class="xfer-fill" :style="{ width: xferPct(n) + '%' }"></div></div>
+                                  <div class="xfer-note mono">{{ xferNote(n) }}</div>
+                                </div>
                                 <div v-if="n.nk === 'cmd' && n.output" class="cmd-out mono" :data-out-key="n.key" :style="capStyle">{{ n.output }}</div>
                                 <div v-if="n.nk === 'choice'" class="choice-list">
                                   <div class="choice-q">{{ n.question }}</div>
@@ -375,11 +379,11 @@
           class="t-chip"
           :class="{ 'is-cur': t.cur }"
         >
-          <span class="tg-dot" :class="t.state" :title="$t('conn.' + t.state)"></span>
+          <span v-if="!t.noTag" class="tg-dot" :class="t.state" :title="$t('conn.' + t.state)"></span>
           <span class="tg-name mono" :title="t.name">{{ t.name }}</span>
           <span v-if="t.cur && !t.noTag" class="tg-cur">{{ $t('ai.targetsCurrent') }}</span>
           <span
-            v-else
+            v-else-if="!t.noTag"
             class="tg-x"
             :title="$t('ai.targetsRemove')"
             @click="removeTarget(t.assetId)"
@@ -499,7 +503,6 @@
                   <div class="drop-item">
                     <el-icon><Monitor /></el-icon>
                     <span>{{ $t(workspace ? 'ai.menuPickAssets' : 'ai.menuSessions') }}</span>
-                    <span class="drop-sub mono">SSH</span>
                   </div>
                 </el-dropdown-item>
               </el-dropdown-menu>
@@ -595,7 +598,7 @@ import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
 import AiSessionList from './AiSessionList.vue';
 import { isElementIcon } from '../../lib/icons';
 import {
-  nextKey, nextUserId, pad2, clip, fmtS, fmtK,
+  nextKey, nextUserId, pad2, clip, fmtS, fmtK, fmtBytes,
   isUserRow, EMPTY_CTX, newTurn, splitSegments, isBadStep, closeTurn, rowsFromRecord,
 } from '../../lib/aiSession';
 
@@ -623,6 +626,10 @@ const TOOL_LABELS = {
   write_file: 'ai.toolWriteFile',
   edit_file: 'ai.toolEditFile',
   web_search: 'ai.toolWebSearch',
+  list_dir: 'ai.toolListDir',
+  upload_file: 'ai.toolUploadFile',
+  download_file: 'ai.toolDownloadFile',
+  copy_between_hosts: 'ai.toolCopyHosts',
 };
 /** 过程行每个工具的图标：Element Plus 组件名（main.js 已全量注册）或 public/icons 里的自有 SVG 名；
  * 新工具与 TOOL_LABELS 各加一条。选型注意：Cpu/Monitor 这类底部带引脚/底座的字形视觉重心偏上，与文字对不齐。 */
@@ -633,6 +640,10 @@ const TOOL_ICONS = {
   write_file: 'DocumentAdd',
   edit_file: 'EditPen',
   web_search: 'Search',
+  list_dir: 'Folder',
+  upload_file: 'Upload',
+  download_file: 'Download',
+  copy_between_hosts: 'Sort',
 };
 
 export default {
@@ -692,6 +703,12 @@ export default {
       historyOpen: false,
       historyLoading: false,
       historyRows: [],
+      /** 正在后台运行的已归档会话 id（转圈图标） */
+      runningSessionIds: [],
+      /** 运行中会话的真实槽位 convKey（多轮会话在 ws-live: 跑、侧栏是 ws: 记录行，切回要用它） */
+      runningConvs: {},
+      /** 各会话最后查看时的 updatedAt；之后有新内容且未再查看才显示绿点 */
+      seenRecords: {},
       historyAsset: null,
       historyKeyword: '',
       historySort: 'time',
@@ -708,8 +725,10 @@ export default {
       /** 主进程对话槽位身份：工作台按会话分槽并行（live 对话 ws-live:<scope>，载入记录 ws:<recordId>），
        *  事件与请求都带它路由；内嵌面板无此概念，留空。 */
       convKey: '',
-      /** 切走后仍占侧栏一行的进行中 live 对话快照（含 convKey），点它可切回；done 落记录后清除 */
-      liveRowInfo: null,
+      /** 切走后仍在后台跑的会话快照，按 convKey 存放（含 convKey），点它可切回；done 落记录后清除。
+       *  必须是字典而不是单槽：工作台可能同时有多场未落盘的会话，单槽会被后离开的那场顶掉，
+       *  先离开的会话直接从侧栏消失。 */
+      liveRows: {},
       /** 按会话身份保管的排队消息：切走/切回时不串会话、不丢消息 */
       queuedByConv: {},
       // 会话右键菜单：x/y 为定位于视口的坐标，row 为目标行（不含 live 行）
@@ -804,10 +823,7 @@ export default {
      *  选定资产后即限定为所选，全部资产选项随之取消。 */
     scopeChips() {
       if (!this.workspace || this.targetIds.length) return this.targetChips;
-      const sess = sshAssets().slice(0, TARGET_CAP).map((n) => store.aiSessions[n.id]).filter(Boolean);
-      const state = sess.some((s) => s.state === 'error') ? 'error'
-        : sess.some((s) => s.state === 'connecting') ? 'connecting' : 'ready';
-      return [{ assetId: '__all__', name: this.$t('ai.menuAllAssets'), cur: true, noTag: true, state }];
+      return [{ assetId: '__all__', name: this.$t('ai.menuAllAssets'), cur: true, noTag: true }];
     },
     /** 范围条左侧标签：工作台未选资产时标注「全部资产」，否则与内嵌面板同为「N 台」 */
     scopeLabel() {
@@ -883,7 +899,30 @@ export default {
     /** 归档过的记录加上未归档的当前对话，过滤与排序都在这里收敛，模板只管分组渲染。 */
     historyRowsView() {
       const live = this.liveRow();
-      const rows = (live ? [live] : []).concat(this.historyRows);
+      const running = new Set(this.runningSessionIds);
+      // recordId → 真实运行槽位 convKey：多轮会话切回必须用它，否则事件对不上、内容停在旧快照
+      const runKeyOf = {};
+      for (const [ck, rid] of Object.entries(this.runningConvs)) {
+        if (rid) runKeyOf[rid] = ck;
+      }
+      // 归档记录带运行/未读标记：运行中转圈，完成但没再查看显示绿点
+      // 后台并行会话各占一行：凡是切走时还在跑、又还没落盘的，都从 liveRows 补回来，
+      // 这样同时开几场会话不会互相顶掉，也不会从列表里凭空消失
+      const recRows = this.historyRows.map((s) => ({
+        ...s,
+        running: running.has(s.id),
+        runConvKey: runKeyOf[s.id] || '',
+        // 当前正在查看的不算未读
+        unread: s.id !== this.recordId && !running.has(s.id)
+          && (Number(s.updatedAt) || 0) > (Number(this.seenRecords[s.id]) || 0),
+      }));
+      // 记录行已按 runConvKey 占位的运行中会话不再重复出快照行；
+      // 当前会话的快照行只在 liveRow() 缺席时兜底，记录列表没刷新到也不能让行消失
+      const runKeys = new Set(recRows.map((r) => r.runConvKey).filter(Boolean));
+      const pending = Object.values(this.liveRows)
+        .filter((r) => r && r.convKey && !runKeys.has(r.convKey)
+          && (r.convKey !== this.convKey || !live));
+      const rows = (live ? [live] : []).concat(pending).concat(recRows);
       const kw = this.historyKeyword.trim().toLowerCase();
       const hit = kw
         ? rows.filter((s) => ((s.title || '') + ' ' + (s.preview || '')).toLowerCase().includes(kw))
@@ -1002,8 +1041,24 @@ export default {
       this.layoutChips();
       this.setupChipObserver();
     });
-    // 工作台的会话列表常驻侧栏：进页面就得有数据，不依赖用户点开历史弹窗
-    if (this.workspace) this.refreshHistory();
+    // 工作台的会话列表常驻侧栏：进页面就得有数据，不依赖用户点开历史弹窗。
+    // 没有进行中的现场时默认打开最近一次会话，而不是停在一张空白的新会话页。
+    if (this.workspace) {
+      const keyAtMount = this.convKey;
+      Promise.resolve(this.refreshHistory()).then(() => {
+        // 拉列表期间用户已经新建会话/开始输入就别再插手：顶掉空会话后，
+        // 这条提问会发进刚打开的旧会话，回答也就串到别人名下
+        if (this._disposed || this.items.length || this.recordId
+          || this.convKey !== keyAtMount || this.input.trim() || this.attachments.length) return;
+        // 用 historyRowsView 而不是原始 historyRows：这里带着 running/runConvKey，
+        // 最近一条如果还在后台跑，loadSession 才能直接走真实槽位，而不是撞 AI_BUSY 后错配 convKey
+        const latest = this.historyRowsView
+          .filter((s) => !s.isLive)
+          .slice()
+          .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0];
+        if (latest && latest.id) this.loadSession(latest);
+      });
+    }
   },
   beforeUnmount() {
     this._disposed = true;
@@ -1038,12 +1093,12 @@ export default {
         if (this._disposed || !ev || ev.sessionId !== this.sessionId) return;
         // 工作台并行会话：其他会话（后台跑着的）事件不能灌进当前视图，只同步侧栏
         if (this.workspace && ev.convKey && ev.convKey !== this.convKey) {
-          if (ev.type === 'title' && this.liveRowInfo && this.liveRowInfo.convKey === ev.convKey) {
-            this.liveRowInfo = { ...this.liveRowInfo, title: ev.title || this.liveRowInfo.title };
+          if (ev.type === 'title' && this.liveRows[ev.convKey]) {
+            this.liveRows[ev.convKey] = { ...this.liveRows[ev.convKey], title: ev.title || this.liveRows[ev.convKey].title };
           }
           if (ev.type === 'done') {
             // 只有真的落了记录才撤掉 live 快照行；失败的回合没记录，行还得留着供切回
-            if (ev.recordId && this.liveRowInfo && this.liveRowInfo.convKey === ev.convKey) this.liveRowInfo = null;
+            if (ev.recordId && this.liveRows[ev.convKey]) delete this.liveRows[ev.convKey];
             // 后台会话有了正式记录：它的范围表也从 live 键迁到记录键（与 done 主路径同口径），
             // 再按现表落盘一次——回合发起时的旧清单不能盖掉运行期间的增删
             if (ev.recordId) {
@@ -1113,10 +1168,12 @@ export default {
 
     async loadHistory() {
       if (!this.available || !api.aiHistory) return;
+      // 回包前先记住会话身份：等回包期间用户切走的话，这份历史不能灌进切过去的那场会话
+      const ck = this.convKey;
       try {
         // 这里不传 modelRef：下拉此时还停在设置默认模型上，主进程按会话覆盖值回退才是这条会话真正的窗口
-        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: this.convKey }));
-        if (this._disposed || !r) return;
+        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: ck }));
+        if (this._disposed || !r || ck !== this.convKey) return;
         this.sessionPermission = r.permissionOverride || '';
         if (r.modelOverride) {
           this.sessionModel = r.modelOverride;
@@ -1126,7 +1183,14 @@ export default {
         this.recordId = r.recordId || '';
         // 切回 live 对话时它可能已经完成首轮：范围键从 live 键迁到记录键，与 done 路径同口径
         this.migrateLiveScope(r.recordId);
+        // 以 record 重建已完成的轮次（后台最新进展），再把主进程给的进行中节点补成一条现场 turn
         this.items = rowsFromRecord(r.record);
+        if (Array.isArray(r.liveNodes) && r.liveNodes.length) {
+          const live = newTurn(r.turnId || '');
+          live.nodes = this.nodesFromLive(r.liveNodes);
+          live.live = '';
+          this.items.push(live);
+        }
         // 切回还在跑/已完成首轮的会话不经过 applySession：范围条要按槽位（或记录）
         // 记着的目标清单还原，否则限定会话切回来显示「全部资产」、之后每轮都被收窄。
         // 只在范围表还没有本会话的表项时才还原——用户本运行期增删过就以现表为准。
@@ -1136,13 +1200,39 @@ export default {
         }
         for (const s of r.steering || []) this.putSteerBubble(s, 'queued');
         this.ctx = r.context || { ...EMPTY_CTX };
-        // 上一轮还在跑（例如会话换了宿主）：记录里那条是已归档的片段，新事件另起一个进行中的回合
+        // 上一轮还在跑：优先复用 liveNodes 构造出的进行中 turn（补审批卡片），
+        // 没有现场 turn 时才新起一条，避免切回后出现空白的「处理中」占位。
         this.running = !!r.running;
-        if (this.running) this.hydratePending(this.startTurn(''), r.pending);
+        if (this.running) {
+          const liveTurn = this.items.filter((i) => i.kind === 'turn' && i.running).pop();
+          this.hydratePending(liveTurn || this.startTurn(r.turnId || ''), r.pending);
+        }
         if (this.workspace) this.queued = this.queuedByConv[this.convKey] || [];
+        // 切回来时上一轮可能已经结束（state 事件在后台被丢弃过）：空闲就地续发排队消息，不能永远挂着
+        if (!this.running) this.flushQueue();
         this.follow = true;
         this.scrollToEnd();
       } catch (_) { /* 面板早于会话创建时拿不到历史，属正常 */ }
+    },
+
+    /** 主进程进行中节点快照 → 面板节点：一次性填入、不开打字机，避免切回时重播思考动画 */
+    nodesFromLive(rows) {
+      const out = [];
+      for (const n of rows || []) {
+        if (n.nk === 'think') {
+          out.push({ key: nextKey(), nk: 'think', text: n.text || '', ms: null, running: true, startedAt: 0, open: true });
+        } else if (n.nk === 'say') {
+          // 未闭合的正文续上打字状态，切回后新 delta 才并进同一段，不会断成两块
+          out.push({ key: nextKey(), nk: 'say', text: n.text || '', typing: !n.closed });
+        } else if (n.nk === 'cmd') {
+          out.push({ key: nextKey(), nk: 'cmd', callId: '', name: n.name || '', command: n.command || '', channel: 'exec',
+            state: n.state || 'done', auto: false, output: n.output || '', exitCode: n.exitCode == null ? null : n.exitCode,
+            ms: null, hosts: n.hosts || null, open: false });
+        } else if (n.nk === 'zip') {
+          out.push({ key: nextKey(), nk: 'zip', moved: n.moved, from: n.from, to: n.to });
+        }
+      }
+      return out;
     },
 
     /**
@@ -1315,6 +1405,22 @@ export default {
         this.stick();
         return;
       }
+      if (ev.type === 'toolProgress') {
+        // 只更新已经在跑的卡片：进度是纯展示，不该为它新建回合或改动正文
+        const turn = (ev.turnId && this.items.find((i) => i.kind === 'turn' && i.turnId === ev.turnId))
+          || this.items.filter((i) => i.kind === 'turn' && i.running).pop();
+        if (!turn) return;
+        const node = turn.nodes.find((n) => n.nk === 'cmd' && n.callId === ev.callId);
+        if (!node || node.state !== 'running') return;
+        node.progress = {
+          done: Number(ev.done) || 0,
+          total: Number(ev.total) || 0,
+          bytes: Number(ev.bytes) || 0,
+          totalBytes: Number(ev.totalBytes) || 0,
+          name: ev.name || '',
+        };
+        return;
+      }
       if (ev.type === 'tool') {
         const turn = this.turnOf(ev);
         this.endThink(turn);
@@ -1438,8 +1544,8 @@ export default {
         if (ev.recordId) {
           if (this.workspace) {
             this.migrateLiveScope(ev.recordId);
-            // 这条 live 对话有了正式记录：侧栏的 live 行让位给真实记录行
-            if (this.liveRowInfo && this.liveRowInfo.convKey === this.convKey) this.liveRowInfo = null;
+            // 这条 live 对话有了正式记录：它自己的快照让位给真实记录行（别的并行会话快照不动）
+            if (this.liveRows[this.convKey]) delete this.liveRows[this.convKey];
           }
           this.recordId = ev.recordId;
         }
@@ -1561,9 +1667,10 @@ export default {
     /** 换模型后窗口立刻变，即使还没提问：向主进程重取一次水位，它才知道新模型的预算。 */
     async refreshContext() {
       if (!this.available || !api.aiHistory) return;
+      const ck = this.convKey;
       try {
-        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: this.convKey, modelRef: this.modelRef }));
-        if (!this._disposed && r) this.ctx = r.context || { ...EMPTY_CTX };
+        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: ck, modelRef: this.modelRef }));
+        if (!this._disposed && r && ck === this.convKey) this.ctx = r.context || { ...EMPTY_CTX };
       } catch (_) { /* 拿不到水位不影响提问 */ }
     },
 
@@ -1616,6 +1723,10 @@ export default {
       if (node.name === 'read_file') return this.$t('ai.needRead');
       if (node.name === 'write_file') return this.$t('ai.needFile');
       if (node.name === 'edit_file') return this.$t('ai.needEdit');
+      // 传输类审批必须点明动作：用户要清楚这是把文件搬去别处，而不是改一行内容
+      if (node.name === 'upload_file') return this.$t('ai.needUpload');
+      if (node.name === 'download_file') return this.$t('ai.needDownload');
+      if (node.name === 'copy_between_hosts') return this.$t('ai.needCopy');
       return this.$t('ai.needApproval');
     },
     nodeTitle(node) {
@@ -1638,7 +1749,8 @@ export default {
     nodeStat(node) {
       if (node.nk === 'think') return node.running ? this.elapsed(node.startedAt) : (node.ms ? this.$t('ai.thinkMs', { ms: fmtS(node.ms) }) : '');
       if (node.nk === 'cmd') {
-        if (node.state === 'running') return this.$t('ai.stateRunning');
+        // 传输类工具有进度就报百分比，空转的「执行中」看不出是在传还是卡死
+        if (node.state === 'running') return node.progress ? this.xferPct(node) + '%' : this.$t('ai.stateRunning');
         if (node.state === 'denied') return this.$t('ai.stateDenied');
         if (node.state === 'stopped') return this.$t('ai.stateStopped');
         const secs = node.ms ? ' · ' + fmtS(node.ms) : '';
@@ -1649,6 +1761,25 @@ export default {
       if (node.nk === 'ask') return node.decided ? this.$t('ai.decided.' + node.decided) : this.$t('ai.approveWait') + ' ' + this.elapsed(node.askedAt);
       if (node.state === 'waiting') return this.$t('ai.choiceWait') + ' ' + this.elapsed(node.askedAt);
       return node.picked ? clip(node.picked, 18) : '';
+    },
+
+    /** 传输进度百分比：总量按字节算最准，拿不到字节（如流式直传）时退回文件数 */
+    xferPct(node) {
+      const p = node.progress;
+      if (!p) return 0;
+      const pct = p.totalBytes > 0
+        ? (p.bytes / p.totalBytes) * 100
+        : (p.total > 0 ? (p.done / p.total) * 100 : 0);
+      return Math.max(0, Math.min(100, Math.round(pct)));
+    },
+    xferNote(node) {
+      const p = node.progress;
+      if (!p) return '';
+      const parts = [];
+      if (p.total > 0) parts.push(this.$t('ai.xferFiles', { done: p.done, total: p.total }));
+      if (p.bytes > 0) parts.push(fmtBytes(p.bytes) + (p.totalBytes > 0 ? ' / ' + fmtBytes(p.totalBytes) : ''));
+      if (p.name) parts.push(p.name);
+      return parts.join(' · ');
     },
 
     /** 送进模型的屏幕：只取最近若干行，且尊重设置里的「读取屏幕」开关。 */
@@ -1785,6 +1916,8 @@ export default {
     },
 
     removeTarget(assetId) {
+      // 「全部资产」是范围模式本身，不是可选目标：不允许移除
+      if (!assetId || assetId === '__all__') return;
       releaseAiTarget(this.scopeKey, assetId);
       this.persistTargets();
     },
@@ -2059,17 +2192,19 @@ export default {
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.error = null;
       this._lastSent = { attachments: attachments || [] };
+      // 与 sendText 同理：会话身份在 await 之前固化，插话不能发进切走后的那场会话
+      const convId = this.convKey;
+      const req = {
+        sessionId: this.sessionId, convId, text, mode: 'steer', attachmentIds: attachmentIds || [],
+        targetAssets: this.targetsAssetPayload,
+        scopeAll: this.scopeAll,
+      };
       try {
-        unwrap(await api.aiSend({
-          sessionId: this.sessionId, convId: this.convKey, text, mode: 'steer', attachmentIds: attachmentIds || [],
-          // 排队插话在会话空闲时会被主进程转成普通回合，目标范围必须带上，否则会按单机跑
-          targets: await this.turnTargets(),
-          targetAssets: this.targetsAssetPayload,
-          scopeAll: this.scopeAll,
-        }));
+        // 排队插话在会话空闲时会被主进程转成普通回合，目标范围必须带上，否则会按单机跑
+        unwrap(await api.aiSend({ ...req, targets: await this.turnTargets() }));
       } catch (e) {
         this.logFail('steer', e, { chars: text.length, attachments: (attachmentIds || []).length });
-        this.error = { code: e.code || 'AI_UI', message: e.message };
+        if (convId === this.convKey) this.error = { code: e.code || 'AI_UI', message: e.message };
       }
     },
 
@@ -2182,7 +2317,15 @@ export default {
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this._lastSent = { attachments: attachments || [] };
       const id = msgId || nextUserId();
-      // accepted 标记这条是否真进了主进程记录：失败的消息留在面板上，但不能再参与「第几条提问」计数
+      // 会话身份与上下文必须在任何 await 之前固化：turnTargets 建连的空隙里用户切走会话时，
+      // 请求仍要发回发起时的那场，否则问题整轮跑进切过去的会话（回复串台、原会话凭空消失）。
+      const convId = this.convKey;
+      const req = {
+        sessionId: this.sessionId, convId, text, attachmentIds: attachmentIds || [], id,
+        screen: this.screenText(), cwd: this.cwd, modelRef: this.modelRef, title: this.sessionTitle,
+        targetAssets: this.targetsAssetPayload,
+        scopeAll: this.scopeAll,
+      };
       const bubble = {
         key: nextKey(), kind: 'user', text, attachments: attachments || [],
         id, at: Date.now(), accepted: false,
@@ -2196,34 +2339,34 @@ export default {
       try {
         // 默认「全部资产」范围在这里就地建连（异步）：通道就绪后才把会话 id 清单递给主进程
         const targets = await this.turnTargets();
-        unwrap(await api.aiSend({
-          sessionId: this.sessionId, convId: this.convKey, text, attachmentIds: attachmentIds || [], id,
-          screen: this.screenText(), cwd: this.cwd, modelRef: this.modelRef, title: this.sessionTitle,
-          targets,
-          targetAssets: this.targetsAssetPayload,
-          scopeAll: this.scopeAll,
-        }));
+        unwrap(await api.aiSend({ ...req, targets }));
         bubble.accepted = true;
       } catch (e) {
-        this.running = false;
-        // 主进程在校验阶段就回绝了（未启用、上一条还没结束等），不该留下空回合
-        this.removeTurn(turn);
+        const mine = convId === this.convKey;
+        if (mine) {
+          this.running = false;
+          // 主进程在校验阶段就回绝了（未启用、上一条还没结束等），不该留下空回合
+          this.removeTurn(turn);
+          this.error = { code: e.code || 'AI_UI', message: e.message };
+        }
         this.logFail('send', e, { chars: text.length, attachments: (attachmentIds || []).length });
-        this.error = { code: e.code || 'AI_UI', message: e.message };
         // done 与下一轮 state 之间有个极短窗口 running 被置回 false，此时发的消息主进程仍在忙；
         // 退回队列，等当前轮结束的 state 事件统一 flush，不能就这么丢了。
         if (e.code === 'AI_BUSY') {
           const at = this.items.indexOf(bubble);
           if (at >= 0) this.items.splice(at, 1);
-          this.queued.push({
+          const item = {
             id: 'q' + (this._queueSeq += 1), text, attachmentIds: attachmentIds || [], attachments: attachments || [], msgId: id,
-          });
+          };
+          // 排队消息归发起时的那场会话：切走后落进当前会话的队列就串了
+          if (mine) this.queued.push(item);
+          else (this.queuedByConv[convId] = this.queuedByConv[convId] || []).push(item);
         } else {
           // 其余失败把消息留在面板上并标记失败：用户发过的话不能因为一次失败就无声消失
           bubble.failed = true;
         }
         // 其余校验失败主进程不会发 state，队列要在这里接手，否则后续消息永远卡住
-        if (e.code !== 'AI_BUSY') this.flushQueue();
+        if (e.code !== 'AI_BUSY' && mine) this.flushQueue();
       }
     },
 
@@ -2263,12 +2406,12 @@ export default {
       // 当前对话还在跑：不归档不阻塞，让它后台继续（done 会自动落盘），直接开新的
       if (this.running) {
         this.parkCurrent();
-        this.clearLocal();
+        this.clearLocal(true);
         this.refreshHistory();
         return;
       }
       // 已落盘的记录不再归档一次：write 会把 updatedAt 刷成 now，列表又会乱跳
-      if (this.recordId) { this.parkCurrent(); this.clearLocal(); this.refreshHistory(); return; }
+      if (this.recordId) { this.parkCurrent(); this.clearLocal(true); this.refreshHistory(); return; }
       if (!api.aiArchiveSession) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.archiveBusy = true;
       try {
@@ -2306,7 +2449,10 @@ export default {
       delete store.aiTargets[liveKey];
     },
 
-    clearLocal() {
+    /** keepLive=true 用于「正在跑的会话切到后台」：现场已由 parkCurrent 存进 liveRows，
+     *  侧栏那条 live 行也要留着供切回；只有真正结束（归档成功/删除）才清掉它自己的那份。 */
+    clearLocal(keepLive) {
+      const departing = this.convKey;
       this.items = [];
       this.clearAttachments();
       this.error = null;
@@ -2314,9 +2460,10 @@ export default {
       this.sessionTitle = '';
       this.recordId = '';
       this.editingId = '';
+      // 清的是「离开的这场」会话自己的快照，别把别的并行会话一起抹掉
+      if (!keepLive && departing && this.liveRows[departing]) delete this.liveRows[departing];
       // 新会话换新本地范围键：旧键的范围留给旧会话（切回时仍在），互不干扰
       this.newLiveScope();
-      this.liveRowInfo = null;
       this.queued = [];
       this.ctx = { ...EMPTY_CTX };
       this.refreshContext();
@@ -2334,7 +2481,16 @@ export default {
       try {
         const r = unwrap(await api.aiSessionList({ sessionId: this.sessionId }));
         if (this._disposed) return;
+        const nextSeen = { ...this.seenRecords };
+        for (const s of (r.sessions || [])) {
+          // 首次见到这条会话时按当前 updatedAt 记作已读：历史不该一进来就全是绿点；
+          // 之后它在后台完成新一轮、updatedAt 变大且没被打开，才算未读。
+          if (nextSeen[s.id] == null) nextSeen[s.id] = Number(s.updatedAt) || 0;
+        }
+        this.seenRecords = nextSeen;
         this.historyRows = r.sessions || [];
+        this.runningSessionIds = Array.isArray(r.runningIds) ? r.runningIds : [];
+        this.runningConvs = r.runningConvs && typeof r.runningConvs === 'object' ? r.runningConvs : {};
         this.historyAsset = r.asset || null;
         // 工作台并行会话没有「唯一当前记录」的概念，recordId 由 loadHistory/done/applySession 管理
         if (r.current && !this.workspace) this.recordId = r.current;
@@ -2346,14 +2502,15 @@ export default {
     },
 
     /** 未归档的当前对话也占一行，否则用户看不到「正在写的这条」在哪。
-     *  工作台并行会话：切走后进行中的 live 对话靠快照（liveRowInfo）继续占行，点它切回。 */
+     *  工作台并行会话：切走后仍在后台跑的会话靠 liveRows 各占一行，点它切回。 */
     liveRow() {
       if (!this.workspace) {
         if (!this.items.length || this.recordId) return null;
         return this.buildLiveRow();
       }
+      // 只负责「当前正在看的这一场」；切到后台的那些由 liveRows 在 historyRowsView 里补
       if (this.convKey.startsWith('ws-live:') && !this.recordId && this.items.length) return this.buildLiveRow();
-      return this.liveRowInfo || null;
+      return null;
     },
 
     buildLiveRow() {
@@ -2370,7 +2527,10 @@ export default {
       }
       const at = Date.now();
       return {
-        id: 'live', isLive: true,
+        // 每场会话一个唯一的行 id：同时有多场后台会话时，统一用 'live' 会撞掉列表的 key
+        id: this.convKey ? 'live:' + this.convKey : 'live', isLive: true,
+        // 带上槽位身份：切走后点这条行要切回的正是这一场会话，不能用当前面板的 liveScopeId 去猜
+        convKey: this.convKey,
         // 默认名 = 首条提问（与主进程归档的 autoTitle 同口径），AI 起名成功后再覆盖
         title: this.sessionTitle || clip(String(texts[0] || '').replace(/\s+/g, ' ').trim(), 40),
         updatedAt: at,
@@ -2396,7 +2556,8 @@ export default {
         : hm;
     },
 
-    /** 切走当前会话前的现场保管：排队消息随会话身份存放；进行中的 live 对话打快照继续占侧栏行 */
+    /** 切走当前会话前的现场保管：排队消息、进行中会话的侧栏快照都随会话身份存放。
+     *  进行中的流式回答由主进程 liveNodes 负责，这里只维护「哪几场会话还在后台跑」。 */
     parkCurrent() {
       if (!this.workspace) return;
       const ck = this.convKey;
@@ -2406,44 +2567,74 @@ export default {
         this.queuedByConv[ck] = this.queued;
         this.queued = [];
       }
-      if (!ck.startsWith('ws-live:') || this.recordId || !this.items.length) return;
-      this.liveRowInfo = { ...this.buildLiveRow(), convKey: ck };
+      if (!this.items.length) return;
+      if (!ck.startsWith('ws-live:') || this.recordId) {
+        // 离开的是一场已落盘会话：它自己有记录行，留着快照只会渲染出重复的一条
+        if (this.liveRows[ck]) delete this.liveRows[ck];
+        return;
+      }
+      this.liveRows[ck] = { ...this.buildLiveRow(), convKey: ck };
     },
 
     async loadSession(s) {
       this.historyOpen = false;
+      // 每次切换递增序号：慢的回包晚到时对不上号直接作废，不能把上一场会话的内容盖到当前视图上
+      const seq = this._loadSeq = (this._loadSeq || 0) + 1;
       // 点 live 行：切回进行中的那条对话（可能正在后台跑），从主进程槽位恢复现场
       if (s.isLive) {
         if (!this.workspace) return;
-        const ck = 'ws-live:' + this.liveScopeId;
+        // 切回的是被点那条 live 会话，不是当前新会话：必须用行自带的 convKey。
+        const ck = s.convKey || ('ws-live:' + this.liveScopeId);
         if (this.convKey === ck && !this.recordId) return;
         this.parkCurrent();
         this.convKey = ck;
+        // scopeKey 依赖 liveScopeId：不同步的话切回后目标范围表会读写到新建会话的槽位
+        if (ck.startsWith('ws-live:')) this.liveScopeId = ck.slice('ws-live:'.length);
         this.recordId = '';
-        this.items = [];
         this.running = false;
-        this.liveRowInfo = null;
+        // 快照留着不清：切回后它仍在跑，用户再切走时还要靠这条行占位；落盘时 done 会清
         this.stopTypewriter();
+        this.items = [];
+        // 现场统一由 loadHistory 从主进程重建：record 给已完成的轮次、liveNodes 给进行中的一轮，
+        // 不重播打字机、也不把旧的 running 快照当成「还在处理中」。
         await this.loadHistory();
+        if (seq !== this._loadSeq) return;
         this.queued = this.queuedByConv[ck] || [];
         return;
       }
       if (s.id === this.recordId) return;
       this.parkCurrent();
+      // 正在后台跑的会话：必须用真实运行槽位（可能是 ws-live:）恢复现场。
+      // 多轮会话的现场在 ws-live: 槽位，用 ws:recordId 读只会拿到落盘快照、且事件 convKey 对不上。
+      const runKey = this.workspace && s.runConvKey ? s.runConvKey : ('ws:' + s.id);
+      if (this.workspace && s.runConvKey) {
+        this.convKey = runKey;
+        if (runKey.startsWith('ws-live:')) this.liveScopeId = runKey.slice('ws-live:'.length);
+        this.recordId = s.id;
+        // 不清 liveRows：那是刚离开的那场会话的快照，清掉它就等于让它从侧栏消失
+        this.stopTypewriter();
+        this.items = [];
+        // 打开即已读
+        this.seenRecords = { ...this.seenRecords, [s.id]: Number(s.updatedAt) || 0 };
+        await this.loadHistory();
+        if (seq !== this._loadSeq) return;
+        this.queued = this.queuedByConv[runKey] || [];
+        return;
+      }
       if (!api.aiSessionOpen) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.historyLoading = true;
       try {
         const r = unwrap(await api.aiSessionOpen({ sessionId: this.sessionId, convId: 'ws:' + s.id, id: s.id }));
-        if (this._disposed) return;
+        if (this._disposed || seq !== this._loadSeq) return;
         this.applySession(r.session);
         // 侧栏（工作台）与弹窗共用：加载后排序可能变化，列表刷一把
         this.refreshHistory();
       } catch (e) {
-        // 该会话还有一轮在后台跑：不是错误，直接从槽位恢复运行现场（running/pending 都在）
+        if (this._disposed || seq !== this._loadSeq) return;
+        // 该会话还有一轮在后台跑：不是错误，从真实槽位恢复运行现场（running/pending 都在）
         if (this.workspace && e && e.code === 'AI_BUSY') {
           this.convKey = 'ws:' + s.id;
           this.recordId = s.id;
-          this.liveRowInfo = null;
           await this.loadHistory();
           return;
         }
@@ -2455,6 +2646,8 @@ export default {
 
     applySession(rec) {
       this.stopTypewriter();
+      // 打开即视为已读：清掉这条会话的未读绿点（用新对象触发响应式）
+      if (rec && rec.id) this.seenRecords = { ...this.seenRecords, [rec.id]: Number(rec.updatedAt) || 0 };
       this.items = rowsFromRecord(rec.messages);
       this.error = null;
       this.follow = true;
@@ -2464,7 +2657,7 @@ export default {
       if (this.workspace) {
         this.convKey = 'ws:' + rec.id;
         this.running = false;
-        this.liveRowInfo = null;
+        // 不动 liveRows：这里清空会把刚 parkCurrent 存下的、另一场还在跑的会话从侧栏抹掉
         this.queued = this.queuedByConv[this.convKey] || [];
       }
       // 会话里引用的目标资产跟着恢复：已有的后台通道复用，没连的静默建连，chips 状态点呈现进度
@@ -3152,6 +3345,19 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
 .zip-line .el-icon { font-size: calc(12px * var(--fs-scale)); color: var(--accent); }
 .step-note { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); line-height: 1.6; }
 .step-note.is-center { text-align: center; }
+.xfer { margin: 6px 0 2px; }
+.xfer-bar {
+  height: 4px; border-radius: 999px; overflow: hidden;
+  background: var(--border);
+}
+.xfer-fill {
+  height: 100%; border-radius: 999px; background: var(--accent);
+  transition: width 0.3s ease;
+}
+.xfer-note {
+  margin-top: 5px; font-size: calc(10.5px * var(--fs-scale));
+  color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .turn-live {
   display: flex; align-items: center; gap: 8px; padding: 3px 4px;
   font-size: calc(11.5px * var(--fs-scale)); color: var(--text-2);
@@ -3412,7 +3618,6 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
 .ai-drop .drop-item.on { color: var(--accent); }
 .ai-drop .drop-info { font-size: calc(12px * var(--fs-scale)); color: var(--text-3); cursor: help; }
 .ai-drop .drop-info:hover { color: var(--accent); }
-.ai-drop .drop-sub { margin-left: auto; font-size: calc(10px * var(--fs-scale)); color: var(--text-3); }
 
 /* 历史会话弹框：append-to-body 后节点不在本组件作用域内，只管弹窗骨架；
    会话行渲染已抽到 AiSessionList（弹窗与工作台侧栏共用），行级样式随组件走 */

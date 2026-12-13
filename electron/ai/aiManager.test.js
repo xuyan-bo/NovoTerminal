@@ -34,6 +34,100 @@ const expectCode = (fn, code, msgPart) => {
   throw new Error('expected throw ' + code);
 };
 
+describe('工作台资产清单限定范围（不允许跨界）', () => {
+  const groups = [{ nodes: [
+    { id: 'a-1', name: 'web-1', host: '10.0.0.1', methods: { ssh: { port: 22 } } },
+    { id: 'a-2', name: 'db-1', host: '10.0.0.2', methods: { ssh: { port: 22 } } },
+  ] }];
+
+  function listMgr() {
+    return new AiManager({
+      ssh: { execTarget: () => null, sessions: new Map() },
+      store: {
+        dataDir: () => '/tmp/nonexistent',
+        getSettings: () => ({ ai: { enabled: true, services: [] } }),
+        findAsset: () => null,
+        getGroups: () => groups,
+      },
+      sessions: null,
+      log: null,
+    });
+  }
+
+  it('未限定时返回全部资产', () => {
+    expect(listMgr()._sshAssetList().map((r) => r.id)).toEqual(['a-1', 'a-2']);
+  });
+
+  it('限定后只返回该批资产，范围外的既看不到也不可达', () => {
+    const rows = listMgr()._sshAssetList(new Set(['a-2']));
+    expect(rows.map((r) => r.id)).toEqual(['a-2']);
+    expect(rows.map((r) => r.name)).toEqual(['db-1']);
+  });
+});
+
+describe('进行中轮次的现场快照（切回会话不重播/不空白）', () => {
+  function mgrWithConv() {
+    const mgr = makeMgr();
+    const conv = mgr._meta('ai-workspace', 'ws-live:test');
+    return { mgr, conv };
+  }
+
+  it('think/delta 累积成全文节点，正文与思考分节点', () => {
+    const { mgr, conv } = mgrWithConv();
+    mgr._accumulateLive(conv, { type: 'think', state: 'delta', text: '正在检查' });
+    mgr._accumulateLive(conv, { type: 'think', state: 'delta', text: '磁盘' });
+    mgr._accumulateLive(conv, { type: 'delta', text: '结果：' });
+    mgr._accumulateLive(conv, { type: 'delta', text: '正常' });
+    expect(conv.liveNodes).toEqual([
+      { nk: 'think', text: '正在检查磁盘', running: true },
+      { nk: 'say', text: '结果：正常', closed: false },
+    ]);
+  });
+
+  it('tool 事件收口正文，后续正文另起一段', () => {
+    const { mgr, conv } = mgrWithConv();
+    mgr._accumulateLive(conv, { type: 'delta', text: '先看一眼' });
+    mgr._accumulateLive(conv, { type: 'tool', name: 'run_command', state: 'done', output: 'ok' });
+    mgr._accumulateLive(conv, { type: 'delta', text: '结论' });
+    expect(conv.liveNodes.filter((n) => n.nk === 'say').length).toBe(2);
+    expect(conv.liveNodes.find((n) => n.nk === 'cmd').output).toBe('ok');
+  });
+
+  it('history 带出 liveNodes 与 turnId，供切回还原', () => {
+    const { mgr, conv } = mgrWithConv();
+    conv.turnId = 't7';
+    mgr._accumulateLive(conv, { type: 'delta', text: '进行中正文' });
+    const h = mgr.history({ sessionId: 'ai-workspace', convId: 'ws-live:test' });
+    expect(h.turnId).toBe('t7');
+    expect(h.liveNodes).toEqual([{ nk: 'say', text: '进行中正文', closed: false }]);
+  });
+});
+
+describe('工作台会话列表的运行中标记', () => {
+  it('listSessions 只把正在后台跑的 ws: 会话 id 放进 runningIds', async () => {
+    const mgr = new AiManager({
+      ssh: { execTarget: () => null },
+      store: {
+        dataDir: () => '/tmp/nonexistent',
+        getSettings: () => ({ ai: { enabled: true, services: [] } }),
+        findAsset: () => null,
+      },
+      sessions: { list: async () => [] },
+      log: null,
+    });
+    mgr._meta('ai-workspace', 'ws:rec-running');
+    mgr.conversations.get('ai-workspace|ws:rec-running').running = true;
+    mgr._meta('ai-workspace', 'ws:rec-idle');
+    const live = mgr._meta('ai-workspace', 'ws-live:temp');
+    live.running = true;
+    live.recordId = 'rec-multi';
+    const r = await mgr.listSessions({ sessionId: 'ai-workspace', convId: 'ws:rec-running' });
+    expect(r.runningIds.sort()).toEqual(['rec-multi', 'rec-running']);
+    // 多轮会话在 ws-live: 跑，必须把真实槽位映射出来供切回还原现场
+    expect(r.runningConvs['ws-live:temp']).toBe('rec-multi');
+  });
+});
+
 describe('aiManager sessionId 校验（工作台伪会话放行）', () => {
   it('ai-workspace 通过校验进入 _meta 工作台分支', () => {
     const mgr = makeMgr();
