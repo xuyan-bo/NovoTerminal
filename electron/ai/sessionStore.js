@@ -32,6 +32,7 @@ const CONTEXT_PARTS = 8;
 const ANSWER_CHARS = 200000;
 const CONTEXT_ARGS_CHARS = 4000;
 const CONTEXT_CALLS = 8;
+const AGENT_ENTRIES = 300;
 
 function str(v, max) {
   return typeof v === 'string' ? v.slice(0, max) : '';
@@ -454,6 +455,38 @@ class AiSessionStore {
   }
 }
 
+/** 子代理过程流的单条：思考 / 正文 / 步骤各留面板要用的字段，未知类型直接丢掉。 */
+function normalizeAgentEntry(e) {
+  if (!e || typeof e !== 'object') return null;
+  if (e.k === 'think' || e.k === 'say') {
+    const text = str(e.text, TEXT_CHARS);
+    if (!text) return null;
+    const out = { k: e.k, text };
+    if (e.k === 'think') {
+      out.running = !!e.running;
+      out.ms = numOrNull(e.ms);
+      out.open = !!e.open;
+      if (Number.isFinite(e.startedAt)) out.startedAt = e.startedAt;
+    }
+    return out;
+  }
+  if (e.k === 'step') {
+    const out = {
+      k: 'step',
+      tool: str(e.tool, 60),
+      label: str(e.label, 200),
+      out: str(e.out, OUTPUT_CHARS),
+      failed: !!e.failed,
+      elapsed: numOrNull(e.elapsed),
+      exitCode: Number.isInteger(e.exitCode) ? e.exitCode : null,
+      state: ['running', 'done', 'failed'].includes(e.state) ? e.state : 'done',
+      open: !!e.open,
+    };
+    return out;
+  }
+  return null;
+}
+
 /** 记录条目只保留面板要消费的字段，多余内容一律丢掉，避免旧文件结构变化把渲染端带崩。 */
 function normalizeMessage(m) {
   if (!m || typeof m !== 'object') return null;
@@ -533,6 +566,22 @@ function normalizeMessage(m) {
   if (m.role === 'compress') {
     // 展示行只留「这里压过一次」的数字，备忘正文在 context 段里，不重复存一遍
     return { role: 'compress', moved: numOrNull(m.moved), from: numOrNull(m.from), to: numOrNull(m.to) };
+  }
+  if (m.role === 'agent') {
+    // 子代理卡：过程流与结论一起落盘，否则重启后卡片整张消失。字段逐条清洗，状态走白名单。
+    const entries = (Array.isArray(m.entries) ? m.entries : [])
+      .map(normalizeAgentEntry).filter(Boolean).slice(-AGENT_ENTRIES);
+    const out = {
+      role: 'agent',
+      agentId: str(m.agentId, 60),
+      task: str(m.task, TEXT_CHARS),
+      steps: Number.isInteger(m.steps) && m.steps >= 0 ? m.steps : 0,
+      entries,
+      state: ['done', 'failed', 'canceled', 'running'].includes(m.state) ? m.state : 'done',
+      summary: str(m.summary, ANSWER_CHARS),
+      ms: numOrNull(m.ms),
+    };
+    return out;
   }
   if (m.role === 'step') {
     const out = {

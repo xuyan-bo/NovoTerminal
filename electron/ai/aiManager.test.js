@@ -310,10 +310,64 @@ describe('aiManager 会话侧动作（置顶 / 导出）', () => {
     expect(r.markdown).toContain('exit=0');
   });
 
+  it('exportSession 把子代理卡与计划卡一并导出，不再静默丢失', () => {
+    const { mgr } = makeMgrWithSessions();
+    mgr.sessions.read = () => ({
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [
+        { role: 'todo', todos: [{ content: '查占用', status: 'completed' }, { content: '清理', status: 'pending' }] },
+        {
+          role: 'agent', agentId: 'ag-12345678', task: '查清磁盘占用', steps: 1, state: 'done',
+          entries: [
+            { k: 'say', text: '范围在 /var' },
+            { k: 'step', tool: 'run_command', label: 'df -h', out: '/dev/sda1 90%', elapsed: 120, state: 'done' },
+          ],
+          summary: '/var 占了九成', ms: 900,
+        },
+      ],
+    });
+    const r = mgr.exportSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(r.markdown).toContain('任务计划');
+    expect(r.markdown).toContain('- [x] 查占用');
+    expect(r.markdown).toContain('- [ ] 清理');
+    expect(r.markdown).toContain('子代理');
+    expect(r.markdown).toContain('查清磁盘占用');
+    expect(r.markdown).toContain('df -h');
+    expect(r.markdown).toContain('/dev/sda1 90%');
+    expect(r.markdown).toContain('/var 占了九成');
+  });
+
   it('exportSession 记录不存在时抛 AI_SESSION_GONE', () => {
     const { mgr } = makeMgrWithSessions();
     mgr.sessions.read = () => null;
     expectCode(() => mgr.exportSession({ sessionId: 'ai-workspace', id: 'ais-gone' }), 'AI_SESSION_GONE');
+  });
+
+  it('历史行操作用行自带的资产身份定位记录，sessionId 为空/非法也能导出', () => {
+    const mgr = makeMgr();
+    const record = {
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [{ role: 'user', text: '磁盘怎么满了？' }, { role: 'ai', text: '先看占用大户。' }],
+    };
+    const seen = [];
+    mgr.sessions = {
+      read(assetId, protocol, id) { seen.push([assetId, protocol, id]); return { ...record }; },
+      pin(assetId, protocol, id) { seen.push([assetId, protocol, id]); return { ...record, pinned: true }; },
+      rename(assetId, protocol, id, title) { seen.push([assetId, protocol, id]); return { ...record, title }; },
+      remove(assetId, protocol, id) { seen.push([assetId, protocol, id]); },
+    };
+    const row = { sessionId: '', assetId: 'a-1', protocol: 'ssh', id: 'ais-x' };
+    const r = mgr.exportSession(row);
+    expect(r.markdown).toContain('# 排查磁盘');
+    // 置顶/改名/删除同一套定位，不能因为会话断开就失效
+    expect(mgr.pinSession({ ...row, pinned: true }).ok).toBe(true);
+    expect(mgr.renameSession({ ...row, title: '新标题' }).ok).toBe(true);
+    expect(mgr.removeSession(row).ok).toBe(true);
+    expect(seen).toEqual(Array.from({ length: 4 }, () => ['a-1', 'ssh', 'ais-x']));
+    // 没有资产身份时仍按 sessionId 回退校验，非法 id 照旧拒绝
+    expectCode(() => mgr.exportSession({ sessionId: '', id: 'ais-x' }), 'AI_REQUEST', 'invalid sessionId');
   });
 
   it('openSession 切换会话时不重写已落盘记录：updatedAt 不被刷新，列表顺序稳定', () => {

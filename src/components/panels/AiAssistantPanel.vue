@@ -101,9 +101,18 @@
     <div v-if="available" class="ai-main">
       <div ref="logEl" class="ai-log" :class="{ 'is-faded': !follow }" @scroll.passive="onLogScroll">
         <div v-if="!items.length" class="ai-empty">
-          <p>{{ $t('ai.empty') }}</p>
+          <p class="ai-empty-title">{{ $t('ai.welcomeTitle') }}</p>
+          <ul class="ai-empty-caps">
+            <li>{{ $t('ai.capInspect') }}</li>
+            <li>{{ $t('ai.capTroubleshoot') }}</li>
+            <li>{{ $t('ai.capDeploy') }}</li>
+            <li>{{ $t('ai.capLog') }}</li>
+            <li>{{ $t('ai.capChange') }}</li>
+          </ul>
           <p v-if="workspace && !targetChips.length" class="ai-empty-warn">
             {{ $t('ai.workspaceNoAssets') }}
+            <br />
+            {{ $t('ai.workspacePickTip') }}
           </p>
           <p v-if="!hasService" class="ai-empty-warn">
             {{ $t('ai.noService') }}
@@ -195,9 +204,9 @@
                 </div>
                 <div class="todo-bar"><i :style="{ width: todoPct(seg.node) + '%' }"></i></div>
                 <div class="todo-rows">
-                  <div v-for="(t, ti) in seg.node.todos" :key="ti" class="todo-row" :class="'is-' + t.status">
+                  <div v-for="(t, ti) in seg.node.todos" :key="ti" class="todo-row" :class="['is-' + t.status, { 'is-live': running }]">
                     <!-- 转圈动画要挂在 el-icon 上：Element 的 .is-loading 是给它自己加的 -->
-                    <el-icon class="t-ico" :class="{ 'is-loading': t.status === 'in_progress' }">
+                    <el-icon class="t-ico" :class="{ 'is-loading': t.status === 'in_progress' && running }">
                       <CircleCheckFilled v-if="t.status === 'completed'" />
                       <Loading v-else-if="t.status === 'in_progress'" />
                       <Minus v-else />
@@ -433,7 +442,7 @@
     <!-- 多机目标：复用首页监控的资产选择器（直开树形），SSH 过滤 + 分组树；选中即建连，状态由 chips 的状态点呈现 -->
     <HomeAssetPickerDialog
       :visible="targetDlg.visible"
-      :title="$t('ai.pickTitle')"
+      :title="$t('ai.menuPickAssets')"
       :selected="targetAssetIds"
       tree-only
       filter-ai-denied
@@ -646,10 +655,10 @@
                     <span>{{ $t('ai.menuAttach') }}</span>
                   </div>
                 </el-dropdown-item>
-                <el-dropdown-item command="sessions">
+                <el-dropdown-item v-if="workspace" command="sessions">
                   <div class="drop-item">
                     <el-icon><Monitor /></el-icon>
-                    <span>{{ $t(workspace ? 'ai.menuPickAssets' : 'ai.menuSessions') }}</span>
+                    <span>{{ $t('ai.menuPickAssets') }}</span>
                   </div>
                 </el-dropdown-item>
               </el-dropdown-menu>
@@ -3321,7 +3330,7 @@ export default {
       }
       if (cmd === 'pin') {
         try {
-          const r = unwrap(await api.aiSessionPin({ sessionId: this.sessionId, id: row.id, pinned: !row.pinned }));
+          const r = unwrap(await api.aiSessionPin({ sessionId: this.sessionId, assetId: row.assetId, protocol: row.protocol, id: row.id, pinned: !row.pinned }));
           const hit = this.historyRows.find((x) => x.id === row.id);
           if (hit && r && r.session) hit.pinned = !!r.session.pinned;
         } catch (e) {
@@ -3331,7 +3340,7 @@ export default {
       }
       if (cmd === 'export') {
         try {
-          const r = unwrap(await api.aiSessionExport({ sessionId: this.sessionId, id: row.id }));
+          const r = unwrap(await api.aiSessionExport({ sessionId: this.sessionId, assetId: row.assetId, protocol: row.protocol, id: row.id }));
           if (r && r.ok) this.$message.success(t('ai.exported', { name: row.title || t('ai.untitled') }));
         } catch (e) {
           this.reportHistoryActionError(e);
@@ -3350,7 +3359,7 @@ export default {
       }
       if (!api.aiSessionRename) return;
       try {
-        const r = unwrap(await api.aiSessionRename({ sessionId: this.sessionId, id: s.id, title }));
+        const r = unwrap(await api.aiSessionRename({ sessionId: this.sessionId, assetId: s.assetId, protocol: s.protocol, id: s.id, title }));
         const hit = this.historyRows.find((x) => x.id === s.id);
         if (hit) hit.title = r.session.title;
         if (s.id === this.recordId) this.sessionTitle = r.session.title;
@@ -3363,7 +3372,7 @@ export default {
     async deleteSession(s) {
       if (!api.aiSessionDelete) return;
       try {
-        const r = unwrap(await api.aiSessionDelete({ sessionId: this.sessionId, id: s.id }));
+        const r = unwrap(await api.aiSessionDelete({ sessionId: this.sessionId, assetId: s.assetId, protocol: s.protocol, id: s.id }));
         this.historyRows = this.historyRows.filter((x) => x.id !== s.id);
         // 会话没了，它名下的草稿与附件临时文件也一起回收
         const draftKey = 'ws:' + s.id;
@@ -3894,15 +3903,38 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
   mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent 100%);
 }
 .ai-empty { color: var(--text-3); font-size: calc(12.5px * var(--fs-scale)); line-height: 1.8; padding: 6px 4px; }
-/* 空会话当欢迎页：一句主标题 + 说明，不画插画也不放卡片 */
-.is-workspace .ai-empty { padding: 44px 0 0; }
-.is-workspace .ai-empty p:first-child {
-  font-size: calc(17px * var(--fs-scale));
+.ai-empty-title {
+  font-size: calc(14.5px * var(--fs-scale));
   font-weight: 600;
+  line-height: 1.5;
   color: var(--text);
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   letter-spacing: -0.01em;
 }
+/* 能力清单：项目符号用 CSS 画的圆点，不拿字符充当图标 */
+.ai-empty-caps { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.ai-empty-caps li {
+  position: relative;
+  padding-left: 13px;
+  font-size: calc(12.5px * var(--fs-scale));
+  line-height: 1.7;
+  color: var(--text-2);
+}
+.ai-empty-caps li::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: calc(0.85em - 2px);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+/* 空会话当欢迎页：标题 + 能力清单 + 范围提示，不画插画也不放卡片 */
+.is-workspace .ai-empty { padding: 44px 0 0; }
+.is-workspace .ai-empty-title { font-size: calc(19px * var(--fs-scale)); margin-bottom: 14px; }
+.is-workspace .ai-empty-caps { gap: 7px; }
+.is-workspace .ai-empty-caps li { font-size: calc(13px * var(--fs-scale)); }
 .ai-offline {
   flex: 1;
   min-height: 0;
@@ -3918,7 +3950,12 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
   text-align: center;
 }
 .ai-offline .el-icon { font-size: calc(22px * var(--fs-scale)); }
-.ai-empty-warn { margin-top: 8px; color: var(--warning); }
+.ai-empty-warn {
+  margin-top: 12px;
+  color: var(--warning);
+  font-size: calc(12px * var(--fs-scale));
+  line-height: 1.7;
+}
 .ai-item { font-size: calc(13px * var(--fs-scale)); flex: none; }
 /* 用户消息：右对齐的浅底块，无描边无头像，宽度收到 76%，和正文列拉开主次 */
 .msg-user {
@@ -4170,9 +4207,10 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
   animation: card-row-in 0.22s ease both;
 }
 .todo-row .t-ico { flex: none; margin-top: 1px; font-size: calc(13px * var(--fs-scale)); color: var(--text-3); }
-/* 进行中的一步：不做整行底色，只让文字里扫过一道蓝光，和命令执行时的提示同一路数 */
+/* 进行中的一步：不做整行底色，只让文字里扫过一道蓝光，和命令执行时的提示同一路数。
+   扫光只在会话运行中才走：对话已经结束、计划还留在进行中时不该继续动 */
 .todo-row.is-in_progress { color: var(--text); }
-.todo-row.is-in_progress .t-text {
+.todo-row.is-in_progress.is-live .t-text {
   background-image: linear-gradient(100deg,
     var(--text) 30%,
     var(--accent) 46%,

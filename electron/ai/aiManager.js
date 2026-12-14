@@ -185,6 +185,28 @@ function exportMarkdown(rec, en) {
       lines.push('');
     } else if (m.role === 'compress') {
       lines.push('> 🗜️ ' + L(`上下文压缩：${m.moved || 0} 条消息（${m.from || 0} → ${m.to || 0}）`, `Context compressed: ${m.moved || 0} messages (${m.from || 0} → ${m.to || 0})`), '');
+    } else if (m.role === 'todo') {
+      const todos = Array.isArray(m.todos) ? m.todos : [];
+      lines.push('### 📋 ' + L('任务计划', 'Plan'), '');
+      for (const t of todos) {
+        lines.push('- [' + (t.status === 'completed' ? 'x' : ' ') + '] ' + String(t.content || ''));
+      }
+      lines.push('');
+    } else if (m.role === 'agent') {
+      const state = m.state === 'canceled' || m.state === 'failed' ? m.state : 'done';
+      lines.push('### 🤖 ' + L('子代理', 'Subagent') + ' · ' + (stateText[state] || state)
+        + (m.task ? '：' + String(m.task) : ''), '');
+      for (const e of Array.isArray(m.entries) ? m.entries : []) {
+        if (e.k === 'think') lines.push('> 💭 ' + String(e.text || '').replace(/\n/g, '\n> '), '');
+        else if (e.k === 'say') lines.push(String(e.text || ''), '');
+        else if (e.k === 'step') {
+          lines.push('**⚙️ ' + (e.label || e.tool || 'tool') + '**'
+            + (Number.isFinite(e.elapsed) ? ' · ' + Math.round(e.elapsed) + 'ms' : '')
+            + (e.failed || e.state === 'failed' ? ' · ' + L('失败', 'failed') : ''), '');
+          if (e.out) lines.push(fence(e.out), '');
+        }
+      }
+      if (m.summary) lines.push('**' + L('结论', 'Conclusion') + '：**', '', String(m.summary), '');
     } else if (m.role === 'turn') {
       const bits = [];
       if (Number.isFinite(m.ms)) bits.push(Math.round(m.ms) + 'ms');
@@ -352,6 +374,21 @@ class AiManager {
       };
     }
     return conv;
+  }
+
+  /**
+   * 历史行操作（导出/置顶/改名/删除）的定位：这些动作只针对已落盘的记录，
+   * 行摘要自带 assetId/protocol。会话断开、换宿主后 sessionId 可能为空或不是合法会话 id，
+   * 不该让纯文件操作跟着失败；没有资产身份时才回退到当前会话的 meta。
+   */
+  _recordScope(req) {
+    const assetId = req && req.assetId;
+    const protocol = req && req.protocol;
+    if (typeof assetId === 'string' && /^a-[a-zA-Z0-9-]{1,64}$/.test(assetId)
+      && typeof protocol === 'string' && /^[a-z0-9-]{1,16}$/.test(protocol)) {
+      return { assetId, protocol };
+    }
+    return this._meta(req && req.sessionId, req && req.convId).meta;
   }
 
   _record(conv, entry) {
@@ -687,10 +724,11 @@ class AiManager {
   }
 
   renameSession(req) {
-    const conv = this._meta(req && req.sessionId, req && req.convId);
-    const session = this.sessions.rename(conv.meta.assetId, conv.meta.protocol, req.id, req.title);
+    const scope = this._recordScope(req);
+    const conv = this.conversations.get(this._convSlot(req && req.sessionId, req && req.convId));
+    const session = this.sessions.rename(scope.assetId, scope.protocol, req.id, req.title);
     // 改的正是当前这条记录时，内存里的名字必须跟着变，否则下一轮写文件会覆盖回旧名
-    if (req.id === conv.recordId) {
+    if (conv && req.id === conv.recordId) {
       conv.title = session.title;
       conv.titleAuto = false;
     }
@@ -698,11 +736,12 @@ class AiManager {
   }
 
   removeSession(req) {
-    const conv = this._meta(req && req.sessionId, req && req.convId);
+    const scope = this._recordScope(req);
+    const conv = this.conversations.get(this._convSlot(req && req.sessionId, req && req.convId));
     // 与归档同一条护栏：回合还在跑时删当前记录，晚到的 _archive 会把整份内容原样写回来，等于没删掉
-    if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
-    this.sessions.remove(conv.meta.assetId, conv.meta.protocol, req.id);
-    const cleared = req.id === conv.recordId;
+    if (conv && conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
+    this.sessions.remove(scope.assetId, scope.protocol, req.id);
+    const cleared = !!conv && req.id === conv.recordId;
     if (cleared) {
       // 删掉的就是当前对话：内存里一并丢掉，不然下一轮会把它当成新会话再写一份
       conv.recordId = '';
@@ -719,8 +758,8 @@ class AiManager {
 
   /** 置顶/取消置顶：纯落盘标记，内存态不涉及。 */
   pinSession(req) {
-    const conv = this._meta(req && req.sessionId, req && req.convId);
-    const session = this.sessions.pin(conv.meta.assetId, conv.meta.protocol, req.id, !!(req && req.pinned));
+    const scope = this._recordScope(req);
+    const session = this.sessions.pin(scope.assetId, scope.protocol, req.id, !!(req && req.pinned));
     return { ok: true, session };
   }
 
@@ -749,8 +788,8 @@ class AiManager {
    * 输出收进代码围栏。只读动作，不改任何状态；保存对话框由 IPC 层负责。
    */
   exportSession(req) {
-    const conv = this._meta(req && req.sessionId, req && req.convId);
-    const rec = this.sessions.read(conv.meta.assetId, conv.meta.protocol, req.id);
+    const scope = this._recordScope(req);
+    const rec = this.sessions.read(scope.assetId, scope.protocol, req.id);
     if (!rec) throw aiError('AI_SESSION_GONE', '会话记录不存在');
     const en = this.store.getSettings().lang === 'en';
     return { title: rec.title, markdown: exportMarkdown(rec, en) };
@@ -1508,6 +1547,10 @@ class AiManager {
       lines.push('');
       lines.push(en ? 'Current plan (keep it updated with todowrite):' : '当前任务计划（用 todowrite 保持更新）：');
       for (const item of todos) lines.push('- [' + item.status + '] ' + item.content);
+      // 收尾规则只在有计划时下发，平时不白占 token
+      lines.push(en
+        ? 'Before sending your final answer of this turn, submit the plan once more with every finished step marked completed - never leave a step in_progress when the turn ends.'
+        : '收尾作答前必须再提交一次计划，把已完成的步骤标成 completed，不要让计划在这一轮结束时还停在 in_progress。');
     }
     // 技能清单：只给三行摘要，模型判断相关后再用 skill 工具取正文（渐进披露）
     if (Array.isArray(skills) && skills.length) {
@@ -2087,6 +2130,15 @@ class AiManager {
           }
           conv.messages.push({ role: 'tool', tool_call_id: call.id, content: String(outcome.text || '(no output)') });
         }
+      }
+      // 计划收尾兜底：模型写出最终回答后经常忘了把最后一步标成完成，计划卡就会一直停在
+      // 「进行中」，用户在对话已结束时还看到任务在转圈。正常答完且计划里没有待办项时，
+      // 把仍在进行中的步骤补成已完成；还有待办项说明计划确实没做完，保持原样。
+      if (finished && !abort.signal.aborted
+        && conv.todos.some((t) => t.status === 'in_progress')
+        && !conv.todos.some((t) => t.status === 'pending')) {
+        this._setTodos(conv, conv.todos.map((t) => (t.status === 'in_progress' ? { ...t, status: 'completed' } : t)));
+        this.log && this.log.info('ai', 'ai plan auto-closed at turn end', { sessionId, host: hostLabel });
       }
       // 跑满回合上限不是错误，但必须让用户知道这一轮没做完，否则表现为「话说一半就停了」
       const stopped = abort.signal.aborted;

@@ -12,23 +12,6 @@
   </el-form-item>
   <el-form-item>
     <template #label>
-      {{ $t('settings.ai.rules') }}
-      <el-tooltip :content="$t('settings.ai.rulesTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
-    </template>
-    <div class="rule-list">
-      <div v-if="!ai.permissionRules.length" class="rule-empty">{{ $t('settings.ai.rulesEmpty') }}</div>
-      <div v-for="(rule, i) in ai.permissionRules" :key="rule.id" class="rule-row">
-        <span class="rule-act">{{ ruleActionLabel(rule.action) }}</span>
-        <span class="rule-res mono" :title="rule.resource">{{ rule.resource }}</span>
-        <span class="rule-effect" :class="'is-' + rule.effect">{{ ruleEffectLabel(rule.effect) }}</span>
-        <el-button link class="rule-del" :title="$t('settings.ai.ruleDelete')" @click="removeRule(i)">
-          <el-icon><Delete /></el-icon>
-        </el-button>
-      </div>
-    </div>
-  </el-form-item>
-  <el-form-item>
-    <template #label>
       {{ $t('settings.ai.readScreen') }}
       <el-tooltip :content="$t('settings.ai.readScreenTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
     </template>
@@ -268,6 +251,24 @@
             <el-option v-for="f in AI_SEARCH_FRESHNESS" :key="f.id" :value="f.id" :label="$t('settings.ai.searchFresh' + f.id[0].toUpperCase() + f.id.slice(1))" />
           </el-select>
         </label>
+      </div>
+    </div>
+  </el-form-item>
+
+  <el-form-item>
+    <template #label>
+      {{ $t('settings.ai.rules') }}
+      <el-tooltip :content="$t('settings.ai.rulesTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
+    </template>
+    <div class="rule-list">
+      <div v-if="!ai.permissionRules.length" class="rule-empty">{{ $t('settings.ai.rulesEmpty') }}</div>
+      <div v-for="(rule, i) in ai.permissionRules" :key="rule.id" class="rule-row">
+        <span class="rule-act">{{ ruleActionLabel(rule.action) }}</span>
+        <span class="rule-res mono" :title="rule.resource">{{ rule.resource }}</span>
+        <span class="rule-effect" :class="'is-' + rule.effect">{{ ruleEffectLabel(rule.effect) }}</span>
+        <el-button link class="rule-del" :title="$t('settings.ai.ruleDelete')" @click="removeRule(i)">
+          <el-icon><Delete /></el-icon>
+        </el-button>
       </div>
     </div>
   </el-form-item>

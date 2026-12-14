@@ -1104,29 +1104,32 @@ button {
   height: 34px;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   padding: 0 6px;
   width: max-content;
   min-width: 100%;
 }
 
-/* 页签是「悬浮胶囊」：无描边、无顶部主色线，靠底色一档提亮表示选中 */
+/* 页签是「描边小卡」：每个页签自带发丝外框，边界由外框给出，不靠栏外分隔线；
+   选中态底色提亮一档并把外框加深，收起描边时仍是干净的圆角矩形 */
 .tab {
   position: relative;
   flex: 0 0 auto;
   user-select: none;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 9px;
   display: flex;
   align-items: center;
   gap: 7px;
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
-  border: none;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
   border-radius: var(--r-ctl);
+  background: transparent;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 
 .tab-glyph {
@@ -1159,13 +1162,15 @@ button {
 
 .tab:hover {
   background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+  border-color: var(--border-strong);
   color: var(--text);
 }
 
-/* 选中态只换底色与文字亮度：深色下悬浮层提亮、浅色下压深一档，两套主题都分得开 */
+/* 选中态：底色压深一档、外框加深，页签在整条栏里一眼可辨 */
 .tab.active {
   color: var(--text);
   background: var(--bg-hover);
+  border-color: var(--border-strong);
   box-shadow: none;
 }
 
