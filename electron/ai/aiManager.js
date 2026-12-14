@@ -1451,6 +1451,8 @@ class AiManager {
           tools: tools.definitions,
           maxTokens: cap,
           temperature: settings.temperature,
+          // 同一场会话共用一个缓存键，多轮长对话能命中供应商的前缀缓存
+          cacheKey: sessionId,
           extraBody: reasoningExtra(model.reasoning),
           signal: abort.signal,
           log: this.log,
@@ -1810,8 +1812,10 @@ class AiManager {
     if (conv.abort) conv.abort.abort();
     this._rejectApprovals(conv, reason || 'session-ended');
     this._dropSteering(conv, reason || 'session-ended');
-    // 进行中的回合会在自己的 finally 里带完整内容归档；这里只收尾没在跑的会话，避免同一份记录写两遍
-    if (!conv.running) this._archive(conv, conv.title);
+    // 进行中的回合会在自己的 finally 里带完整内容归档；这里只收尾没在跑的会话，避免同一份记录写两遍。
+    // 这只是一次兜底重写、内容与磁盘上那份一致，必须 touch=false：否则退出应用或断开连接
+    // 会把内存里所有会话的 updatedAt 一起刷成那一刻，侧栏整列时间变成关机时间、排序也跟着乱。
+    if (!conv.running) this._archive(conv, conv.title, false);
     this.conversations.delete(sessionId);
   }
 

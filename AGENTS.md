@@ -16,7 +16,7 @@
 
 ## 2. 技术栈与职责边界
 
-当前采用 Electron、Vue 3.5 Options API、Element Plus、Vite；渲染进程使用 ESM，Electron 代码使用 CommonJS。状态集中于 `reactive`，没有 Vuex、Pinia 或 vue-router。
+当前采用 Electron 45、Vue 3.5 Options API、Element Plus、Vite 8；渲染进程使用 ESM，Electron 代码使用 CommonJS，根构建配置为 `vite.config.mjs`。状态集中于 `reactive`，没有 Vuex、Pinia 或 vue-router。工具链要求 Node `^22.12.0 || >=24.0.0`（`package.json` 的 `engines`，即 Vite 8 与 Vitest 5 的下限），Electron 主进程运行在自带的 Node 24 上。
 
 **本仓库是从 Vue 2 升级到 Vue 3 的**，历史代码里可能残留 Vue 2 写法（`$set`、事件总线、`beforeDestroy`、`.sync` 等）。新增与修改一律按 Vue 3 语义写，看到旧写法就地纠正，不得以「和周围保持一致」为由复制，细则见第 4 节。
 
@@ -44,9 +44,11 @@
 | `electron/ssh/`、`electron/telnet/`、`electron/vnc/`、`electron/rdp/`、`electron/sftp/` | 各自的连接、代理、资源和传输管理；`telnet/` 为基于 `net.Socket` 的字符终端，与 SSH 共用 `ssh:*` 数据通道并复用 `TerminalView`；`vnc/`、`rdp/` 只管本地代理的生命周期与按窗口归属回收，代理协议本身在 `electron/session/` |
 | `electron/ai/` | AI 助手的回合循环、工具与只读判定、流式客户端与会话记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
 | `electron/store/`、`electron/auth/` | 持久化与系统身份验证；UI 不绕过这些边界自行实现 |
+| `electron/logs/` | `logStore.js`：日志落盘、查询与脱敏；各 manager 通过注入的 `logger` 写入，渲染端经 preload 的 `logWrite` 写入 |
+| `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
 | `website/` | 独立官网工程（Vite + Vue 3，自带 `vite.config.js`，产物 `website/dist/` 可直接静态托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；下载链接指向代码托管平台 Releases，不自建资源托管 |
-| `.github/workflows/` | CI（`ci.yml`）：Node 20 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
+| `.github/workflows/` | CI（`ci.yml`）：Node 24 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
 
 - 普通页面使用 store 页签；SFTP 使用独立窗口的 `#/sftp` 入口（会话由 `sftp:add-session` 事件交给面板，不靠 URL 传资产），拆分出去的会话窗口使用 `#window?gid=…`（一个窗口承载多条页签），两者都不擅自迁移为另一套路由。
 - SSH 实际使用主进程 ssh2 与渲染进程 xterm；VNC 使用主进程代理与 noVNC；不能把 `SessionManager` 的 SSH/VNC 占位适配器当作真实连接实现。
@@ -68,7 +70,7 @@
   - 连接成功：`this.log.info('ssh', 'ssh connected', { sessionId, host, port })`
   - 连接失败：`this.log.error('rdp', 'session connect failed', { host, port, code: e.code, message: e.message })`
   - meta 一律禁止 password、私钥、vnc pass 等敏感字段，脱敏交给 `logStore` 兜底仍不应依赖。
-- **滚动条样式**：所有可滚动区域统一使用 Element 的细滚动条（约 6px、圆角，滑块用 `--border`，hover 变 `--text-3`，轨道透明），不出现粗的原生滚动条。SSH 的 `.xterm-viewport`、VNC 及会话视图 `.view` 超出宽高时的右侧/底部滚动条已在此约定内；新增可滚动容器应复用并用 `::webkit-scrollbar` 收敛宽度，避免另起更粗样式。
+- **滚动条样式**：所有可滚动区域统一使用 Element 的细滚动条（约 6px、圆角，滑块用 `--border`，hover 变 `--text-3`，轨道透明），不出现粗的原生滚动条。SSH 的 `.xterm-viewport`、VNC 及会话视图 `.view` 超出宽高时的右侧/底部滚动条已在此约定内；新增可滚动容器应复用 `::-webkit-scrollbar` 收敛宽度，避免另起更粗样式。唯一的例外是 xterm 6 的终端滚动条：它已换成 xterm 自绘的覆盖式元素（`.xterm-scrollable-element > .scrollbar`），不再是原生滚动条，由 `TerminalView.vue` 按 6px 常显覆盖。
 - **图标规范**：通用 UI 图标（箭头、刷新、关闭等）统一使用 `@element-plus/icons-vue`——`main.js` 已按组件名全局注册，模板写 `<el-icon><Close /></el-icon>`，数据里的图标字段存 Element Plus 组件名（如 `HomeFilled`、`Files`），需要判别时用 `src/lib/icons.js` 的 `isElementIcon(name)`。`@element-plus/icons-vue` 中没有合适图标时，告知用户并由用户提供 SVG，图标文件（单色、白色填充/描边）放入 `public/icons/`，页面统一通过全局 `<svg-icon name="…" :size="…">` 组件引用（亮度遮罩 + `currentColor` 跟随主题），组件模板内禁止硬编码内联 `<svg>`；不允许自行用 `‹ › ✕ ＋` 之类的文本字符充当图标，也不引入外部图标库；操作系统等品牌图标作为数据集中在 `src/constants.js` 内渲染，是唯一例外。SFTP 文件类型图标是彩色资源（Remix Icon，Apache-2.0，iconfont 库 20073 与官方 npm 包同源），按扩展名由 `src/components/sftp/utils.js` 的 `fileIcon(name)` 映射到 `public/icons/file-*.svg`，以 `<img class="f-ico">` 引入、不参与遮罩也不跟随主题变色，与文件夹图标同一类例外；新增类型必须同时补图标文件与 `fileIcon` 的映射分支。图标符号不得写进 i18n 文案，菜单图标用菜单项的 `icon` 类名字段承载。
 - **按钮间距**：按钮间距要合适，统一走 Element Plus 标准间距——相邻 `el-button` 之间已有 `.el-button + .el-button { margin-left: 12px }`，flex 容器不要再叠加 `gap`，两者会累加把间距撑大（8px gap + 12px margin = 20px）。需要更宽或更窄时显式覆盖 `margin-left`，不要用容器 `gap` 叠加；按钮高度用默认尺寸，不刻意加 `size="small"` 压小。
 
@@ -190,18 +192,18 @@
 | `npm run pack:mac` | 在 macOS 构建并打包：按 `package.json` 的 `mac.target` 出 dmg 与 zip，各含 arm64 / x64 两份；beforePack 自动编译认证组件（已是 arm64+x86_64 通用二进制，两架构各编译一次）并随包复制、纳入签名；用户无需编译工具 |
 | `npm run pack:win` | 按 `package.json` 的 `win.target` 构建并打包 Windows x64 与 arm64 的 nsis 安装程序；非普通修改的默认检查步骤 |
 | `npm run pack:linux` | 按 `package.json` 的 `linux.target` 在 Linux 构建并打包 AppImage / tar.xz（x64 与 arm64）；须在 Linux 物理机或虚拟机执行，产物落 `release/`（已 gitignore）；CI 只跑 lint 与单测、不打包，三平台安装包一律手工构建后人工验证 |
-| `npm run lint` | ESLint（flat config `eslint.config.mjs`，只开 `no-unused-vars` / `no-empty` / `no-multi-spaces` 三条且均为 warn）；`.vue` 不在解析范围内，模板问题仍需 `vue/compiler-sfc` 检查 |
-| `npm test` | Vitest 单测；node 环境，只覆盖渲染端纯函数模块（`*.test.js` 与源码同目录），不启动 Electron、不验证 IPC、UI 或真实连接 |
+| `npm run lint` | `eslint .`（flat config `eslint.config.mjs`）：`no-unused-vars` / `no-empty` / `no-multi-spaces` 三条为 warn，另对 `electron/ipc/**` 单开 `no-undef` 为 error（漏写 `ctx` 解构会在这里暴露）；忽略 `.vue`、`references/` 等目录，模板问题仍需 `vue/compiler-sfc` 检查 |
+| `npm test` | `vitest run --no-file-parallelism`；node 环境，测试文件与源码同目录（`src/` 与 `electron/` 都有），扫描范围由 `vite.config.mjs` 的 `test.include` 限定在这两处，防止把 gitignore 的 `references/` 卷进来；不启动 Electron，不验证 IPC、UI 或真实连接 |
 
-- 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只允许主进程真正 `require` 的模块（现为 `iconv-lite`、`openai`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（约省 39 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。
-- `npm test` 只跑 Vitest 纯逻辑单测（node 环境，测试文件与源码同目录、命名 `*.test.js`），不覆盖 Electron IPC、系统身份验证、UI 与真实 SSH/VNC/SFTP 连接；`electron/session/testers.js` 是产品联网探测，不能当作离线测试运行。
+- 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只允许主进程真正 `require` 的模块（现为 `iconv-lite`、`openai`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（实测约省 48 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。
+- `npm test` 不覆盖 Electron IPC、系统身份验证、UI 与真实 SSH/VNC/SFTP 连接；`electron/session/testers.js` 是产品联网探测，不能当作离线测试运行。
 - `scripts/gen-os-icons.js` 会生成/改写资源和代码，不属于检查命令，不为验证代码而运行。
 - 依赖必须有实际需要，并且按第 3 节的流程先经用户批准才能引入；变更依赖时同步锁文件，不为执行一次检查擅自安装工具或升级依赖。
 - 默认完成代码复审与轻量静态检查，真实环境手测由用户完成；只有当前任务或上级指令要求时，才执行相应浏览器验证、测试、构建或打包。
 - CommonJS 可用 `node --check`；ESM 必须按模块模式解析，例如 `node --input-type=module --check < src/protocols.js`；Vue 文件使用现有 `vue/compiler-sfc` 提取脚本并编译模板作语法检查，不能把整份 `.vue` 交给 `node --check`。
 - 静态检查同时覆盖引用路径、导出、props/events、重复定义及差异空白；运行 `git diff --check` 并检查新增文件。
 - UI 验证被要求时，应覆盖正常操作和本次相关边界状态；浏览器预览成功不代表 Electron IPC、系统身份验证或真实 SSH/VNC/SFTP 功能通过。
-- Vite 的生产 `build.target` 不等于开发依赖预构建目标；遇到依赖语法兼容问题先定位对应阶段，不无依据升级/降级依赖。
+- Vite 8 的依赖预构建已换成 Rolldown，原生支持顶层 await（`@novnc/novnc` 不再需要额外指定预构建目标）；生产 `build.target` 与依赖预构建仍是两个阶段，遇到依赖语法兼容问题先定位发生在哪一段，不无依据升级/降级依赖。
 - 不修改 `node_modules/`、`dist/` 或发布产物代替修复源码；临时验证服务和模拟数据结束后清理，仅停止自己启动的进程。
 - 开发与自测产生的临时脚本、快照、验证产物（如测试 harness、mock 数据、编译中间文件）统一放在仓库根的 `tmp/` 下（已在 `.gitignore` 忽略）并在会话结束时删除；不得散落到仓库根目录或进入提交，根目录出现 `tmp_*` 之类残留文件视为未清理。
 
@@ -222,7 +224,7 @@
 
 1. **是否存在问题**：改动范围与需求一致，未覆盖他人未提交内容；调用链、默认值、语言/主题、取消与错误契约没有被无意改变。
 2. **是否存在冗余代码**：全仓 grep 被删除的方法、字段、i18n 键和样式的残留消费方；孤儿 props、computed、样式规则、无用导出，以及同一选择器被写两遍的覆盖关系都要查出来并清理。
-3. **是否存在错误代码**：跑适用的静态门——主进程 CJS 用 `node --check`，渲染端 ESM 用 `node --input-type=module --check <`，`.vue` 用 `vue/compiler-sfc` 编译模板并抽出脚本按模块检查，另跑 `git diff --check`；`npm run lint` 只打印占位消息，不能作为通过证据。
+3. **是否存在错误代码**：跑适用的静态门——主进程 CJS 用 `node --check`，渲染端 ESM 用 `node --input-type=module --check <`，`.vue` 用 `vue/compiler-sfc` 编译模板并抽出脚本按模块检查，另跑 `git diff --check`；`npm run lint` 真实执行 ESLint（规则多为 warn、`.vue` 不在范围内），可以作为静态门证据，但不能据此认定模板与运行时无误。
 4. **是否影响其他正常功能**：核对共享组件与 `src/store.js` 导出的全部使用方（返回值、事件名、props 变化都算），确认未改动的入口仍按原语义工作。
 
 四项全绿即完成用户要求的提交并按仓库既有 upstream 推送，不必再次询问；任一项不通过先修复再交付。与本次无关的既有缺陷只说明、不夹带修复。

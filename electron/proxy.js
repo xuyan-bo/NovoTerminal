@@ -68,31 +68,37 @@ async function systemProxyText(url = 'https://github.com') {
   }
 }
 
-function requestStatus(target, partSession) {
-  const { net } = require('electron');
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      try { req.abort(); } catch (_) { /* 已经结束就算了 */ }
-      reject(Object.assign(new Error('timeout'), { code: 'AI_FETCH_TIMEOUT' }));
-    }, TEST_TIMEOUT_MS);
-    const settle = (fn, arg) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(arg);
-    };
-    const req = net.request({ url: target, method: 'GET', session: partSession, redirect: 'follow' });
-    req.on('response', (res) => {
-      const status = Number(res.statusCode) || 0;
-      if (typeof res.resume === 'function') res.resume();
-      settle(resolve, status);
-    });
-    req.on('error', (error) => settle(reject, error));
-    req.end();
-  });
+/**
+ * 用临时 partition 自己发一次请求，只关心状态码。
+ * session.fetch 走的就是这条 partition 的代理配置，行为与原来的 net.request 一致。
+ */
+async function requestStatus(target, partSession) {
+  try {
+    const res = await partSession.fetch(target, { signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
+    // 探针只要状态码，正文丢掉，避免占着连接
+    try { await res.body?.cancel(); } catch (_) { /* 已经读完就算了 */ }
+    return Number(res.status) || 0;
+  } catch (error) {
+    if (error && error.name === 'TimeoutError') {
+      throw Object.assign(new Error('timeout'), { code: 'AI_FETCH_TIMEOUT' });
+    }
+    throw error;
+  }
+}
+
+/**
+ * 给其他模块用的 fetch：走 defaultSession，因此自动跟随上面配好的代理。
+ * 主进程里的全局 fetch 是 Node 内置的 undici，不认 Chromium 的代理设置，
+ * 自带 fetch 的库（openai SDK 等）必须注入这个口子，否则会绕开代理走出第三条路。
+ */
+function appFetch(input, init) {
+  try {
+    const { session } = require('electron');
+    if (session && session.defaultSession && typeof session.defaultSession.fetch === 'function') {
+      return session.defaultSession.fetch(input, init);
+    }
+  } catch (_) { /* 非 Electron 环境（单测/脚本）退回全局 fetch */ }
+  return fetch(input, init);
 }
 
 /**
@@ -117,6 +123,7 @@ async function testProxy(network) {
 module.exports = {
   normalizeNetwork,
   applyProxy,
+  appFetch,
   systemProxyText,
   testProxy,
 };

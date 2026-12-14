@@ -348,6 +348,20 @@ describe('aiManager 会话侧动作（置顶 / 导出）', () => {
     expect(conv.recordId).toBe('ais-x');
   });
 
+  it('stopSession 收尾归档不刷新 updatedAt：退出应用不该把所有会话时间刷成关机那一刻', () => {
+    const { mgr } = makeMgrWithSessions();
+    const touches = [];
+    mgr.sessions.write = (rec) => {
+      touches.push(rec.touch);
+      return { id: 'ais-r9', title: 't' };
+    };
+    const conv = mgr._meta('ai-workspace', 'ws:r9');
+    conv.recordId = 'ais-r9';
+    conv.record = [{ role: 'user', text: '早就落过盘的对话' }];
+    mgr.stopSession('ai-workspace|ws:r9', 'shutdown');
+    expect(touches).toEqual([false]);
+  });
+
   it('_sshAssetList 放行落盘资产节点（节点没有 kind 字段，渲染端的 kind 视图概念不能拿来过滤）', () => {
     const mgr = makeMgr();
     mgr.store.getGroups = () => [{

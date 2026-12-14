@@ -486,7 +486,7 @@ export default {
       if (tint) tint.style.backgroundColor = bg;
       if (this.term) {
         try {
-          // xterm 5.5: assigning options.theme triggers a repaint; setOption('theme') does not
+          // xterm 6: assigning options.theme triggers a repaint; setOption('theme') does not
           const xt = this.xtermTheme(theme);
           // 全屏时底色由 xterm 画，这里不能又还原成透明
           if (this.isFullscreen) xt.background = bg;
@@ -983,11 +983,11 @@ export default {
         if (viewport && typeof viewport.syncScrollArea === 'function') viewport.syncScrollArea(true);
       } catch (_) {}
       const el = term.element;
-      const viewportEl = el && el.querySelector('.xterm-viewport');
       const buf = term.buffer.active;
-      if (!viewportEl || !buf || buf.viewportY < buf.baseY) return;
-      // display:none 回来浏览器会把 scrollTop 归零，贴底时把滚动位置也钉到底，滚动条才不会停在半路
-      viewportEl.scrollTop = viewportEl.scrollHeight;
+      if (!el || !buf || buf.viewportY < buf.baseY) return;
+      // display:none 回来浏览器会把 scrollTop 归零，贴底时把滚动位置也钉到底，滚动条才不会停在半路。
+      // xterm 6 的滚动由内部 scrollable element 接管，直接写 DOM scrollTop 不再生效，改走公开 API。
+      term.scrollToBottom();
     },
 
     doFit(force = false) {
@@ -1981,10 +1981,24 @@ export default {
   padding: 4px 6px 6px;
   background: transparent;
 }
-.ssh-term :deep(.xterm-viewport) {
+.ssh-term :deep(.xterm .xterm-viewport) {
   overflow-y: auto !important;
   overflow-x: hidden !important;
-  background-color: transparent;
+  /* xterm 自带一条 .xterm .xterm-viewport 的黑底，权重与本组件同级时会被它压回去，
+     这里抬高选择器权重并加 !important，保证终端半透明底色不被黑底盖掉 */
+  background-color: transparent !important;
+}
+/* xterm 6 把滚动条换成 VS Code 风格的覆盖式元素（不再是原生滚动条）：
+   宽度按仓库统一的细滚动条约定收敛，并强制常显——原来的原生滚动条一直是可见的，
+   默认的「悬停才出现 + pointer-events:none」会让用户以为滚动条丢了、也拖不动 */
+.ssh-term :deep(.xterm-scrollable-element > .scrollbar) {
+  width: 6px !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+.ssh-term :deep(.xterm-scrollable-element > .scrollbar > .slider) {
+  width: 6px !important;
+  border-radius: 3px;
 }
 /* 全屏时 xterm 铺满整个终端区域：底色由 xterm 的 viewport 按主题画一层，
    fit 取整的余量与网格区同属这一层，不会再出现"终端上面空一块"的色差 */

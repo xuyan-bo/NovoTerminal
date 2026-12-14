@@ -7,11 +7,14 @@
  */
 
 const { OpenAI } = require('openai');
+const { appFetch } = require('../proxy');
 
 const REQUEST_TIMEOUT_MS = 90000;
 const TEST_TIMEOUT_MS = 12000;
 const MAX_TEXT_CHUNK = 4096;
 const MAX_REASON_CHUNK = 4096;
+/** 兼容阶梯的级数：原样 / 去掉可选字段 / 再换掉 max_tokens */
+const COMPAT_STEPS = 3;
 
 function aiError(code, message, status) {
   return Object.assign(new Error(message), { code, status });
@@ -23,7 +26,22 @@ function clientFor(baseUrl, apiKey) {
     baseURL: baseUrl,
     maxRetries: 0,
     timeout: REQUEST_TIMEOUT_MS,
+    // SDK 默认用全局 fetch（Node 内置 undici），不认 Chromium 的代理设置；
+    // 换成 defaultSession 的 fetch 后，AI 请求才和更新、联网搜索走同一条出口
+    fetch: appFetch,
   });
+}
+
+/** 兼容阶梯：0 原样，1 去掉缓存键与 usage 选项，2 再把 max_tokens 换成新字段名 */
+function degrade(body, step) {
+  if (step === 0) return body;
+  delete body.prompt_cache_key;
+  delete body.stream_options;
+  if (step >= 2 && body.max_tokens != null) {
+    body.max_completion_tokens = body.max_tokens;
+    delete body.max_tokens;
+  }
+  return body;
 }
 
 /** 多模态请求被拒通常带 400/415/422 与 image/vision 字样的错误体，单独归类才能给出可操作的提示。 */
@@ -75,7 +93,7 @@ function reasonOf(delta) {
  * 第一条分片到达就用 onCall 报出工具名：参数要整轮跑完才有 tool 事件，这段静默面板得先知道。
  */
 async function streamChat(opts) {
-  const { baseUrl, apiKey, model, messages, tools, maxTokens, temperature, signal, onText, onReason, onCall, log, extraBody } = opts;
+  const { baseUrl, apiKey, model, messages, tools, maxTokens, temperature, signal, cacheKey, onText, onReason, onCall, log, extraBody } = opts;
   const body = () => {
     const b = {
       // 用户自填的思考参数先展开：核心字段后写，防止参数名撞上 model/messages 把请求改坏
@@ -88,27 +106,30 @@ async function streamChat(opts) {
       // 不声明就要不到流式末帧的 usage，用量行会一直是空
       stream_options: { include_usage: true },
     };
+    // 同一会话用同一个缓存键，长会话能命中供应商的前缀缓存；长度按官方上限截断
+    if (cacheKey) b.prompt_cache_key = String(cacheKey).slice(0, 64);
     if (Array.isArray(tools) && tools.length) b.tools = tools;
     return b;
   };
   const client = clientFor(baseUrl, apiKey);
   let stream;
-  try {
-    stream = await client.chat.completions.create(body(), { signal });
-  } catch (error) {
-    // 老网关（vLLM 0.4 之前、部分自建代理）遇到 stream_options 直接 400：丢掉该字段重试一次，
-    // 只是拿不到 usage，不能让整条对话因此失败。
-    const status = Number(error && error.status);
-    if (status !== 400 && status !== 422) throw toAiError(error);
-    log && log.warn('ai', 'ai stream_options rejected, retrying without usage', { model, status });
-    const retry = body();
-    delete retry.stream_options;
+  let failure = null;
+  // 第三方兼容网关遇到不认识的字段常常直接 400（vLLM 0.4 之前的 stream_options 就是典型），
+  // 逐级剥到最小可用请求；每级只试一次，最多三个请求，不会把失败放大成重试风暴。
+  for (let step = 0; step < COMPAT_STEPS; step += 1) {
     try {
-      stream = await client.chat.completions.create(retry, { signal });
-    } catch (again) {
-      throw toAiError(again);
+      stream = await client.chat.completions.create(degrade(body(), step), { signal });
+      if (step > 0) log && log.warn('ai', 'ai request accepted after dropping optional fields', { model, step });
+      failure = null;
+      break;
+    } catch (error) {
+      failure = error;
+      const status = Number(error && error.status);
+      if ((status !== 400 && status !== 422) || step === COMPAT_STEPS - 1) break;
+      log && log.warn('ai', 'ai request rejected, retrying with fewer optional fields', { model, status, step });
     }
   }
+  if (failure) throw toAiError(failure);
   const calls = new Map();
   let text = '';
   let finishReason = '';

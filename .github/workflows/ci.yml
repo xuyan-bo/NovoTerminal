@@ -14,7 +14,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       # 依赖里有 electron / ssh2 / @novnc 的安装脚本，锁文件已固定版本，统一用 ci 安装保证可复现

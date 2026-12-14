@@ -958,11 +958,11 @@ function createWindow() {
   };
   win.once('ready-to-show', reveal);
   setTimeout(reveal, 3000);
-  win.webContents.on('console-message', (_e, level, message) => {
-    if (level >= 2) {
-      console.error('[renderer]', message);
-      logStore && logStore.error('renderer', message);
-    }
+  // Electron 35 起 level/message 改为事件对象上的字段，且 level 从 0-3 整数变成字符串
+  win.webContents.on('console-message', (event) => {
+    if (event.level !== 'warning' && event.level !== 'error') return;
+    console.error('[renderer]', event.message);
+    logStore && logStore.error('renderer', event.message);
   });
 
   // Close → delegate to handleCloseIntent (prefs or renderer custom prompt)

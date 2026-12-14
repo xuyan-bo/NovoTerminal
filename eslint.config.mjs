@@ -13,6 +13,8 @@ export default [
       'website/dist/**',
       'build/**',
       'screenshots/**',
+      // 本地克隆的第三方参考仓库（已 gitignore），它自带 ESLint 配置与未安装的插件
+      'references/**',
       '**/*.vue',
     ],
   },
