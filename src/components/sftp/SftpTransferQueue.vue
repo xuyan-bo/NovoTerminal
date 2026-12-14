@@ -401,7 +401,7 @@ export default {
 }
 .folder-count {
   color: var(--text-3);
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   flex: 0 0 auto;
   margin-left: 4px;
 }
@@ -429,14 +429,14 @@ export default {
 .prog-num {
   flex: 0 0 auto;
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
   min-width: 36px;
   text-align: right;
 }
 .err-line {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--danger);
   overflow: hidden;
   text-overflow: ellipsis;

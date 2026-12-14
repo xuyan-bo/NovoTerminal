@@ -129,40 +129,40 @@ export default {
   display: block;
 }
 .md-p {
-  margin: 0 0 6px;
-  line-height: 1.7;
+  margin: 0 0 10px;
+  line-height: 1.85;
   word-break: break-word;
 }
 .md-p:last-child {
   margin-bottom: 0;
 }
 .md-h {
-  margin: 8px 0 5px;
-  font-weight: 700;
-  line-height: 1.6;
+  margin: 18px 0 8px;
+  font-weight: 600;
+  line-height: 1.5;
 }
 .md-h1 {
-  font-size: calc(14.5px * var(--fs-scale));
+  font-size: calc(16px * var(--fs-scale));
 }
 .md-h2 {
-  font-size: calc(13.5px * var(--fs-scale));
+  font-size: calc(15px * var(--fs-scale));
 }
 .md-h3,
 .md-h4,
 .md-h5,
 .md-h6 {
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(14px * var(--fs-scale));
 }
 .md:first-child .md-h:first-child {
   margin-top: 0;
 }
 .md-list {
-  margin: 0 0 6px;
-  padding-left: 20px;
-  line-height: 1.7;
+  margin: 0 0 10px;
+  padding-left: 18px;
+  line-height: 1.85;
 }
 .md-list li {
-  margin: 1px 0;
+  margin: 3px 0;
 }
 .md-list li > .md-p {
   margin: 0;
@@ -180,14 +180,14 @@ export default {
   margin: 8px 0;
 }
 .md-code {
-  margin: 0 0 7px;
-  padding: 7px 9px;
+  margin: 0 0 12px;
+  padding: 12px 14px;
   background: var(--bg-app);
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: var(--r-ctl);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--fs-scale));
-  line-height: 1.6;
+  font-size: calc(12px * var(--fs-scale));
+  line-height: 1.75;
   white-space: pre;
   overflow-x: auto;
   color: var(--text);
@@ -209,7 +209,7 @@ export default {
   width: 100%;
   margin: 0 0 7px;
   border-collapse: collapse;
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   table-layout: auto;
 }
 .md-table th,
@@ -250,11 +250,10 @@ export default {
 }
 .md code.md-i-code {
   font-family: var(--font-mono);
-  font-size: calc(11.5px * var(--fs-scale));
-  padding: 0 4px;
-  border-radius: var(--r-ctl);
-  background: var(--bg-elevated);
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  font-size: calc(12px * var(--fs-scale));
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-sunken);
   white-space: pre-wrap;
 }
 .md a.md-link {

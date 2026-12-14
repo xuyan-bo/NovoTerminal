@@ -348,7 +348,7 @@ export default {
 }
 
 .os-badge {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   font-weight: 600;
   padding: 1px 6px;
   border-radius: var(--r-ctl);
@@ -359,7 +359,7 @@ export default {
 .sys-main {
   flex: 1;
   min-width: 0;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;

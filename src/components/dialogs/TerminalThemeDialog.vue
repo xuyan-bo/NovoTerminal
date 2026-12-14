@@ -160,7 +160,7 @@ export default {
 }
 .ansi-idx {
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3, #6b7789);
 }
 .theme-preview {

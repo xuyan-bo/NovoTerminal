@@ -71,6 +71,14 @@ const api = {
   // 快捷键用到的窗口级操作：最小化当前窗口、在多窗口之间循环、按步长调整页面缩放
   appMinimize: () => ipcRenderer.invoke('app:minimize-window'),
   toggleMaximize: () => ipcRenderer.invoke('app:toggle-maximize'),
+  // 自绘标题栏：取初始状态、关闭当前窗口（关闭会走主窗口的页签确认）、订阅状态广播
+  windowState: () => ipcRenderer.invoke('app:window-state'),
+  closeWindow: () => ipcRenderer.invoke('app:close-window'),
+  onWindowState: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('app:window-state', handler);
+    return () => ipcRenderer.removeListener('app:window-state', handler);
+  },
   cycleWindow: (dir) => ipcRenderer.invoke('app:cycle-window', dir),
   zoomStep: (payload) => ipcRenderer.invoke('app:zoom-step', payload),
   checkUpdate: () => ipcRenderer.invoke('update:check'),

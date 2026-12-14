@@ -177,7 +177,7 @@ export default {
   padding: 3px 12px;
   border-radius: var(--r-pill);
   background: var(--success);
-  color: #fff;
+  color: var(--on-solid);
   font-weight: 700;
   letter-spacing: 0.2px;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 18%, transparent);

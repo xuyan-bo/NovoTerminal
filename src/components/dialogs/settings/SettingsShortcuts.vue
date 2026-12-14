@@ -348,7 +348,7 @@ export default {
   background: var(--bg-elevated);
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   line-height: 16px;
   text-align: center;
 }
@@ -358,7 +358,7 @@ export default {
   border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   border-radius: var(--r-ctl);
   color: var(--text-3);
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
 }
 .sc-row {
   display: flex;
@@ -437,7 +437,7 @@ export default {
 }
 .sc-plus {
   color: var(--text-3);
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
 }
 .sc-unset {
   padding: 2px 8px;
@@ -465,7 +465,7 @@ export default {
   border-left: 1px dashed var(--border);
 }
 .sc-alt-label {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 .sc-grid {
@@ -486,7 +486,7 @@ export default {
 .sc-grid .sc-kbd {
   min-width: 18px;
   padding: 1px 4px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
 }
 .sc-reset {
   margin-left: 2px;

@@ -549,7 +549,7 @@ export default {
 .term-name {
   flex: 1;
   min-width: 0;
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

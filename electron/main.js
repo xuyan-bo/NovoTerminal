@@ -926,6 +926,12 @@ function createWindow() {
   const size = mainWinSize();
   // 窗口底色必须跟持久化主题一致：写死深色时浅色主题会先闪一块深底，再被启动画面覆盖
   const bootLight = resolveInitialTheme() === 'light';
+  // 自绘标题栏只给主窗口：独立会话窗口与 SFTP 窗口保留原生标题栏（见 AGENTS.md）。
+  // macOS 走 hiddenInset，保留系统红绿灯并把它们挪到 36px 栏内垂直居中；
+  // Windows/Linux 走 hidden，整窗交给渲染端排版，缩放边框与贴边吸附仍由窗口管理器负责。
+  const macChrome = process.platform === 'darwin'
+    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 12 } }
+    : { titleBarStyle: 'hidden' };
   win = new BrowserWindow({
     width: size.width,
     height: size.height,
@@ -934,15 +940,30 @@ function createWindow() {
     title: 'NovoTerminal',
     // 首帧画好之前不显示窗口：否则窗口会先拿底色（甚至上一帧）露一下，观感上就是"主页闪一下再进启动画面"
     show: false,
-    backgroundColor: bootLight ? '#f5f7fa' : '#0f1419',
+    backgroundColor: bootLight ? '#f4f5f7' : '#0a0b0d',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     autoHideMenuBar: true,
+    ...macChrome,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  // 自绘标题栏：最大化/全屏/焦点状态由主进程广播，渲染端据此换还原图标、让出 macOS 红绿灯位置。
+  // 只发给本窗口，别的窗口没有自绘栏，收不到也无所谓。
+  const pushWindowState = () => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send('app:window-state', {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+      focused: win.isFocused(),
+    });
+  };
+  ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'focus', 'blur'].forEach((evt) => {
+    win.on(evt, pushWindowState);
   });
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {

@@ -156,7 +156,7 @@ export default {
 }
 .about-desc {
   margin-top: 8px;
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   color: var(--text-2);
   line-height: 1.6;
 }
@@ -205,7 +205,7 @@ export default {
 }
 .about-badge {
   display: inline-block;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   padding: 1.5px 6px;
   border-radius: 3px;
   background: var(--accent-soft);

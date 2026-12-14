@@ -317,7 +317,7 @@ export default {
   color: var(--accent);
 }
 .sort-ico {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   opacity: 0.45;
 }
 .file-head span.sort-on .sort-ico {

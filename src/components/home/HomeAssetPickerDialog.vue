@@ -435,7 +435,7 @@ export default {
 }
 
 .row-host {
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;

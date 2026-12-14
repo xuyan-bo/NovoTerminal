@@ -512,7 +512,7 @@ export default {
   white-space: nowrap;
 }
 .refresh-set { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
-.refresh-label { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
+.refresh-label { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
 /* small + controls-position=right 的左右内边距各 31px，留够两位数的文字区 */
 .refresh-set :deep(.el-input-number--small) { width: 100px; }
 .panel-close {
@@ -570,7 +570,7 @@ export default {
 .sec-head { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
 .sec-icon { color: var(--accent); font-size: calc(14px * var(--fs-scale)); }
 .sec-name { font-size: calc(13px * var(--fs-scale)); font-weight: 700; letter-spacing: .5px; }
-.sec-note { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sec-note { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sec-badge {
   margin-left: auto;
   flex: 0 0 auto;
@@ -583,8 +583,8 @@ export default {
 }
 
 .sys-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 8px; }
-.os-badge { font-size: calc(10.5px * var(--fs-scale)); font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-ctl); padding: 1px 7px; }
-.sys-main { font-size: calc(11.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.os-badge { font-size: calc(11px * var(--fs-scale)); font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-ctl); padding: 1px 7px; }
+.sys-main { font-size: calc(12px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sys-grid { display: grid; grid-template-columns: 1fr; gap: 4px; }
 .sys-kv { display: flex; justify-content: space-between; gap: 8px; font-size: calc(11px * var(--fs-scale)); border-bottom: 1px dashed color-mix(in srgb, var(--border) 75%, transparent); padding-bottom: 3px; min-width: 0; }
 .sys-kv .k { color: var(--text-3); flex: 0 0 auto; }
@@ -607,7 +607,7 @@ export default {
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
 .mem-item .lbl { color: var(--text-2); width: 36px; flex: 0 0 auto; }
 .mem-item .val { color: var(--text); font-size: calc(12px * var(--fs-scale)); }
-.mem-item .pct { margin-left: 3px; color: var(--text-3); font-size: calc(10px * var(--fs-scale)); }
+.mem-item .pct { margin-left: 3px; color: var(--text-3); font-size: calc(11px * var(--fs-scale)); }
 .mem-donut { width: 118px; height: 118px; flex: 0 0 auto; }
 .disk-list { display: flex; flex-direction: column; gap: 8px; }
 .disk-row {
@@ -619,7 +619,7 @@ export default {
 .disk-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .disk-id { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .disk-mount { font-size: calc(12px * var(--fs-scale)); font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.disk-fs { font-size: calc(9.5px * var(--fs-scale)); color: var(--accent); background: var(--accent-soft); border-radius: var(--r-ctl); padding: 1px 4px; flex: 0 0 auto; white-space: nowrap; }
+.disk-fs { font-size: calc(11px * var(--fs-scale)); color: var(--accent); background: var(--accent-soft); border-radius: var(--r-ctl); padding: 1px 4px; flex: 0 0 auto; white-space: nowrap; }
 .io-line { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-2); font-family: var(--font-mono); min-width: 0; white-space: nowrap; }
 .io-line > span { flex: 0 0 auto; }
 .io-line b { color: var(--text); font-size: calc(12px * var(--fs-scale)); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

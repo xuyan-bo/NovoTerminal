@@ -1064,7 +1064,7 @@ export default {
   gap: 8px;
   font-size: calc(12px * var(--fs-scale));
 }
-.model-cols { padding: 0 0 5px; border-bottom: 1px solid var(--border); font-size: calc(10.5px * var(--fs-scale)); letter-spacing: 0.4px; color: var(--text-3); }
+.model-cols { padding: 0 0 5px; border-bottom: 1px solid var(--border); font-size: calc(11px * var(--fs-scale)); letter-spacing: 0.4px; color: var(--text-3); }
 .model-row { position: relative; padding: 3px 0; }
 .model-handle { cursor: grab; font-size: calc(12px * var(--fs-scale)); color: var(--text-3); }
 .model-handle:hover { color: var(--accent); }
@@ -1084,7 +1084,7 @@ export default {
 .model-row.drop-before::before { top: 0; }
 .model-row.drop-after::after { bottom: 0; }
 .model-id { color: var(--text); font-family: var(--font-mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-alias { color: var(--text-2); font-size: calc(11.5px * var(--fs-scale)); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-alias { color: var(--text-2); font-size: calc(12px * var(--fs-scale)); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 操作列四颗图标钮统一尺寸与间距，整组在列内居中；星星与其他按钮同规格 */
 .model-ops { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
 .model-op { width: 20px; height: 20px; margin: 0; padding: 0; font-size: calc(15px * var(--fs-scale)); color: var(--text-3); }
@@ -1094,7 +1094,7 @@ export default {
 .model-op:hover, .model-star:hover { color: var(--accent); }
 .model-star.on, .model-star.on:hover { color: var(--warning); }
 .model-op.model-del:hover { color: var(--danger); }
-.model-empty { font-size: calc(11.5px * var(--fs-scale)); color: var(--text-3); padding: 2px 0 4px; }
+.model-empty { font-size: calc(12px * var(--fs-scale)); color: var(--text-3); padding: 2px 0 4px; }
 .model-add { margin-top: 4px; }
 /* 手动添加行：对号/叉号做成圆形图标并紧跟输入框，不甩到最右的操作列 */
 .model-add-box { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1138,7 +1138,7 @@ export default {
 .pick-row.is-head {
   padding: 0 0 5px;
   border-bottom: 1px solid var(--border);
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   letter-spacing: 0.4px;
   color: var(--text-3);
 }
@@ -1146,7 +1146,7 @@ export default {
 .pick-row :deep(.el-checkbox) { margin-right: 0; }
 .pick-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pick-id { color: var(--text); font-family: var(--font-mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pick-added { font-size: calc(10px * var(--fs-scale)); color: var(--text-3); flex: none; }
+.pick-added { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); flex: none; }
 .pick-state { font-size: calc(12px * var(--fs-scale)); color: var(--text-3); padding: 10px 0; }
 .pick-state.bad { color: var(--danger); }
 .pick-stage > .pick-state { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; }

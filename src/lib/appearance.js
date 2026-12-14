@@ -8,22 +8,22 @@
 
 /** 深/浅两套文本与强调色的兜底值，预设只负责背景系 */
 const BASE_TEXT = {
-  dark: { text: '#e8eef6', text2: '#97a5b8', text3: '#67748a' },
-  light: { text: '#1b2430', text2: '#4e5c72', text3: '#8492a6' },
+  dark: { text: '#eceef1', text2: '#9aa3ae', text3: '#666f7b' },
+  light: { text: '#171a1f', text2: '#5a6472', text3: '#8b94a1' },
 };
 
-/** 阴影刻度按明暗各一套：浅色靠「极浅投影 + 顶部白高光」，深色靠「深投影 + 顶部微高光」 */
+/** 阴影刻度按明暗各一套：浅色靠「极浅投影」，深色靠深投影，卡片不再依赖外描边 */
 const SHADOWS = {
   dark: {
-    s1: '0 1px 2px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04)',
-    s2: '0 6px 20px rgba(0, 0, 0, 0.36)',
-    s3: '0 24px 64px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
-    hl: 'rgba(255, 255, 255, 0.04)',
+    s1: '0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
+    s2: '0 10px 28px rgba(0, 0, 0, 0.48)',
+    s3: '0 32px 80px rgba(0, 0, 0, 0.62)',
+    hl: 'rgba(255, 255, 255, 0.05)',
   },
   light: {
     s1: '0 1px 2px rgba(16, 24, 40, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9)',
-    s2: '0 6px 20px rgba(16, 24, 40, 0.12)',
-    s3: '0 24px 64px rgba(16, 24, 40, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9)',
+    s2: '0 10px 24px rgba(16, 24, 40, 0.1)',
+    s3: '0 28px 64px rgba(16, 24, 40, 0.18)',
     hl: 'rgba(255, 255, 255, 0.9)',
   },
 };
@@ -34,7 +34,7 @@ const SHADOWS = {
  */
 export const BG_PRESETS = [
   // 深色 9 套（配合「自定义」正好排满两行，每行 5 个）
-  { id: 'night', zh: '深空', en: 'Deep Space', mode: 'dark', accent: '#5b8cff', bgApp: '#101418', bgPanel: '#151a20', bgElevated: '#1b222b', bgHover: '#202832', border: '#262d36' },
+  { id: 'night', zh: '深空', en: 'Deep Space', mode: 'dark', accent: '#5b8cff', bgApp: '#0a0b0d', bgPanel: '#131619', bgElevated: '#1a1e23', bgHover: '#22272e', border: '#23282f' },
   { id: 'ink', zh: '曜石', en: 'Obsidian', mode: 'dark', accent: '#6ea8fe', bgApp: '#0b0c0e', bgPanel: '#121316', bgElevated: '#191b1f', bgHover: '#202329', border: '#282c33' },
   { id: 'graphite', zh: '碳灰', en: 'Carbon', mode: 'dark', accent: '#9aa7b8', bgApp: '#14161a', bgPanel: '#1a1d22', bgElevated: '#21252b', bgHover: '#282d34', border: '#333941' },
   { id: 'navy', zh: '深海', en: 'Abyss', mode: 'dark', accent: '#4c9aff', bgApp: '#0c1622', bgPanel: '#111d2b', bgElevated: '#182636', bgHover: '#1f3044', border: '#2a4058' },
@@ -45,7 +45,7 @@ export const BG_PRESETS = [
   { id: 'scarlet', zh: '铁锈', en: 'Rust', mode: 'dark', accent: '#e06a6a', bgApp: '#1c1011', bgPanel: '#251416', bgElevated: '#30191c', bgHover: '#3b2024', border: '#4b2a2e' },
 
   // 浅色 9 套
-  { id: 'bright', zh: '象牙', en: 'Ivory', mode: 'light', accent: '#3b6fe0', bgApp: '#eef1f6', bgPanel: '#ffffff', bgElevated: '#f6f8fb', bgHover: '#e9eef6', border: '#dfe5ee' },
+  { id: 'bright', zh: '象牙', en: 'Ivory', mode: 'light', accent: '#3b6fe0', bgApp: '#f4f5f7', bgPanel: '#ffffff', bgElevated: '#f7f8fa', bgHover: '#eceff3', border: '#e3e7ed' },
   { id: 'snow', zh: '宣纸', en: 'Paper', mode: 'light', accent: '#3b6fe0', bgApp: '#f7f8fa', bgPanel: '#ffffff', bgElevated: '#f1f4f8', bgHover: '#e7ecf4', border: '#dde3ec' },
   { id: 'silver', zh: '雾霾', en: 'Haze', mode: 'light', accent: '#55637a', bgApp: '#f2f3f5', bgPanel: '#fbfbfc', bgElevated: '#eaecef', bgHover: '#e1e4e9', border: '#d6dae1' },
   { id: 'sky', zh: '冰川', en: 'Glacier', mode: 'light', accent: '#2f7fd1', bgApp: '#eaf2fc', bgPanel: '#f7fbff', bgElevated: '#dfeefa', bgHover: '#d2e5f8', border: '#c0d8f2' },
@@ -58,7 +58,7 @@ export const BG_PRESETS = [
 
 /** 用户自定义背景色：由底色亮度推出面板/悬浮层/描边，深浅文本色跟着亮度走 */
 export function buildCustomPreset(hex) {
-  const base = normalizeHex(hex) || '#151a20';
+  const base = normalizeHex(hex) || '#131619';
   const { r, g, b } = hexToRgb(base);
   const light = (0.299 * r + 0.587 * g + 0.114 * b) > 140;
   return {
@@ -221,6 +221,8 @@ export function applyAppearance(settings) {
   root.style.setProperty('--bg-panel', hexToRgba(preset.bgPanel, alpha));
   root.style.setProperty('--bg-elevated', hexToRgba(preset.bgElevated, alpha));
   root.style.setProperty('--bg-hover', hexToRgba(preset.bgHover, alpha));
+  // 凹陷区（输入框、终端外框）：比画布再退一档，深色向白、浅色向黑各混 3%
+  root.style.setProperty('--bg-sunken', mixHex(preset.bgApp, preset.mode === 'light' ? '#000000' : '#ffffff', 0.03));
   // 浮层（弹窗、下拉、气泡）不跟随不透明度，始终用不透明底色，否则内容会透过弹窗看到主界面
   root.style.setProperty('--bg-app-solid', preset.bgApp);
   root.style.setProperty('--bg-panel-solid', preset.bgPanel);

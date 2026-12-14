@@ -1313,13 +1313,13 @@ export default {
 .conn-host {
   margin-left: 6px;
   font-weight: 400;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 .conn-tag {
   margin-left: 8px;
   font-weight: 400;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 .conn-tag.ready {

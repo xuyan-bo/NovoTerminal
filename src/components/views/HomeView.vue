@@ -27,6 +27,7 @@
       >
         <div class="card-head" @mousedown="onMoveDown($event, w)">
           <el-icon v-if="editing" class="grip"><Rank /></el-icon>
+          <el-icon class="card-ico"><component :is="WIDGETS[w.id].icon" /></el-icon>
           <h3>{{ $t(WIDGETS[w.id].titleKey) }}</h3>
           <span class="sp"></span>
           <el-tooltip v-if="WIDGETS[w.id].ssh" :content="$t('home.w.configure')" placement="top">
@@ -426,7 +427,7 @@ export default {
 .hd-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 24px 28px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -506,10 +507,11 @@ export default {
   transition: height 0.18s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
+/* 卡片靠底色一档提亮分层，不再画外描边；只有浮起时才投影 */
 .hd-card {
   position: absolute;
   background: var(--bg-panel);
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border: none;
   border-radius: var(--r-panel);
   box-shadow: var(--shadow-1);
   min-width: 0;
@@ -558,19 +560,21 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px 8px;
-  border-bottom: 1px solid var(--bg-elevated);
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   flex: 0 0 auto;
 }
 
 .card-head h3 {
-  font-size: calc(12px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   color: var(--text);
   font-weight: 600;
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 0;
+  min-width: 0;
 }
 
 .card-head .sp {
@@ -581,22 +585,20 @@ export default {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border: none;
   border-radius: var(--r-ctl);
-  background: var(--bg-panel);
+  background: transparent;
   color: var(--text-3);
   cursor: pointer;
   flex-shrink: 0;
-  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
-    background var(--dur-1) var(--ease);
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
 .hd-gear:hover {
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent-soft);
 }
 
@@ -604,26 +606,30 @@ export default {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border: none;
   border-radius: var(--r-ctl);
-  background: var(--bg-panel);
+  background: transparent;
   color: var(--text-3);
   cursor: pointer;
-  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
-    background var(--dur-1) var(--ease);
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
 .del-btn:hover {
   color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .grip {
   color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.card-ico {
+  color: var(--text-3);
+  font-size: calc(14px * var(--fs-scale));
   flex-shrink: 0;
 }
 
@@ -646,7 +652,7 @@ export default {
 }
 
 .card-body {
-  padding: 12px 14px 14px;
+  padding: 14px 16px 16px;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -701,16 +707,16 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border: none;
+  background: var(--bg-elevated);
   border-radius: var(--r-panel);
   padding: 11px 13px;
   margin-bottom: 9px;
   cursor: pointer;
-  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+  transition: background var(--dur-1) var(--ease);
 }
 
 .cat-item:hover {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent-soft);
 }
 
@@ -721,14 +727,14 @@ export default {
 
 .cat-icon {
   flex-shrink: 0;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border: none;
   border-radius: var(--r-ctl);
-  background: var(--bg-elevated);
+  background: var(--bg-panel);
   color: var(--text-2);
   font-size: calc(15px * var(--fs-scale));
 }
@@ -743,7 +749,7 @@ export default {
 }
 
 .cat-name {
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
   display: flex;

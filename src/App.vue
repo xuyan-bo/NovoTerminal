@@ -4,6 +4,8 @@
     <sftp-page v-if="isSftpRoute" />
     <session-window v-else-if="isGroupRoute" :group-id="groupQuery.gid || ''" />
     <template v-else>
+    <!-- 自绘标题栏只属于主窗口：独立会话窗口与 SFTP 窗口保留原生标题栏 -->
+    <title-bar />
     <div class="body-row">
       <side-bar v-show="!treeHidden" :style="sidebarStyle" />
       <div
@@ -47,6 +49,7 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import SideBar from './components/panels/SideBar.vue';
+import TitleBar from './components/panels/TitleBar.vue';
 import PaneLayout from './components/session/PaneLayout.vue';
 import SettingsDialog from './components/dialogs/SettingsDialog.vue';
 import CredentialDialog from './components/dialogs/CredentialDialog.vue';
@@ -101,6 +104,7 @@ export default {
   name: 'App',
   components: {
     SideBar,
+    TitleBar,
     PaneLayout,
     SettingsDialog,
     CredentialDialog,

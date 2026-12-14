@@ -424,6 +424,16 @@ const mockBridge = new Proxy({
       async toggleMaximize() {
         return { ok: false, code: 'NO_BRIDGE' };
       },
+      /** 浏览器预览没有真实窗口：状态恒为普通态，自绘标题栏照常渲染但按钮点了不会有效果 */
+      async windowState() {
+        return { ok: true, maximized: false, fullscreen: false, focused: true };
+      },
+      async closeWindow() {
+        return { ok: false, code: 'NO_BRIDGE' };
+      },
+      onWindowState() {
+        return () => {};
+      },
       async appMinimize() {
         return { ok: false, code: 'NO_BRIDGE' };
       },

@@ -222,12 +222,13 @@ export default {
 </script>
 
 <style scoped>
+/* 卡片内边距由 HomeView 的 .card-body 统一给（与其它组件对齐），
+   这里再加一层会让本卡片内容比相邻卡片多缩进 10px */
 .hw-aiu {
   height: 100%;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 12px 12px;
   overflow-y: auto;
   container-type: inline-size;
 }
@@ -272,7 +273,7 @@ export default {
 .m-lab {
   display: block;
   margin-top: 1px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -280,7 +281,7 @@ export default {
 .m-sub {
   display: block;
   margin-top: 2px;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   line-height: 1.35;
   color: var(--text-2);
   white-space: normal;
@@ -404,7 +405,7 @@ export default {
   height: 16px;
   display: flex;
   gap: 4px;
-  font-size: calc(9.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 

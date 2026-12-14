@@ -618,7 +618,7 @@ export default {
 .d-host {
   flex: 1;
   min-width: 0;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -635,7 +635,7 @@ export default {
 
 .d-up-lbl {
   margin-right: 4px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   font-weight: 500;
   color: var(--text-3);
   letter-spacing: 0;
@@ -643,13 +643,13 @@ export default {
 
 .d-wait {
   flex-shrink: 0;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 
 .d-down {
   flex-shrink: 0;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--danger);
 }
 
@@ -698,7 +698,7 @@ export default {
 
 .mx {
   color: var(--text-3);
-  font-size: calc(9.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -710,7 +710,7 @@ export default {
   align-items: center;
   gap: 8px;
   margin-top: 12px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
 }
 
 .net-dev {

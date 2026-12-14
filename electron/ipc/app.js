@@ -183,6 +183,27 @@ module.exports = function registerAppIpc(ctx) {
     }
     return true;
   }, true);
+  /** 自绘标题栏：挂载时先对齐一次当前状态，之后由主进程的窗口事件推送 */
+  handle('app:window-state', async (sender) => {
+    const w = BrowserWindow.fromWebContents(sender);
+    if (!w || w.isDestroyed()) return { ok: false };
+    return {
+      ok: true,
+      maximized: w.isMaximized(),
+      fullscreen: w.isFullScreen(),
+      focused: w.isFocused(),
+    };
+  }, true);
+  /**
+   * 自绘标题栏的关闭按钮必须走 win.close()：主窗口的 close 事件会先拦下来再交给
+   * handleCloseIntent()（托盘/退出偏好或页签关闭确认），直接 destroy/quit 会绕过确认。
+   */
+  handle('app:close-window', async (sender) => {
+    const w = BrowserWindow.fromWebContents(sender);
+    if (!w || w.isDestroyed()) return { ok: false };
+    w.close();
+    return { ok: true };
+  }, true);
   /** 快捷键：最小化当前窗口 */
   handle('app:minimize-window', async (sender) => {
     const w = BrowserWindow.fromWebContents(sender);

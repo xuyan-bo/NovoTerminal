@@ -272,7 +272,7 @@ export default {
   min-height: 0;
   padding: 12px;
   overflow: auto;
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   line-height: 1.75;
   color: var(--text);
   white-space: pre-wrap;

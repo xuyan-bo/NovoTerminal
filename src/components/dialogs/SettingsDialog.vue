@@ -616,7 +616,7 @@ export default {
 }
 .settings-nav {
   flex: none;
-  width: 180px;
+  width: 190px;
   padding-right: 12px;
   border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
@@ -624,9 +624,9 @@ export default {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  height: 34px;
+  height: 36px;
   padding: 0 12px;
   margin-bottom: 2px;
   background: none;
@@ -643,17 +643,17 @@ export default {
   color: var(--text);
 }
 .nav-item.on {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--bg-hover);
+  color: var(--text);
   font-weight: 600;
 }
-/* 选中项靠左侧一条 2px 指示线定位，比整块底色更克制 */
+/* 选中项只靠左侧 2px 指示线与文字提亮定位，不再整块刷主色底 */
 .nav-item.on::before {
   content: '';
   position: absolute;
   left: 0;
-  top: 8px;
-  bottom: 8px;
+  top: 9px;
+  bottom: 9px;
   width: 2px;
   border-radius: var(--r-pill);
   background: var(--accent);

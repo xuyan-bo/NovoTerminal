@@ -175,7 +175,7 @@ export default {
 }
 
 .ri-name {
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -183,7 +183,7 @@ export default {
 }
 
 .ri-sub {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -192,7 +192,7 @@ export default {
 
 .ri-time {
   flex-shrink: 0;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -243,7 +243,7 @@ export default {
 
 .recent-foot {
   padding: 8px 0 2px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   text-align: center;
 }

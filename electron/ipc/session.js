@@ -430,7 +430,7 @@ module.exports = function registerSessionIpc(ctx) {
       minHeight: 320,
       title: tab.title || tab.host || tab.id,
       autoHideMenuBar: true,
-      backgroundColor: '#0f1419',
+      backgroundColor: '#0a0b0d',
       icon: path.join(__dirname, '..', 'assets', 'icon.png'),
       webPreferences: {
         preload: path.join(__dirname, '..', 'preload.js'),

@@ -59,6 +59,8 @@
             <span v-if="!compact" class="hist-preview">{{ s.preview }}</span>
           </div>
         </div>
+        <!-- 侧栏窄幅：时间收到行尾，与标题同一行 -->
+        <span v-if="compact && s.id !== editingId" class="hist-right mono">{{ fmtTime(s.updatedAt) }}</span>
         <span v-if="s.unread && !s.isLive && !s.running" class="hist-unread" :title="$t('ai.unreadTip')"></span>
         <div v-if="!compact" class="hist-acts">
           <el-button type="primary" plain @click="$emit('load', s)">
@@ -142,7 +144,7 @@ export default {
 /* 行级样式从历史弹窗搬进来：弹窗与侧栏共用同一套视觉 */
 .hist-empty { padding: 44px 0; text-align: center; font-size: calc(12px * var(--fs-scale)); color: var(--text-3); }
 /* 分组标签走等宽小字，只做位置提示，不做装饰 */
-.hist-group { padding: 13px 8px 5px; font-family: var(--font-mono); font-size: calc(10px * var(--fs-scale)); letter-spacing: 0.08em; color: var(--text-3); }
+.hist-group { padding: 13px 8px 5px; font-family: var(--font-mono); font-size: calc(11px * var(--fs-scale)); letter-spacing: 0.08em; color: var(--text-3); }
 /* 会话行去框：常态透明，悬停浅底，选中用左 2px 主色脊线 */
 .hist-row {
   display: flex; align-items: center; gap: 10px; padding: 7px 8px;
@@ -150,8 +152,8 @@ export default {
   background: transparent; cursor: pointer;
   transition: background var(--dur-1) var(--ease);
 }
-.hist-row:hover { background: var(--bg-elevated); }
-.hist-row.is-cur { background: var(--bg-elevated); box-shadow: inset 2px 0 0 var(--accent); }
+.hist-row:hover { background: var(--bg-hover); }
+.hist-row.is-cur { background: var(--bg-hover); box-shadow: inset 2px 0 0 var(--accent); }
 .hist-ico {
   width: 24px; height: 24px; flex: none; border-radius: var(--r-ctl); background: transparent; color: var(--text-3);
   display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale));
@@ -166,9 +168,9 @@ export default {
 .hist-ico.is-failed { color: var(--danger); }
 .hist-main { flex: 1; min-width: 0; }
 .hist-line { display: flex; align-items: center; gap: 7px; }
-.hist-name { font-size: calc(12.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hist-chip { font-size: calc(10px * var(--fs-scale)); padding: 1px 6px; border-radius: var(--r-pill); background: var(--bg-hover); color: var(--text-2); flex: none; }
-.hist-chip.is-cur { background: var(--accent); color: #fff; }
+.hist-name { font-size: calc(13px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hist-chip { font-size: calc(11px * var(--fs-scale)); padding: 1px 6px; border-radius: var(--r-pill); background: var(--bg-hover); color: var(--text-2); flex: none; }
+.hist-chip.is-cur { background: var(--accent); color: var(--on-solid); }
 .hist-chip.is-open { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
 .hist-pin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--warning); }
 .hist-unread { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
@@ -179,7 +181,7 @@ export default {
   flex: none; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;
   border: 1px solid color-mix(in srgb, var(--border) 85%, transparent); border-radius: var(--r-ctl); background: var(--bg-panel); color: var(--text-2); cursor: pointer;
 }
-.hist-yes:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
+.hist-yes:hover { background: var(--accent); border-color: var(--accent); color: var(--on-solid); }
 .hist-no:hover { background: var(--bg-hover); border-color: var(--text-3); color: var(--danger); }
 .hist-meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
 .hist-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -188,10 +190,20 @@ export default {
 .hist-row.is-edit .hist-acts { opacity: 1; }
 .hist-acts .el-button + .el-button { margin-left: 0; }
 .hist-del:hover { color: var(--danger); border-color: var(--danger); }
-/* 侧栏窄幅专用 */
-.is-compact .hist-group { padding: 8px 2px 4px; }
-.is-compact .hist-row { padding: 7px 8px; gap: 7px; }
-.is-compact .hist-meta { margin-top: 2px; }
+/* 侧栏窄幅专用：行收成单行 30px，标题靠左、时间靠右，摘要与状态图标降为最小标记。
+   .hist-line 必须放开 min-width，否则它作为弹性项按内容撑开，标题会压到时间上 */
+.is-compact .hist-group { padding: 10px 8px 4px; }
+.is-compact .hist-row { height: 30px; padding: 0 8px; gap: 8px; margin-bottom: 1px; }
+.is-compact .hist-line { min-width: 0; }
+.is-compact .hist-meta { display: none; }
+.is-compact .hist-ico {
+  width: 14px; height: 14px;
+  font-size: calc(12px * var(--fs-scale));
+  justify-content: flex-start;
+}
+.is-compact .hist-name { font-size: calc(12.5px * var(--fs-scale)); color: var(--text-2); }
+.is-compact .hist-row.is-cur .hist-name { color: var(--text); }
+.is-compact .hist-right { flex: none; font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); }
 .is-compact .hist-empty { padding: 28px 0; }
 .is-compact .hist-row.is-pinned .hist-name { color: var(--warning); }
 </style>

@@ -59,7 +59,7 @@ module.exports = function registerSftpIpc(ctx) {
       minHeight: 520,
       title: 'SFTP',
       icon: path.join(__dirname, '..', 'assets', 'icon.png'),
-      backgroundColor: '#0f1419',
+      backgroundColor: '#0a0b0d',
       autoHideMenuBar: true,
       webPreferences: {
         preload: path.join(__dirname, '..', 'preload.js'),

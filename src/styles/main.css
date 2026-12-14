@@ -1,21 +1,24 @@
 /* NovoTerminal base tokens */
 :root {
-  /* 层次色阶：靠明度差分层次，描边走弱对比，避免整屏都是硬框线 */
-  --bg-app: #101418;
-  --bg-panel: #151a20;
-  --bg-elevated: #1b222b;
+  /* 层次色阶：四档明度差拉够，层次由底色承担；边框只保留发丝级。
+     --bg-app 是画布（内容区）、--bg-panel 是外框（侧栏/页签栏/卡片）、
+     --bg-elevated 是浮层与悬浮卡片、--bg-hover 是悬停底，--bg-sunken 是输入框等凹陷区 */
+  --bg-app: #0a0b0d;
+  --bg-sunken: #111214;
+  --bg-panel: #131619;
+  --bg-elevated: #1a1e23;
   /* 浮层专用：始终不透明。这里要给出默认值，否则脚本还没跑或变量缺失时
      弹窗会回落到带透明度的 --bg-panel，看起来像被全局不透明度控制了 */
-  --bg-app-solid: #101418;
-  --bg-panel-solid: #151a20;
-  --bg-elevated-solid: #1b222b;
-  --bg-hover: #202832;
-  --border: #262d36;
+  --bg-app-solid: #0a0b0d;
+  --bg-panel-solid: #131619;
+  --bg-elevated-solid: #1a1e23;
+  --bg-hover: #22272e;
+  --border: #23282f;
   /* 强描边：只给需要「硬边界」的地方（表格头、浮层外框、聚焦环底），不用在行分隔上 */
-  --border-strong: #343d49;
-  --text: #e8eef6;
-  --text-2: #97a5b8;
-  --text-3: #67748a;
+  --border-strong: #333a43;
+  --text: #eceef1;
+  --text-2: #9aa3ae;
+  --text-3: #666f7b;
   --accent: #5b8cff;
   --accent-soft: rgba(91, 140, 255, 0.15);
   --success: #35d0a5;
@@ -26,19 +29,24 @@
   --linux: #34d399;
   --think: #a78bfa;
   --think-soft: rgba(167, 139, 250, 0.12);
+  /* 实心色块（主色/语义色按钮、徽标、角标）上的文字：两套主题都用白字。
+     这里不能取 --text —— 浅色主题下正文色是深色，压在饱和底上读不清 */
+  --on-solid: #ffffff;
 
-  /* 圆角刻度：控件 4、面板/卡片 8、弹窗/浮层 12、胶囊 999 */
-  --r-ctl: 4px;
-  --r-panel: 8px;
-  --r-dialog: 12px;
+  /* 圆角刻度：控件 6、消息块 8、面板/卡片 10、输入卡 12、弹窗/浮层 14、胶囊 999 */
+  --r-ctl: 6px;
+  --r-sm: 8px;
+  --r-panel: 10px;
+  --r-card: 12px;
+  --r-dialog: 14px;
   --r-pill: 999px;
 
-  /* 阴影刻度：卡片只做微凹不位移，浮层才真正投影 */
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.36);
-  --shadow-3: 0 24px 64px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  /* 阴影刻度：层级靠长柔影表达，卡片不再用外描边；只有浮层才真正投影 */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-2: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --shadow-3: 0 32px 80px rgba(0, 0, 0, 0.62);
   /* 面板顶部高光：暗色下用一条 1px 亮线表达层次，替代四周亮描边 */
-  --panel-highlight: rgba(255, 255, 255, 0.04);
+  --panel-highlight: rgba(255, 255, 255, 0.05);
 
   /* 字体族：界面走系统 UI 字，主机/日志/数据走等宽 */
   --font-ui: 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
@@ -67,26 +75,27 @@
 /* 浅色 token 只挂在 html 上：若同时声明在 body/.app-root 上，
    会盖掉 applyAppearance 写在 html 内联样式里的半透明背景色，导致不透明度失效 */
 html.theme-light {
-  --bg-app: #eef1f6;
+  --bg-app: #f4f5f7;
+  --bg-sunken: #ebecee;
   --bg-panel: #ffffff;
-  --bg-elevated: #f6f8fb;
-  --bg-app-solid: #eef1f6;
+  --bg-elevated: #f7f8fa;
+  --bg-app-solid: #f4f5f7;
   --bg-panel-solid: #ffffff;
-  --bg-elevated-solid: #f6f8fb;
-  --bg-hover: #e9eef6;
-  --border: #dfe5ee;
-  --border-strong: #cbd4e1;
-  --text: #1b2430;
-  --text-2: #4e5c72;
-  --text-3: #8492a6;
+  --bg-elevated-solid: #f7f8fa;
+  --bg-hover: #eceff3;
+  --border: #e3e7ed;
+  --border-strong: #cfd6e0;
+  --text: #171a1f;
+  --text-2: #5a6472;
+  --text-3: #8b94a1;
   --accent: #3b6fe0;
   --accent-soft: rgba(59, 111, 224, 0.12);
   --think: #6d4bc4;
   --think-soft: rgba(109, 75, 196, 0.1);
   /* 浅色下靠「近白卡片 + 极浅投影」分层，不再依赖深色描边 */
   --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --shadow-2: 0 6px 20px rgba(16, 24, 40, 0.12);
-  --shadow-3: 0 24px 64px rgba(16, 24, 40, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-2: 0 10px 24px rgba(16, 24, 40, 0.1);
+  --shadow-3: 0 28px 64px rgba(16, 24, 40, 0.18);
   --panel-highlight: rgba(255, 255, 255, 0.9);
   color-scheme: light;
 }
@@ -144,9 +153,9 @@ html.theme-light {
   --el-color-danger-light-9: color-mix(in srgb, var(--danger) 12%, var(--bg-panel));
   --el-color-error-light-9: var(--el-color-danger-light-9);
   --el-color-info-light-9: color-mix(in srgb, var(--text) 8%, var(--bg-panel));
-  /* 圆角与阴影：与项目的 4/8/12 刻度对齐，组件不再各自为政 */
+  /* 圆角与阴影：与项目的 6/10/14 刻度对齐，组件不再各自为政 */
   --el-border-radius-base: var(--r-ctl);
-  --el-border-radius-small: 3px;
+  --el-border-radius-small: 4px;
   --el-border-radius-round: var(--r-pill);
   --el-box-shadow-light: var(--shadow-2);
   --el-box-shadow: var(--shadow-2);
@@ -244,8 +253,8 @@ html.has-bg-image .app-root {
 .el-dropdown-menu,
 .el-picker-panel {
   background-color: var(--bg-elevated-solid, var(--bg-elevated)) !important;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-dialog);
   box-shadow: var(--shadow-2);
 }
 
@@ -276,7 +285,7 @@ button {
 .el-dialog {
   /* 不透明底色：否则全局不透明度会把弹窗一起调透 */
   background: var(--bg-elevated-solid) !important;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--r-dialog);
   box-shadow: var(--shadow-3);
   margin: 0 !important;
@@ -307,7 +316,7 @@ button {
 
 .el-dialog__body::-webkit-scrollbar-thumb {
   background: var(--border);
-  border-radius: 4px;
+  border-radius: 3px;
 }
 
 .el-dialog__body::-webkit-scrollbar-thumb:hover {
@@ -436,9 +445,9 @@ button {
 
 /* 没走 #header 插槽的弹窗（如 SFTP 命名框）与 .dlg-head 保持同一标题刻度 */
 .el-dialog__title {
-  font-size: calc(15px * var(--fs-scale));
+  font-size: calc(16px * var(--fs-scale));
   font-weight: 600;
-  line-height: 20px;
+  line-height: 22px;
 }
 
 /* 弹框标题：图标取「打开它的入口按钮」那一个，上色与 AI/监控面板头部同为 --accent。
@@ -448,22 +457,22 @@ button {
   align-items: center;
   gap: 8px;
   padding-right: 32px;
-  font-size: calc(15px * var(--fs-scale));
+  font-size: calc(16px * var(--fs-scale));
   font-weight: 600;
-  line-height: 20px;
+  line-height: 22px;
   color: var(--text);
 }
 
 .dlg-icon {
   color: var(--accent);
-  font-size: calc(15px * var(--fs-scale));
+  font-size: calc(16px * var(--fs-scale));
 }
 
-/* 弹窗骨架：头 46px、脚 56px，中间正文滚动；三者之间用发丝线分隔 */
+/* 弹窗骨架：头 52px、脚 56px，中间正文滚动；三者之间用发丝线分隔 */
 .el-dialog__header {
   display: flex;
   align-items: center;
-  height: 46px;
+  height: 52px;
   padding: 0 20px;
   margin-right: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
@@ -472,8 +481,8 @@ button {
 .el-dialog__headerbtn {
   top: 0;
   right: 0;
-  width: 46px;
-  height: 46px;
+  width: 52px;
+  height: 52px;
 }
 
 .el-dialog__footer {
@@ -590,6 +599,123 @@ button {
   overflow: hidden;
 }
 
+/* ---- 自绘标题栏（仅主窗口） ----
+   整条是窗口拖拽区，所以内部任何可点元素都要 no-drag，否则 Windows/Linux 下点不动。
+   高度写死 36px：macOS 的主进程红绿灯定位（trafficLightPosition.y = 12 + 12px 按钮高）按它居中，
+   Windows/Linux 的三个按钮也按它撑满，改高度时两边要一起改。
+   底色跟侧栏一样用 --bg-panel：全局不透明度与背景图都会透过来，不会在顶上压一块死色。 */
+.titlebar {
+  flex: 0 0 36px;
+  height: 36px;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-app-region: drag;
+}
+
+.titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* macOS 的系统红绿灯画在 x=16 起、宽 52px 的位置，左侧让出这一段，进全屏后红绿灯隐藏再收回 */
+.titlebar.is-darwin .titlebar-brand {
+  padding-left: 78px;
+}
+.titlebar.is-darwin.is-fullscreen .titlebar-brand {
+  padding-left: 12px;
+}
+
+.titlebar-logo {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.titlebar-name {
+  font-size: calc(12px * var(--fs-scale));
+  font-weight: var(--fs-weight);
+  letter-spacing: 0.2px;
+  color: var(--text-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  transition: color var(--dur-1) var(--ease);
+}
+
+/* 失焦时整块降一档，跟 macOS 红绿灯变灰的观感一致 */
+.titlebar.is-blurred .titlebar-brand {
+  opacity: 0.6;
+}
+
+.titlebar-drag {
+  flex: 1 1 auto;
+  min-width: 24px;
+}
+
+/* 窗口按钮组：贴齐右上角、无圆角；命中区 46px 宽、撑满栏内高度（整条 36px，含 1px 底边） */
+.titlebar-controls {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-btn {
+  width: 46px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-2);
+  font-size: calc(13px * var(--fs-scale));
+  -webkit-app-region: no-drag;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+
+.titlebar-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.titlebar-btn:active {
+  background: var(--border);
+}
+
+.titlebar-btn:focus {
+  outline: none;
+}
+
+.titlebar-btn:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* 关闭键用危险色打底：文字取当前主题的正文色，深色下是红底浅字、浅色下是红底深字，两套都够对比 */
+.titlebar-btn.is-close:hover {
+  background: var(--danger);
+  color: var(--text);
+}
+
+.titlebar-btn.is-close:active {
+  background: color-mix(in srgb, var(--danger) 84%, #000000);
+  color: var(--text);
+}
+
+.titlebar-icon {
+  pointer-events: none;
+}
+
 /* gear — matches sidebar theme */
 .gear-btn {
   width: 32px;
@@ -611,16 +737,6 @@ button {
 }
 .gear-btn:focus {
   outline: none;
-}
-
-.logo-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  display: block;
-  object-fit: contain;
-  background: none;
-  flex-shrink: 0;
 }
 
 .body-row {
@@ -672,12 +788,22 @@ button {
 
 /* 与页签栏行同高（3 + 28 + 3 + 1 = 35px），两条分隔线连成一条 */
 .side-search {
-  padding: 3px 12px;
+  padding: 3px 10px;
   border-bottom: 1px solid var(--border);
 }
 /* 输入框默认 32px 会把这一行撑到 39px，比页签栏高 4px；收回 28px 保持 3 + 28 + 3 + 1 = 35px */
 .side-search .el-input {
   --el-input-height: 28px;
+}
+
+/* 搜索框做成凹陷面：无描边、比侧栏底色退一档，焦点时才用主色描一次边 */
+.side-search .el-input__wrapper {
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 1px transparent;
+}
+
+.side-search .el-input__wrapper.is-focus {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .tree-scroll {
@@ -696,9 +822,9 @@ button {
 /* ===== 资产树（el-tree）===== */
 .tree .el-tree-node__content {
   height: auto;
-  min-height: 30px;
+  min-height: 34px;
   border-radius: var(--r-ctl);
-  padding-right: 6px;
+  padding-right: 8px;
 }
 
 .tree .el-tree-node:focus > .el-tree-node__content {
@@ -736,14 +862,14 @@ button {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 0;
+  gap: 8px;
+  padding: 6px 0;
 }
 
 .tn-folder {
   color: var(--text-2);
   font-weight: 600;
-  font-size: calc(12px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
 }
 
 .tn-folder .tn-label {
@@ -751,7 +877,7 @@ button {
 }
 
 .tn-asset {
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
 }
 
 .cdot {
@@ -784,7 +910,7 @@ button {
 }
 
 .tn-host {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -802,10 +928,10 @@ button {
 
 .tn-pills .pill {
   flex: 0 0 auto;
-  font-size: calc(9.5px * var(--fs-scale));
-  padding: 0 4px;
+  font-size: calc(11px * var(--fs-scale));
+  padding: 0 6px;
   border-radius: var(--r-pill);
-  line-height: 12px;
+  line-height: 15px;
 }
 
 .tree-empty {
@@ -840,34 +966,46 @@ button {
 }
 
 .pill {
-  font-size: calc(10px * var(--fs-scale));
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(11px * var(--fs-scale));
+  padding: 1px 7px;
   border-radius: var(--r-pill);
   background: var(--bg-elevated);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border: 1px solid transparent;
+  color: var(--text-2);
+  line-height: 15px;
+}
+
+/* 协议徽标统一中性底，只靠前面的小方点区分类别；五色文字会把侧栏与视图头压成调色板 */
+.pill.rd,
+.pill.vnc,
+.pill.ssh,
+.pill.telnet,
+.pill.sftp {
+  border-color: transparent;
   color: var(--text-2);
 }
 
-.pill.rd {
-  border-color: rgba(64, 158, 255, 0.45);
-  color: #7cb8ff;
+.pill.rd::before,
+.pill.vnc::before,
+.pill.ssh::before,
+.pill.telnet::before,
+.pill.sftp::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  flex: 0 0 auto;
+  background: var(--pill-c, var(--text-3));
 }
-.pill.vnc {
-  border-color: rgba(230, 162, 60, 0.45);
-  color: #f0c27b;
-}
-.pill.ssh {
-  border-color: rgba(103, 194, 58, 0.45);
-  color: #95d474;
-}
-.pill.telnet {
-  border-color: rgba(178, 107, 219, 0.45);
-  color: #c792ea;
-}
-.pill.sftp {
-  border-color: rgba(32, 182, 182, 0.45);
-  color: #5fd3d3;
-}
+
+.pill.rd { --pill-c: #4b9bff; }
+.pill.vnc { --pill-c: #e0a43c; }
+.pill.ssh { --pill-c: #3fb950; }
+.pill.telnet { --pill-c: #a97bea; }
+.pill.sftp { --pill-c: #2fb8b8; }
 /* 凭证类型胶囊：资产与方式的下拉把选项 teleport 到 body，scoped 样式够不到，只能全局定义 */
 .pill.cred-kind-pass {
   border-color: var(--accent);
@@ -948,27 +1086,27 @@ button {
 .tabbar {
   height: 34px;
   display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  padding: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
   width: max-content;
   min-width: 100%;
 }
 
+/* 页签是「悬浮胶囊」：无描边、无顶部主色线，靠底色一档提亮表示选中 */
 .tab {
   position: relative;
   flex: 0 0 auto;
   user-select: none;
-  height: 30px;
-  padding: 0 10px 0 12px;
+  height: 28px;
+  padding: 0 10px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
-  border-radius: var(--r-ctl) var(--r-ctl) 0 0;
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-bottom: none;
+  border: none;
+  border-radius: var(--r-ctl);
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
@@ -1003,16 +1141,15 @@ button {
 }
 
 .tab:hover {
-  background: color-mix(in srgb, var(--bg-hover) 70%, transparent);
+  background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
   color: var(--text);
 }
 
-/* 选中态用「顶部 2px 主色线 + 提亮文字」表达，不再整块刷主色底 */
+/* 选中态只换底色与文字亮度：深色下悬浮层提亮、浅色下压深一档，两套主题都分得开 */
 .tab.active {
   color: var(--text);
   background: var(--bg-hover);
-  border-color: color-mix(in srgb, var(--border) 85%, transparent);
-  box-shadow: inset 0 2px 0 var(--accent);
+  box-shadow: none;
 }
 
 .tab[draggable='true'] {
@@ -1054,9 +1191,9 @@ button {
   display: flex;
   flex-direction: column;
   border: 1px dashed var(--accent);
-  border-radius: 8px;
+  border-radius: var(--r-panel);
   background: var(--accent-soft);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-2);
   overflow: hidden;
 }
 
@@ -1088,6 +1225,7 @@ button {
   cursor: default;
 }
 
+/* 关闭按钮默认隐形，悬停或选中页签时才浮出来，页签本身保持干净 */
 .tab .x {
   cursor: pointer;
   width: 16px;
@@ -1095,12 +1233,18 @@ button {
   border-radius: 3px;
   display: grid;
   place-items: center;
-  opacity: 0.6;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+
+.tab:hover .x,
+.tab.active .x {
+  opacity: 0.55;
 }
 
 .tab .x:hover {
   background: var(--danger);
-  color: #fff;
+  color: var(--on-solid);
   opacity: 1;
 }
 
@@ -1128,73 +1272,6 @@ button {
 }
 .view.ssh-view.show {
   overflow: hidden !important;
-}
-
-.home-scroll {
-  flex: 1;
-  overflow-y: auto;
-  padding: 20px 24px;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.dash-grid {
-  flex: 0 0 auto;
-  display: grid;
-  grid-template-columns: 1fr 1.4fr;
-  gap: 14px;
-  align-items: start;
-}
-
-.dash-card {
-  background: var(--bg-panel);
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: var(--r-panel);
-  box-shadow: var(--shadow-1);
-  padding: 14px 16px;
-  min-height: 120px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-/* left column: assets */
-.dash-card.dash-assets {
-  grid-column: 1;
-  grid-row: 1;
-  min-height: 240px;
-  height: calc(50vh - 17.5px);
-}
-
-/* right column: recent connections — same height as assets card */
-.dash-card.dash-recent {
-  grid-column: 2;
-  grid-row: 1;
-  min-height: 240px;
-  height: calc(50vh - 17.5px);
-}
-
-.dash-card h3 {
-  font-size: calc(12px * var(--fs-scale));
-  color: var(--text-2);
-  font-weight: 600;
-  margin-bottom: 12px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
-}
-
-.dash-card h3 .tag {
-  margin-left: auto;
-  font-size: calc(10px * var(--fs-scale));
-  padding: 1px 7px;
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text-3);
-  font-weight: 400;
 }
 
 .stat-big {
@@ -1243,7 +1320,7 @@ button {
   border-radius: var(--r-ctl);
   background: var(--bg-elevated);
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
 }
 
@@ -1277,7 +1354,7 @@ button {
   align-items: center;
   gap: 6px;
   padding: 1px 0;
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -1330,7 +1407,7 @@ button {
 
 .recent-foot {
   padding: 10px 2px 2px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   opacity: 0.75;
   text-align: center;
@@ -1400,7 +1477,7 @@ button {
 }
 
 .recent-item .ri-name {
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   font-weight: 550;
   white-space: nowrap;
   overflow: hidden;
@@ -1408,7 +1485,7 @@ button {
 }
 
 .recent-item .ri-sub {
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   font-family: var(--font-mono);
   white-space: nowrap;
@@ -1418,7 +1495,7 @@ button {
 
 .recent-item .ri-time {
   margin-left: auto;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   flex-shrink: 0;
 }
@@ -1476,7 +1553,7 @@ button {
 }
 
 .set-row .lab {
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   color: var(--text-2);
   text-align: right;
 }
@@ -1521,7 +1598,7 @@ button {
 }
 
 .about-box .meta {
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
   line-height: 1.65;
 }
@@ -1566,8 +1643,8 @@ button {
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
-  border-radius: 4px;
-  font-size: calc(12.5px * var(--fs-scale));
+  border-radius: var(--r-ctl);
+  font-size: calc(13px * var(--fs-scale));
   cursor: pointer;
 }
 
@@ -1614,7 +1691,7 @@ button {
 }
 
 .ctx-title {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   padding: 6px 10px 4px;
 }
@@ -1658,7 +1735,7 @@ button {
   align-items: center;
   gap: 12px;
   margin: 24px 0 12px;
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   letter-spacing: 0.06em;
   color: var(--text-3);

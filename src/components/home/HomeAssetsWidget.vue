@@ -240,7 +240,7 @@ export default {
             series: [
               {
                 type: 'pie',
-                radius: ['48%', '68%'],
+                radius: ['62%', '74%'],
                 center: ['50%', '50%'],
                 minAngle: 6,
                 avoidLabelOverlap: true,
@@ -250,13 +250,13 @@ export default {
                   formatter: `{a|${total}}\n{b|${assetsLabel}}`,
                   rich: {
                     a: {
-                      fontSize: 18,
+                      fontSize: 20,
                       fontWeight: 700,
                       color: th.text,
                       fontFamily: th.mono,
-                      lineHeight: 22,
+                      lineHeight: 24,
                     },
-                    b: { fontSize: 10, color: th.text3, lineHeight: 14 },
+                    b: { fontSize: 11, color: th.text3, lineHeight: 15 },
                   },
                 },
                 labelLine: { show: false },
@@ -297,7 +297,7 @@ export default {
 }
 
 .stat-big .num {
-  font-size: calc(28px * var(--fs-scale));
+  font-size: calc(30px * var(--fs-scale));
   font-weight: 700;
   color: var(--text);
   font-family: var(--font-mono);
@@ -305,7 +305,7 @@ export default {
 }
 
 .stat-big .unit {
-  font-size: calc(11px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -327,11 +327,12 @@ export default {
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 7px;
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  gap: 5px;
+  padding: 3px 9px;
+  border: none;
+  background: var(--bg-elevated);
   border-radius: var(--r-pill);
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-2);
   white-space: nowrap;
 }

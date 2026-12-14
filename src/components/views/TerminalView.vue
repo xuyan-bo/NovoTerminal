@@ -1739,7 +1739,7 @@ export default {
   gap: 8px;
   padding: 6px 14px;
   border-radius: var(--r-pill);
-  background: var(--bg-elevated-solid, var(--bg-elevated));
+  background: color-mix(in srgb, var(--bg-elevated-solid, var(--bg-elevated)) 92%, transparent);
   border: 1px solid var(--border-strong);
   color: var(--text-2);
   font-size: calc(12px * var(--fs-scale));
@@ -1932,7 +1932,7 @@ export default {
   padding: 0 3px;
   border-radius: var(--r-pill);
   background: var(--danger, #f56c6c);
-  color: #fff;
+  color: var(--on-solid);
   font-size: calc(9px * var(--fs-scale));
   line-height: 13px;
   text-align: center;
