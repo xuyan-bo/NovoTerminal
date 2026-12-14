@@ -592,6 +592,8 @@ export const AI_PERMISSIONS = [
 export const AI_DEFAULTS = {
   enabled: true,
   permission: 'auto',
+  // 用户级审批规则：由「始终允许」沉淀，判定时叠加在内置默认规则与三档级别之上
+  permissionRules: [],
   readScreen: true,
   commandTimeoutSec: 300,
   maxTurns: 80,

@@ -34,6 +34,9 @@ const crypto = require('crypto');
 const { exec, platformOf } = require('../ssh/exec');
 const { searchWeb } = require('./webSearch');
 const {
+  evaluate: evaluatePermission, shellPattern, urlPattern, pathRule,
+} = require('./aiPermission');
+const {
   listDir, transfer, inspectSource, resolveTargetPath, openSftp, fmtSize, posixBase,
 } = require('./aiTransfer');
 
@@ -1267,20 +1270,64 @@ function createTools(ctx) {
     shell = family === 'windows' ? 'windows' : 'posix';
   }
 
+  /**
+   * 统一审批闸门：先按「内置默认规则 + 用户规则」求值，规则放行就静默执行、规则拒绝就直接拦下，
+   * 都没命中才落到三档审批级别与只读判定的基础结论，需要询问时才弹卡片。
+   * save 是「始终允许」要沉淀的规则建议，由各工具按自己的资源形态给出。
+   */
+  async function gate(input) {
+    const verdict = evaluatePermission({
+      action: input.action,
+      resource: input.resource,
+      readOnly: input.readOnly === true,
+      mode: settings.permission,
+      rules: settings.permissionRules,
+    });
+    if (verdict.effect === 'allow') return 'allow';
+    if (verdict.effect === 'deny') {
+      log && log.info('ai', 'ai permission denied by rule', {
+        sessionId, action: input.action, resource: commandBrief(input.resource),
+      });
+      return 'rule-deny';
+    }
+    return requestApproval({
+      name: input.name,
+      command: input.command,
+      readOnly: input.readOnly === true,
+      reason: input.reason || '',
+      hosts: input.hosts,
+      save: input.save || [],
+    });
+  }
+
+  /** 用户拒绝与规则拒绝对模型的要求一致：不要重试；分开只为文案能说清来源。 */
+  const refusedByUser = (decision) => decision === 'deny';
+
   async function runCommand(command, opts = {}) {
     // 没有宿主会话（工作台）或目标多于一台：统一走扇出路径，逐台探测、逐台执行；
     // opts.host（invoke 已按参数解析出的主机对象）把范围收窄到其中一台
     if (hosts.length > 1 || !target) return runCommandMulti(command, opts.host ? [opts.host] : hosts, opts);
     await resolveShell();
     const readOnly = isReadOnly(command, family);
-    // ask 档连只读命令也要过目（与设置文案、系统提示一致），只有 full 档彻底不问
-    if (settings.permission !== 'full' && (settings.permission === 'ask' || !readOnly)) {
-      const decision = await requestApproval({ name: 'run_command', command, readOnly, reason: opts.rationale || '' });
-      if (decision !== 'allow') {
-        return decision === 'deny'
-          ? { channel: 'exec', denied: 'deny', text: '用户拒绝执行这条命令。不要重试同一条命令，改用只读方式获取信息或直接说明无法完成。' }
-          : { channel: 'exec', denied: decision, text: '这一轮已经结束，这条命令没有执行。' };
-      }
+    const pattern = shellPattern(command);
+    const decision = await gate({
+      action: 'shell',
+      resource: command,
+      readOnly,
+      name: 'run_command',
+      command,
+      reason: opts.rationale || '',
+      save: pattern ? [{ action: 'shell', resource: pattern, effect: 'allow' }] : [],
+    });
+    if (decision !== 'allow') {
+      return decision === 'deny' || decision === 'rule-deny'
+        ? {
+          channel: 'exec',
+          denied: 'deny',
+          text: (refusedByUser(decision) ? '用户拒绝执行这条命令。' : '这条命令被审批规则拒绝。')
+            + '不要重试同一条命令，改用只读方式获取信息或直接说明无法完成。',
+        }
+        : { channel: 'exec', denied: decision, text: '这一轮已经结束，这条命令没有执行。' };
     }
     // 审批可能等上很久，只有过了这道门才算真正开始执行
     if (opts.onStart) opts.onStart();
@@ -1326,17 +1373,26 @@ function createTools(ctx) {
       probed.push({ ...h, family: fam, shell: fam === 'windows' ? 'windows' : 'posix' });
     }
     const readOnly = probed.every((h) => isReadOnly(command, h.family));
-    // ask 档连只读命令也要过目（与设置文案、系统提示一致），只有 full 档彻底不问
-    if (settings.permission !== 'full' && (settings.permission === 'ask' || !readOnly)) {
-      const decision = await requestApproval({
-        name: 'run_command', command, readOnly, reason: opts.rationale || '',
-        hosts: hostsList.map((h) => ({ sessionId: h.sessionId, host: h.host, assetName: h.assetName })),
-      });
-      if (decision !== 'allow') {
-        return decision === 'deny'
-          ? { channel: 'exec', denied: 'deny', text: '用户拒绝在这批主机上执行这条命令。不要重试同一条命令，改用只读方式获取信息或直接说明无法完成。' }
-          : { channel: 'exec', denied: decision, text: '这一轮已经结束，这条命令没有执行。' };
-      }
+    const pattern = shellPattern(command);
+    const decision = await gate({
+      action: 'shell',
+      resource: command,
+      readOnly,
+      name: 'run_command',
+      command,
+      reason: opts.rationale || '',
+      hosts: hostsList.map((h) => ({ sessionId: h.sessionId, host: h.host, assetName: h.assetName })),
+      save: pattern ? [{ action: 'shell', resource: pattern, effect: 'allow' }] : [],
+    });
+    if (decision !== 'allow') {
+      return decision === 'deny' || decision === 'rule-deny'
+        ? {
+          channel: 'exec',
+          denied: 'deny',
+          text: (refusedByUser(decision) ? '用户拒绝在这批主机上执行这条命令。' : '这条命令被审批规则拒绝。')
+            + '不要重试同一条命令，改用只读方式获取信息或直接说明无法完成。',
+        }
+        : { channel: 'exec', denied: decision, text: '这一轮已经结束，这条命令没有执行。' };
     }
     // 审批可能等上很久，只有过了这道门才算真正开始执行
     if (opts.onStart) opts.onStart();
@@ -1474,14 +1530,25 @@ function createTools(ctx) {
     if (blocked) return blocked;
     const from = Math.max(1, Math.floor(Number(opts.startLine) || 1));
     const count = Math.min(FILE_LINE_CAP, Math.max(1, Math.floor(Number(opts.lines) || 200)));
-    // ask 档连读取也要过目：文件里可能有密钥，口径与 run_command 的只读命令一致；守卫先行，不支持的主机不该先弹确认
-    if (settings.permission === 'ask') {
-      const decision = await requestApproval({ name: 'read_file', command: path, readOnly: true, reason: '', hosts: hostRows(host) });
-      if (decision !== 'allow') {
-        return decision === 'deny'
-          ? { channel: 'file', denied: 'deny', text: '用户拒绝读取这个文件。不要重试同一次读取，直接说明无法完成。' }
-          : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有读取。' };
-      }
+    // 读取也要过规则：.env、私钥这类默认规则会要求确认，其余情况由审批级别决定；守卫先行，不支持的主机不该先弹确认
+    const decision = await gate({
+      action: 'read',
+      resource: path,
+      readOnly: true,
+      name: 'read_file',
+      command: path,
+      hosts: hostRows(host),
+      save: pathRule('read', path),
+    });
+    if (decision !== 'allow') {
+      return decision === 'deny' || decision === 'rule-deny'
+        ? {
+          channel: 'file',
+          denied: 'deny',
+          text: (refusedByUser(decision) ? '用户拒绝读取这个文件。' : '读取这个文件被审批规则拒绝。')
+            + '不要重试同一次读取，直接说明无法完成。',
+        }
+        : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有读取。' };
     }
     const started = Date.now();
     let out;
@@ -1670,18 +1737,25 @@ function createTools(ctx) {
       if (error.code === 'SSH_EXEC_CANCELED') return { channel: 'file', canceled: true, text: '用户已停止这一轮，文件没有写入。' };
       log && log.warn('ai', 'ai write_file probe failed', { sessionId: host.sessionId, host: host.host, path, message: error.message });
     }
-    if (settings.permission !== 'full') {
-      const decision = await requestApproval({
-        name: 'write_file',
-        command: path,
-        reason: (opts.rationale ? opts.rationale + ' · ' : '') + (oldMissing ? '新建文件，' : '覆盖原文件，') + buf.length + ' 字节',
-        hosts: hostRows(host),
-      });
-      if (decision !== 'allow') {
-        return decision === 'deny'
-          ? { channel: 'file', denied: 'deny', text: '用户拒绝写入这个文件。不要重试同一次写入，先说明无法完成的原因。' }
-          : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有写入。' };
-      }
+    const decision = await gate({
+      action: 'edit',
+      resource: path,
+      readOnly: false,
+      name: 'write_file',
+      command: path,
+      reason: (opts.rationale ? opts.rationale + ' · ' : '') + (oldMissing ? '新建文件，' : '覆盖原文件，') + buf.length + ' 字节',
+      hosts: hostRows(host),
+      save: pathRule('edit', path),
+    });
+    if (decision !== 'allow') {
+      return decision === 'deny' || decision === 'rule-deny'
+        ? {
+          channel: 'file',
+          denied: 'deny',
+          text: (refusedByUser(decision) ? '用户拒绝写入这个文件。' : '写入这个文件被审批规则拒绝。')
+            + '不要重试同一次写入，先说明无法完成的原因。',
+        }
+        : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有写入。' };
     }
     if (opts.onStart) opts.onStart();
     const wrote = await pushFile(path, buf, oldMissing ? 'create' : 'overwrite', opts.mkdirParent, host);
@@ -1725,18 +1799,25 @@ function createTools(ctx) {
         log && log.warn('ai', 'ai edit_file read tail failed', { sessionId: host.sessionId, host: host.host, path, message: error.message });
       }
       const sep = exists && tail.length && !tail.endsWith('\n') ? '\n' : '';
-      if (settings.permission !== 'full') {
-        const decision = await requestApproval({
-          name: 'edit_file',
-          command: path,
-          reason: (opts.rationale ? opts.rationale + ' · ' : '') + '追加到文件末尾',
-          hosts: hostRows(host),
-        });
-        if (decision !== 'allow') {
-          return decision === 'deny'
-            ? { channel: 'file', denied: 'deny', text: '用户拒绝写入这个文件。不要重试同一次写入，先说明无法完成的原因。' }
-            : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有写入。' };
-        }
+      const decision = await gate({
+        action: 'edit',
+        resource: path,
+        readOnly: false,
+        name: 'edit_file',
+        command: path,
+        reason: (opts.rationale ? opts.rationale + ' · ' : '') + '追加到文件末尾',
+        hosts: hostRows(host),
+        save: pathRule('edit', path),
+      });
+      if (decision !== 'allow') {
+        return decision === 'deny' || decision === 'rule-deny'
+          ? {
+            channel: 'file',
+            denied: 'deny',
+            text: (refusedByUser(decision) ? '用户拒绝写入这个文件。' : '写入这个文件被审批规则拒绝。')
+              + '不要重试同一次写入，先说明无法完成的原因。',
+          }
+          : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有写入。' };
       }
       if (opts.onStart) opts.onStart();
       const buf = sep ? Buffer.concat([Buffer.from(sep, 'utf8'), payload]) : payload;
@@ -1778,18 +1859,25 @@ function createTools(ctx) {
     if (buf.length > FILE_MAX_BYTES) {
       return { channel: 'file', failed: true, text: '改完有 ' + buf.length + ' 字节，超过 ' + FILE_MAX_BYTES + ' 字节的整文件上限，写不回去。' };
     }
-    if (settings.permission !== 'full') {
-      const decision = await requestApproval({
-        name: 'edit_file',
-        command: path,
-        reason: (opts.rationale ? opts.rationale + ' · ' : '') + '替换 ' + (opts.replaceAll === true ? hits : 1) + ' 处',
-        hosts: hostRows(host),
-      });
-      if (decision !== 'allow') {
-        return decision === 'deny'
-          ? { channel: 'file', denied: 'deny', text: '用户拒绝写入这个文件。不要重试同一次写入，先说明无法完成的原因。' }
-          : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有写入。' };
-      }
+    const decision = await gate({
+      action: 'edit',
+      resource: path,
+      readOnly: false,
+      name: 'edit_file',
+      command: path,
+      reason: (opts.rationale ? opts.rationale + ' · ' : '') + '替换 ' + (opts.replaceAll === true ? hits : 1) + ' 处',
+      hosts: hostRows(host),
+      save: pathRule('edit', path),
+    });
+    if (decision !== 'allow') {
+      return decision === 'deny' || decision === 'rule-deny'
+        ? {
+          channel: 'file',
+          denied: 'deny',
+          text: (refusedByUser(decision) ? '用户拒绝写入这个文件。' : '写入这个文件被审批规则拒绝。')
+            + '不要重试同一次写入，先说明无法完成的原因。',
+        }
+        : { channel: 'file', denied: decision, text: '这一轮已经结束，文件没有写入。' };
     }
     if (opts.onStart) opts.onStart();
     const wrote = await pushFile(path, buf, 'overwrite', false, host);
@@ -1809,13 +1897,23 @@ function createTools(ctx) {
     if (!cfg || !cfg.enabled || !cfg.apiKey) {
       return { channel: 'search', failed: true, text: '联网搜索未启用或未配置 API Key，请到设置里开启后重试。' };
     }
-    if (settings.permission === 'ask') {
-      const decision = await requestApproval({ name: 'web_search', command: query, readOnly: true, reason: '' });
-      if (decision !== 'allow') {
-        return decision === 'deny'
-          ? { channel: 'search', denied: 'deny', text: '用户拒绝了这次联网搜索。不要用同一个关键词重试，直接说明无法获取联网信息。' }
-          : { channel: 'search', denied: decision, text: '这一轮已经结束，搜索没有执行。' };
-      }
+    const decision = await gate({
+      action: 'websearch',
+      resource: query,
+      readOnly: true,
+      name: 'web_search',
+      command: query,
+      save: [{ action: 'websearch', resource: query, effect: 'allow' }],
+    });
+    if (decision !== 'allow') {
+      return decision === 'deny' || decision === 'rule-deny'
+        ? {
+          channel: 'search',
+          denied: 'deny',
+          text: (refusedByUser(decision) ? '用户拒绝了这次联网搜索。' : '这次联网搜索被审批规则拒绝。')
+            + '不要用同一个关键词重试，直接说明无法获取联网信息。',
+        }
+        : { channel: 'search', denied: decision, text: '这一轮已经结束，搜索没有执行。' };
     }
     if (opts.onStart) opts.onStart();
     const started = Date.now();
@@ -1872,19 +1970,33 @@ function createTools(ctx) {
     }
   }
 
-  /** 三个传输工具共用的审批口径：写远端或写本地都必须让用户看到源、目标、体量。 */
+  /**
+   * 三个传输工具共用的审批口径：写远端或写本地都必须让用户看到源、目标、体量。
+   * 传输不提供「始终允许」：一次批准的形状（源目录、目标目录、体量）很难用一条规则概括。
+   */
   async function approveTransfer(name, command, reason, host, hostList) {
-    if (settings.permission === 'full') return 'allow';
-    return requestApproval({
-      name, command, reason, readOnly: false,
+    return gate({
+      action: 'transfer',
+      resource: command,
+      readOnly: false,
+      name,
+      command,
+      reason,
       hosts: hostList || hostRows(host),
+      save: [],
     });
   }
 
   function deniedOutcome(decision, what) {
-    return decision === 'deny'
-      ? { channel: 'file', denied: 'deny', text: '用户拒绝了这次' + what + '。不要重试同一操作，先说明为什么需要它。' }
-      : { channel: 'file', denied: decision, text: '这一轮已经结束，' + what + '没有执行。' };
+    if (decision === 'deny' || decision === 'rule-deny') {
+      return {
+        channel: 'file',
+        denied: 'deny',
+        text: (refusedByUser(decision) ? '用户拒绝了这次' + what : '这次' + what + '被审批规则拒绝')
+          + '。不要重试同一操作，先说明为什么需要它。',
+      };
+    }
+    return { channel: 'file', denied: decision, text: '这一轮已经结束，' + what + '没有执行。' };
   }
 
   async function listDirTool(args, opts = {}) {
@@ -2086,11 +2198,17 @@ function createTools(ctx) {
       };
     }
 
-    if (settings.permission !== 'full') {
-      const reason = (typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '') + ' · 从公网下载到本机';
-      const decision = await requestApproval({ name: 'fetch_url', command: raw + ' → ' + target, reason, readOnly: false });
-      if (decision !== 'allow') return deniedOutcome(decision, '下载');
-    }
+    const reason = (typeof args.rationale === 'string' ? args.rationale.slice(0, 200) : '') + ' · 从公网下载到本机';
+    const decision = await gate({
+      action: 'webfetch',
+      resource: raw,
+      readOnly: false,
+      name: 'fetch_url',
+      command: raw + ' → ' + target,
+      reason,
+      save: urlPattern(raw).map((resource) => ({ action: 'webfetch', resource, effect: 'allow' })),
+    });
+    if (decision !== 'allow') return deniedOutcome(decision, '下载');
 
     if (opts.onStart) opts.onStart();
     const started = Date.now();

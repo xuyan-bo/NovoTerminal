@@ -4,9 +4,13 @@
  * API Key 只在进程内使用，任何返回值都不带 key 之外的派生副本，也不得进日志。
  */
 
+const { normalizeRules } = require('./aiPermission');
+
 const AI_DEFAULTS = Object.freeze({
   enabled: true,
   permission: 'auto',
+  // 用户级审批规则（「始终允许」沉淀的条目）：先内置默认规则、后用户规则，最后一条匹配者生效
+  permissionRules: [],
   readScreen: true,
   commandTimeoutSec: 300,
   maxTurns: 80,
@@ -151,6 +155,7 @@ function normalize(raw) {
     // 「启用助手」开关已取消：读取时恒置 true，旧配置里存过 false 的也一并纠正
     enabled: true,
     permission,
+    permissionRules: normalizeRules(src.permissionRules),
     readScreen: bool(src.readScreen, AI_DEFAULTS.readScreen),
     commandTimeoutSec: int(src.commandTimeoutSec, 10, 1800, AI_DEFAULTS.commandTimeoutSec),
     maxTurns: int(src.maxTurns, 3, 300, AI_DEFAULTS.maxTurns),

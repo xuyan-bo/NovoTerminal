@@ -12,6 +12,23 @@
   </el-form-item>
   <el-form-item>
     <template #label>
+      {{ $t('settings.ai.rules') }}
+      <el-tooltip :content="$t('settings.ai.rulesTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
+    </template>
+    <div class="rule-list">
+      <div v-if="!ai.permissionRules.length" class="rule-empty">{{ $t('settings.ai.rulesEmpty') }}</div>
+      <div v-for="(rule, i) in ai.permissionRules" :key="rule.id" class="rule-row">
+        <span class="rule-act">{{ ruleActionLabel(rule.action) }}</span>
+        <span class="rule-res mono" :title="rule.resource">{{ rule.resource }}</span>
+        <span class="rule-effect" :class="'is-' + rule.effect">{{ ruleEffectLabel(rule.effect) }}</span>
+        <el-button link class="rule-del" :title="$t('settings.ai.ruleDelete')" @click="removeRule(i)">
+          <el-icon><Delete /></el-icon>
+        </el-button>
+      </div>
+    </div>
+  </el-form-item>
+  <el-form-item>
+    <template #label>
       {{ $t('settings.ai.readScreen') }}
       <el-tooltip :content="$t('settings.ai.readScreenTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
     </template>
@@ -571,6 +588,10 @@ export default {
         ...AI_DEFAULTS,
         ...ai,
         permission: AI_PERMISSIONS.some((p) => p.id === ai.permission) ? ai.permission : AI_DEFAULTS.permission,
+        // 规则只做展示与删除，主进程保存时会再归一化一次；这里只筛掉读不懂的条目
+        permissionRules: (Array.isArray(ai.permissionRules) ? ai.permissionRules : [])
+          .filter((rule) => rule && typeof rule === 'object' && typeof rule.action === 'string' && typeof rule.resource === 'string')
+          .map((rule) => ({ ...rule })),
         services,
         defaultRef: refOk ? { serviceId: ref.serviceId, modelId: ref.modelId } : null,
         search: { ...AI_DEFAULTS.search, ...(ai.search || {}) },
@@ -588,6 +609,21 @@ export default {
         cancelButtonText: t('msg.cancel'),
         type: 'warning',
       }).then(() => { this.ai.permission = 'full'; }).catch(() => {});
+    },
+    /** 规则的 action / effect 是协议值，展示时换成文案；未知值原样显示，手改过 JSON 也不会变成空白。 */
+    ruleActionLabel(action) {
+      // 通配 action 显示成「全部操作」；未知 action 原样显示，手改 JSON 也不会变成空白
+      const key = 'settings.ai.ruleAct.' + (action === '*' ? 'all' : action);
+      const text = t(key);
+      return text === key ? action : text;
+    },
+    ruleEffectLabel(effect) {
+      const key = 'settings.ai.ruleEffect.' + effect;
+      const text = t(key);
+      return text === key ? effect : text;
+    },
+    removeRule(index) {
+      this.ai.permissionRules.splice(index, 1);
     },
     /* ---- AI 服务与模型：与终端面板共用同一份 settings.ai ---- */
     ensureDrafts() {
@@ -943,6 +979,7 @@ export default {
         // 「启用助手」开关已取消：助手恒可用，是否真正生效只取决于是否配置了模型
         enabled: true,
         permission: this.ai.permission,
+        permissionRules: this.ai.permissionRules,
         readScreen: !!this.ai.readScreen,
         commandTimeoutSec: Number(this.ai.commandTimeoutSec) || AI_DEFAULTS.commandTimeoutSec,
         maxTurns: Number(this.ai.maxTurns) || AI_DEFAULTS.maxTurns,
@@ -1019,6 +1056,26 @@ export default {
 .el-radio-group.radio-row { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 20px; }
 .el-radio-group.radio-row .el-radio { margin-right: 0; white-space: nowrap; }
 .mono { font-family: var(--font-mono); }
+/* 审批规则：一行一条，资源列用等宽字体并省略，长命令前缀不把整行撑破 */
+.rule-list { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; }
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--r-ctl);
+  background: var(--bg-elevated);
+  font-size: 12px;
+}
+.rule-act { flex: 0 0 auto; color: var(--text-2); white-space: nowrap; }
+.rule-res { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rule-effect { flex: 0 0 auto; color: var(--text-3); white-space: nowrap; }
+.rule-effect.is-allow { color: var(--accent); }
+.rule-effect.is-deny { color: var(--danger); }
+.rule-del { flex: 0 0 auto; color: var(--text-3); }
+.rule-del:hover { color: var(--danger); }
+.rule-empty { color: var(--text-3); font-size: 12px; line-height: 20px; }
 .svc-list { display: flex; flex-direction: column; gap: 10px; width: 100%; min-width: 0; }
 /* 卡片要撑满整列，末尾的「添加服务商」按钮只按内容宽 */
 .svc-list > .el-button { align-self: flex-start; }

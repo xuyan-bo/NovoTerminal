@@ -140,6 +140,11 @@ module.exports = function registerAiIpc(ctx) {
     ownAi(sender, req && req.sessionId);
     return aiAssistant.setPermission(req);
   }, true);
+  /** 会话级模型选择立即落槽位：只选不发、切走再切回也不该被重置成默认模型。 */
+  handle('ai:model', (sender, req) => {
+    ownAi(sender, req && req.sessionId);
+    return aiAssistant.setModel(req);
+  }, true);
   handle('ai:history', (sender, req) => {
     ownAi(sender, req && req.sessionId);
     return aiAssistant.history(req);

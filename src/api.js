@@ -346,6 +346,9 @@ const mockBridge = new Proxy({
       async aiSetPermission() {
         return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
       },
+      async aiSetModel() {
+        return { ok: true };
+      },
       async aiHistory() {
         return { ok: true, running: false, permissionOverride: '', modelOverride: null, title: '', recordId: '', record: [] };
       },

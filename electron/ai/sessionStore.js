@@ -481,7 +481,7 @@ function normalizeMessage(m) {
       reason: str(m.reason, 1000),
       readOnly: !!m.readOnly,
       // 读不懂的结论按「未允许」处理：脏记录不能伪装成用户点过允许。
-      decision: ['allow', 'deny', 'canceled', 'ended'].includes(m.decision) ? m.decision : 'deny',
+      decision: ['allow', 'always', 'deny', 'canceled', 'ended'].includes(m.decision) ? m.decision : 'deny',
     };
     const hosts = normalizeHostRows(m.hosts);
     if (hosts) out.hosts = hosts;

@@ -14,6 +14,7 @@ const { streamChat, completeOnce } = require('./aiClient');
 const { readMany: readAttachments } = require('./aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('./aiSettings');
 const { createTools, commandBrief } = require('./aiTools');
+const { appendRules } = require('./aiPermission');
 const {
   DIGEST_OUT_TOKENS, DIGEST_GAIN_RATIO, DIGEST_PROMPT,
   budget, estimateTokens, messagesTokens,
@@ -679,7 +680,10 @@ class AiManager {
     const used = Number(rec.context && rec.context.used) || 0;
     conv.context = win ? { window: win, used, pct: Math.min(100, Math.round((used / win) * 100)), parts: null, reserve: 0 } : null;
     this.log && this.log.info('ai', 'ai session loaded', { sessionId: conv.sessionId, recordId: rec.id, messages: conv.record.length, contextMessages: conv.messages.length });
-    return { ok: true, session: rec };
+    // 会话级覆盖一并交出：面板打开这条会话时要显示它自己的审批级别与模型，
+    // 只回记录会让下拉/权限条停留在上一条会话的值上
+    const ov = this.overrides.get(this._convSlot(conv.sessionId, conv.convKey)) || {};
+    return { ok: true, session: rec, permissionOverride: ov.permission || '', modelOverride: ov.modelRef || null };
   }
 
   /**
@@ -742,16 +746,27 @@ class AiManager {
     const sessionId = req && req.sessionId;
     const value = req && req.permission;
     if (!PERMISSIONS.includes(value)) throw aiError('AI_REQUEST', 'invalid permission');
-    this._override(sessionId).permission = value;
+    this._override(sessionId, req && req.convId).permission = value;
     this.log && this.log.info('ai', 'ai permission changed', { sessionId, permission: value });
     return { ok: true };
   }
 
-  _override(sessionId) {
-    let ov = this.overrides.get(sessionId);
+  /** 会话级模型选择：选完立刻记进槽位，还没提问就切走也不会被重置回默认模型。 */
+  setModel(req) {
+    const ref = this._normalizeRef(req && req.modelRef);
+    if (!ref) throw aiError('AI_REQUEST', 'invalid model ref');
+    this._override(req && req.sessionId, req && req.convId).modelRef = ref;
+    this.log && this.log.info('ai', 'ai model changed', { sessionId: req && req.sessionId, model: ref.modelId });
+    return { ok: true };
+  }
+
+  /** 覆盖项按槽位存：工作台多条会话共用伪 sessionId，只按 sessionId 存会让模型/权限互相串。 */
+  _override(sessionId, convKey) {
+    const slot = this._convSlot(sessionId, convKey);
+    let ov = this.overrides.get(slot);
     if (!ov) {
       ov = {};
-      this.overrides.set(sessionId, ov);
+      this.overrides.set(slot, ov);
     }
     return ov;
   }
@@ -823,7 +838,7 @@ class AiManager {
   history(req) {
     const sessionId = req && req.sessionId;
     const conv = this.conversations.get(this._convSlot(sessionId, req && req.convId));
-    const ov = this.overrides.get(sessionId) || {};
+    const ov = this.overrides.get(this._convSlot(sessionId, req && req.convId)) || {};
     const ref = this._normalizeRef(req && req.modelRef) || ov.modelRef || this.settings().defaultRef;
     let window = 0;
     try {
@@ -875,12 +890,37 @@ class AiManager {
       this.log && this.log.info('ai', 'ai choice answered', { sessionId: conv.sessionId, host, choice: choice || '(none)' });
       return { ok: true, choice };
     }
-    const decision = payload && payload.decision === 'allow' ? 'allow' : 'deny';
+    const wanted = payload && payload.decision;
+    const decision = wanted === 'allow' || wanted === 'always' ? 'allow' : 'deny';
     this.log && this.log.info('ai', 'ai approval answered', {
-      sessionId: conv.sessionId, host, decision, command: commandBrief(pending.info && pending.info.command),
+      sessionId: conv.sessionId, host, decision, always: wanted === 'always',
+      command: commandBrief(pending.info && pending.info.command),
     });
+    // 记录侧要知道这是「始终允许」：工具只认 allow/deny，历史记录靠这个标记还原文案
+    pending.remember = wanted === 'always';
     pending.resolve(decision);
+    // 「始终允许」：本次照常放行，再把工具建议的模式沉淀成规则；规则写不进去不影响本次执行
+    if (wanted === 'always') this._rememberRules(pending.info && pending.info.save);
     return { ok: true, decision };
+  }
+
+  /**
+   * 「始终允许」落盘：规则存 settings.ai.permissionRules，与其它设置共用同一个加密 JSON 库，
+   * 备份与换机搬迁会一并带走。写入前读原始 ai 对象再合并，不能拿 normalize 后的快照回写，
+   * 否则未来新增字段会被悄悄丢掉。
+   */
+  _rememberRules(rules) {
+    const list = Array.isArray(rules) ? rules : [];
+    if (!list.length || !this.store || typeof this.store.updateSettings !== 'function') return;
+    try {
+      const raw = this.store.getSettings() || {};
+      const ai = raw.ai && typeof raw.ai === 'object' ? raw.ai : {};
+      const merged = appendRules(ai.permissionRules, list);
+      this.store.updateSettings({ ai: { ...ai, permissionRules: merged } });
+      this.log && this.log.info('ai', 'ai permission rules saved', { added: list.length, total: merged.length });
+    } catch (error) {
+      this.log && this.log.warn('ai', 'ai permission rules save failed', { message: error.message });
+    }
   }
 
   screenReply(payload) {
@@ -903,13 +943,16 @@ class AiManager {
   async _requestApproval(conv, info) {
     const requestId = 'ap-' + crypto.randomUUID();
     const askedAt = Date.now();
+    // remember 由 approve() 在「始终允许」时置位：工具侧只认 allow/deny，但落盘要能还原成「已允许并记住」
+    const pending = { kind: 'approval', resolve: null, info, askedAt, remember: false };
     const answer = await new Promise((resolve) => {
+      pending.resolve = resolve;
       // 必须先登记再广播：渲染端可能在同一帧就把答复送回来。登记的 info 供 history() 重建卡片，
       // 否则面板换了宿主（拆分/合并、重连、重开面板）就看不见还在等的审批，这一轮只能被停止。
-      conv.approvals.set(requestId, { kind: 'approval', resolve, info, askedAt });
+      conv.approvals.set(requestId, pending);
       this.emitTurn(conv, { type: 'approval', requestId, askedAt, ...info });
     });
-    this._record(conv, { role: 'approval', ...info, decision: answer });
+    this._record(conv, { role: 'approval', ...info, decision: pending.remember ? 'always' : answer });
     // 把「用户点了拒绝」与「整轮被停止/会话结束」原样带回工具，命令行的状态才能和审批卡片一致
     return answer;
   }
@@ -1078,6 +1121,9 @@ class AiManager {
       ]),
       (en ? 'Approval mode: ' : '审批模式：') + permissionText,
       en
+        ? 'Saved approval rules can also allow or reject specific operations; when an operation is rejected by a rule, do not retry it - tell the user which rule blocked it.'
+        : '审批规则可自动放行或拒绝特定操作；被规则拒绝的操作不要重试，直接告诉用户是哪条规则拦下的。',
+      en
         ? 'Rules: prefer read-only inspection; never start long-running foreground programs (top, vim, servers) because you wait for them to exit - use one-shot commands or nohup ... & instead; do not print secrets; explain what a write command will do before running it.'
         : '规则：优先用只读命令排查；不要启动需要交互或常驻前台的程序（top、vim、直接起服务），那会让命令等不到结束，一次性取数或改用 nohup ... &；不要在回答里复述密钥；写操作先说明后果再执行。',
       en
@@ -1237,7 +1283,7 @@ class AiManager {
     }
     const settings = this.settings();
     if (!settings.enabled) throw aiError('AI_DISABLED', 'AI 助手已在设置中关闭');
-    const override = this.overrides.get(sessionId) || {};
+    const override = this.overrides.get(this._convSlot(sessionId, req && req.convId)) || {};
     if (override.permission) settings.permission = override.permission;
     // AI 工作台没有宿主 SSH 会话：target 为 null，hosts 只由渲染端选定的目标（后台通道）构成，
     // 一个都没选时本轮就是纯聊天——执行类工具会在 aiTools 里如实报错引导用户选资产。
@@ -1315,7 +1361,7 @@ class AiManager {
     const ref = this._normalizeRef(req.modelRef);
     if (ref) {
       override.modelRef = ref;
-      this.overrides.set(sessionId, override);
+      this.overrides.set(this._convSlot(sessionId, req && req.convId), override);
     }
     const model = resolveModel((this.store.getSettings() || {}).ai, override.modelRef || settings.defaultRef);
     const screen = settings.readScreen ? String(req.screen || '').split(/\r?\n/).slice(-120).join('\n').slice(0, 8000) : '';
@@ -1525,7 +1571,8 @@ class AiManager {
           }
           // 只回了空正文（部分网关把内容放进 reasoning_content 时会这样）：再问一次，
           // 仍然空就明确报错，不能让会话无声停住。
-          if (!emptyRetried && round + 1 < settings.maxTurns) {
+          // 用户点了停止时空正文是 abort 的结果，再「重试一次」只会白跑一轮请求
+          if (!emptyRetried && !abort.signal.aborted && round + 1 < settings.maxTurns) {
             emptyRetried = true;
             this.log && this.log.warn('ai', 'ai round returned empty content, retrying once', { sessionId, host: hostLabel });
             continue;
@@ -1696,7 +1743,10 @@ class AiManager {
       // 否则这条引导会无声消失；state 保持 running，渲染端不会并发 flush 自己的队列。
       const leftover = conv.steering.splice(0);
       let carried = false;
-      if (leftover.length && !abort.signal.aborted && this.conversations.get(sessionId) === conv) {
+      // 必须按槽位键取回：工作台的对话槽位带 convKey，直接用 sessionId 永远查不到，
+      // 插话会被 splice 出来后无人接续、静默消失
+      const slotKey = this._convSlot(conv.sessionId, conv.convKey);
+      if (leftover.length && !abort.signal.aborted && this.conversations.get(slotKey) === conv) {
         carried = true;
         conv.running = true;
         for (const item of leftover) {

@@ -203,6 +203,7 @@ const api = {
   aiTest: (req) => ipcRenderer.invoke('ai:test', req),
   aiSearchTest: (req) => ipcRenderer.invoke('ai:search-test', req),
   aiModels: (req) => ipcRenderer.invoke('ai:models', req),
+  aiSetModel: (req) => ipcRenderer.invoke('ai:model', req),
   onAiEvent: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('ai:event', handler);
