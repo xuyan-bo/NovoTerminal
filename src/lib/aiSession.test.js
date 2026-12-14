@@ -107,6 +107,20 @@ describe('落盘记录回放', () => {
     expect(rows[2].state).toBe('injected');
   });
 
+  it('计划记录还原成独立的计划段，不折进过程块', () => {
+    const rows = rowsFromRecord([
+      { role: 'user', text: '升级并巡检', at: 1000 },
+      { role: 'todo', todos: [{ content: '升级 nginx', status: 'completed' }, { content: '巡检', status: 'pending' }] },
+      { role: 'ai', text: '开始' },
+      { role: 'turn', ms: 100, promptTokens: 1, completionTokens: 1 },
+    ]);
+    const turn = rows.find((r) => r.kind === 'turn');
+    expect(turn.nodes.map((n) => n.nk)).toEqual(['todo', 'say']);
+    const segs = splitSegments(turn);
+    expect(segs.map((s) => s.t)).toEqual(['todo', 'say']);
+    expect(segs[0].node.todos).toHaveLength(2);
+  });
+
   it('空记录返回空行', () => {
     expect(rowsFromRecord([])).toEqual([]);
     expect(rowsFromRecord(null)).toEqual([]);

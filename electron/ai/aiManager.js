@@ -13,7 +13,8 @@ const crypto = require('crypto');
 const { streamChat, completeOnce } = require('./aiClient');
 const { readMany: readAttachments } = require('./aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('./aiSettings');
-const { createTools, commandBrief } = require('./aiTools');
+const { createTools, cancelSessionJobs, commandBrief } = require('./aiTools');
+const { discover: discoverSkills, load: loadSkill } = require('./aiSkills');
 const { appendRules } = require('./aiPermission');
 const {
   DIGEST_OUT_TOKENS, DIGEST_GAIN_RATIO, DIGEST_PROMPT,
@@ -108,6 +109,20 @@ function xferLabel(call) {
   return '';
 }
 
+/**
+ * 子代理每一步的可读摘要：卡片上要能看出它正在跑什么，
+ * 只给工具名的话，用户只能看到一个「grep」在闪，等于没有交代。
+ */
+function stepLabel(call) {
+  const a = call.args || {};
+  const brief = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (call.name === 'run_command') return brief(a.command);
+  if (call.name === 'grep') return brief([a.pattern, a.path].filter(Boolean).join('  '));
+  if (call.name === 'read_file') return brief(a.file_path || a.path);
+  if (call.name === 'list_dir') return brief(a.path);
+  return '';
+}
+
 /** 没改名时用首条用户提问当会话名；只有附件时退到文件名。 */
 function autoTitle(record) {
   const first = record.find((m) => m.role === 'user') || {};
@@ -187,9 +202,17 @@ function attachmentMeta(att) {
   return { id: att.id, name: att.name, kind: att.kind, mime: att.mime, size: att.size, fileUrl: att.fileUrl || '', preview: att.preview || '' };
 }
 
-/** 图片走多模态 part，文本按文件名标段注入；没有附件时仍保持纯字符串 content。 */
-function userContent(text, attachments, supportImages) {
-  if (!attachments.length) return text;
+/**
+ * 图片走多模态 part，文本按文件名标段注入；没有附件时仍保持纯字符串 content。
+ * envText 是本轮易变环境块（屏幕快照等）：挂在用户消息末尾而不是 system，
+ * system 前缀因此可以跨轮保持字节一致，长会话才能持续命中供应商的前缀缓存。
+ */
+function userContent(text, attachments, supportImages, envText) {
+  const env = typeof envText === 'string' ? envText.trim() : '';
+  if (!attachments.length) {
+    if (!env) return text;
+    return (text ? text + '\n\n' : '') + env;
+  }
   const parts = [];
   if (text) parts.push({ type: 'text', text });
   for (const a of attachments) {
@@ -198,6 +221,7 @@ function userContent(text, attachments, supportImages) {
     if (a.kind === 'image') parts.push({ type: 'image_url', image_url: { url: a.data } });
     else parts.push({ type: 'text', text: '--- attachment: ' + a.name + ' ---\n' + a.data });
   }
+  if (env) parts.push({ type: 'text', text: env });
   return parts;
 }
 
@@ -278,6 +302,10 @@ class AiManager {
         titleAuto: false,
         /** 自动命名请求在途标记：防止同一场会话并发起多个命名请求。 */
         titlePending: false,
+        /** 当前任务计划（todowrite）：随轮次保存，system 提示里会重新声明，压缩后也不丢。 */
+        todos: [],
+        /** 审批卡片串行锁：并行工具调用可能同时要确认，同一时刻只给用户看一张。 */
+        approvalLock: Promise.resolve(),
       };
       this.conversations.set(slot, conv);
     }
@@ -368,6 +396,84 @@ class AiManager {
       let n = nodes.filter((x) => x.nk === 'say').pop();
       if (!n || n.closed) { n = { nk: 'say', text: '', closed: false }; nodes.push(n); }
       n.text += textOf(p.text);
+    } else if (p.type === 'todo') {
+      const say = nodes.filter((x) => x.nk === 'say').pop();
+      if (say) say.closed = true;
+      nodes.push({ nk: 'todo', todos: Array.isArray(p.todos) ? p.todos : [] });
+    } else if (p.type === 'agent') {
+      const say = nodes.filter((x) => x.nk === 'say').pop();
+      if (say) say.closed = true;
+      // 按 agentId 归并：并行派出的多个子代理各自一张卡，不能互相覆盖
+      let n = p.agentId
+        ? nodes.filter((x) => x.nk === 'agent' && x.agentId === p.agentId).pop()
+        : nodes.filter((x) => x.nk === 'agent' && x.state === 'running').pop();
+      if (!n) {
+        n = {
+          nk: 'agent', agentId: p.agentId || '', task: textOf(p.task), steps: 0, entries: [],
+          state: 'running', summary: '', ms: null,
+        };
+        nodes.push(n);
+      }
+      if (p.task) n.task = textOf(p.task);
+      if (Number.isFinite(p.steps)) n.steps = p.steps;
+      // 思考/正文按增量拼进同一条，遇到下一步或换类型就另起一段
+      if (p.state === 'think' || p.state === 'say') {
+        const last = n.entries[n.entries.length - 1];
+        if (last && last.k === p.state && !last.closed) {
+          last.text = (String(last.text || '') + textOf(p.text)).slice(-8000);
+        } else {
+          for (const e of n.entries) {
+            if (e.k === 'think' && e.running) {
+              e.running = false;
+              e.ms = e.startedAt ? Date.now() - e.startedAt : 0;
+              e.open = false;
+            }
+          }
+          const entry = { k: p.state, text: textOf(p.text).slice(-8000), closed: false };
+          if (p.state === 'think') Object.assign(entry, { running: true, startedAt: Date.now(), ms: null, open: true });
+          n.entries.push(entry);
+          if (n.entries.length > 300) n.entries.shift();
+        }
+      } else if (p.state === 'step') {
+        for (const e of n.entries) {
+          if (e.k === 'think' && e.running) {
+            e.running = false;
+            e.ms = e.startedAt ? Date.now() - e.startedAt : 0;
+            e.open = false;
+          }
+        }
+        const last = n.entries[n.entries.length - 1];
+        if (last) last.closed = true;
+        n.entries.push({ k: 'step', tool: textOf(p.tool), label: textOf(p.label), out: '', failed: false, state: 'running', open: false });
+        if (n.entries.length > 300) n.entries.shift();
+      } else if (p.state === 'stepOut') {
+        // 输出跟在同一步后面：运行中先出命令行，跑完再把结果、耗时与状态贴上去
+        const last = n.entries[n.entries.length - 1];
+        if (last && last.k === 'step') {
+          last.out = textOf(p.out);
+          last.failed = !!p.failed;
+          last.elapsed = p.elapsed;
+          last.exitCode = Number.isInteger(p.exitCode) ? p.exitCode : null;
+          last.state = p.done === 'failed' ? 'failed' : 'done';
+          // 一步跑完就收起，快照里也是这样，切回会话看到的和实时一致
+          last.open = false;
+        }
+      } else if (p.state === 'done') {
+        for (const e of n.entries) {
+          if (e.k === 'think' && e.running) {
+            e.running = false;
+            e.ms = e.startedAt ? Date.now() - e.startedAt : 0;
+            e.open = false;
+          }
+        }
+        if (p.dropTailSay) {
+          const last = n.entries[n.entries.length - 1];
+          if (last && last.k === 'say') n.entries.pop();
+        }
+        n.state = p.canceled ? 'canceled' : p.failed ? 'failed' : 'done';
+        n.summary = textOf(p.summary);
+        n.ms = p.ms;
+      }
     } else if (p.type === 'tool' || p.type === 'call' || p.type === 'compress') {
       // 正文到此收口：后续正文是新的一段，别再并回旧 say
       const say = nodes.filter((x) => x.nk === 'say').pop();
@@ -707,7 +813,7 @@ class AiManager {
       }
       else if (item.role === 'ai') out.push({ role: 'assistant', content: item.text });
       // 思考全文与整轮统计只服务于界面回放，重新塞给模型只会污染上下文
-      else if (item.role === 'think' || item.role === 'turn') continue;
+      else if (item.role === 'think' || item.role === 'turn' || item.role === 'todo') continue;
       else if (item.role === 'choice') {
         seq += 1;
         const callId = 'restored-' + seq;
@@ -728,7 +834,7 @@ class AiManager {
         const args = item.name === 'read_terminal_screen' ? {}
           : item.name === 'web_search' ? { query: item.command || '' }
             : item.name === 'fetch_url' ? { url: item.command || '' }
-              : item.name === 'read_file' || item.name === 'write_file' || item.name === 'edit_file' ? { path: item.command || '' }
+              : item.name === 'read_file' || item.name === 'write_file' || item.name === 'edit_file' ? { file_path: item.command || '' }
                 : { command: item.command };
         out.push({
           role: 'assistant',
@@ -891,17 +997,20 @@ class AiManager {
       return { ok: true, choice };
     }
     const wanted = payload && payload.decision;
-    const decision = wanted === 'allow' || wanted === 'always' ? 'allow' : 'deny';
+    const allow = wanted === 'allow' || wanted === 'always';
+    // 用户在卡片里改了命令：只接受允许时的修改，改后的命令就是真正执行的那一条
+    const corrected = allow && typeof payload.command === 'string' ? payload.command.trim().slice(0, 4000) : '';
     this.log && this.log.info('ai', 'ai approval answered', {
-      sessionId: conv.sessionId, host, decision, always: wanted === 'always',
-      command: commandBrief(pending.info && pending.info.command),
+      sessionId: conv.sessionId, host, decision: allow ? 'allow' : 'deny', always: wanted === 'always',
+      command: commandBrief(corrected || (pending.info && pending.info.command)),
+      edited: !!corrected && corrected !== (pending.info && pending.info.command),
     });
     // 记录侧要知道这是「始终允许」：工具只认 allow/deny，历史记录靠这个标记还原文案
     pending.remember = wanted === 'always';
-    pending.resolve(decision);
+    pending.resolve({ effect: allow ? 'allow' : 'deny', ...(corrected ? { command: corrected } : {}) });
     // 「始终允许」：本次照常放行，再把工具建议的模式沉淀成规则；规则写不进去不影响本次执行
     if (wanted === 'always') this._rememberRules(pending.info && pending.info.save);
-    return { ok: true, decision };
+    return { ok: true, decision: allow ? 'allow' : 'deny' };
   }
 
   /**
@@ -941,20 +1050,49 @@ class AiManager {
    * （或整轮被停止、会话结束）才继续；等待期间这条会话是 running，不会重复起新一轮。
    */
   async _requestApproval(conv, info) {
-    const requestId = 'ap-' + crypto.randomUUID();
-    const askedAt = Date.now();
-    // remember 由 approve() 在「始终允许」时置位：工具侧只认 allow/deny，但落盘要能还原成「已允许并记住」
-    const pending = { kind: 'approval', resolve: null, info, askedAt, remember: false };
-    const answer = await new Promise((resolve) => {
-      pending.resolve = resolve;
-      // 必须先登记再广播：渲染端可能在同一帧就把答复送回来。登记的 info 供 history() 重建卡片，
-      // 否则面板换了宿主（拆分/合并、重连、重开面板）就看不见还在等的审批，这一轮只能被停止。
-      conv.approvals.set(requestId, pending);
-      this.emitTurn(conv, { type: 'approval', requestId, askedAt, ...info });
-    });
-    this._record(conv, { role: 'approval', ...info, decision: pending.remember ? 'always' : answer });
-    // 把「用户点了拒绝」与「整轮被停止/会话结束」原样带回工具，命令行的状态才能和审批卡片一致
-    return answer;
+    // batch 是同一批工具调用的共享标记：前一张卡被拒绝后，后面排队的调用直接按未执行收场
+    const batch = info && info.batch ? info.batch : null;
+    const payload = { ...info };
+    delete payload.batch;
+    const run = () => {
+      if ((batch && batch.halted) || !conv.running) return Promise.resolve({ effect: 'canceled' });
+      const requestId = 'ap-' + crypto.randomUUID();
+      const askedAt = Date.now();
+      // remember 由 approve() 在「始终允许」时置位：工具侧只认 allow/deny，但落盘要能还原成「已允许并记住」
+      const pending = { kind: 'approval', resolve: null, info: payload, askedAt, remember: false };
+      return new Promise((resolve) => {
+        pending.resolve = resolve;
+        // 必须先登记再广播：渲染端可能在同一帧就把答复送回来。登记的 info 供 history() 重建卡片，
+        // 否则面板换了宿主（拆分/合并、重连、重开面板）就看不见还在等的审批，这一轮只能被停止。
+        conv.approvals.set(requestId, pending);
+        this.emitTurn(conv, { type: 'approval', requestId, askedAt, ...payload });
+      }).then((answer) => {
+        const effect = answer && answer.effect ? answer.effect : 'deny';
+        const corrected = answer && typeof answer.command === 'string' ? answer.command.trim().slice(0, 4000) : '';
+        const edited = !!corrected && corrected !== payload.command;
+        this._record(conv, {
+          role: 'approval',
+          ...payload,
+          command: corrected || payload.command,
+          decision: pending.remember ? 'always'
+            : effect === 'allow' ? 'allow'
+              : effect === 'canceled' ? 'canceled'
+                : effect === 'ended' ? 'ended' : 'deny',
+          ...(edited ? { edited: true } : {}),
+        });
+        if (edited) {
+          this.log && this.log.info('ai', 'ai approval command edited', {
+            sessionId: conv.sessionId, host: conv.meta ? conv.meta.host : '', chars: corrected.length,
+          });
+        }
+        return { effect, ...(corrected ? { command: corrected } : {}) };
+      });
+    };
+    // 串行：并行批里的多个审批按调用顺序逐张展示，避免同时弹出一排卡片
+    const prev = conv.approvalLock || Promise.resolve();
+    const next = prev.then(run, run);
+    conv.approvalLock = next.catch(() => {});
+    return next;
   }
 
   /**
@@ -985,9 +1123,211 @@ class AiManager {
         continue;
       }
       // 落盘要能区分「用户点了拒绝」与「整轮被停止/会话结束」，工具侧仍只认 allow/deny
-      pending.resolve(reason === 'canceled' ? 'canceled' : 'ended');
+      pending.resolve({ effect: reason === 'canceled' ? 'canceled' : 'ended' });
       this.emitTurn(conv, { type: 'approval-resolved', requestId: id, decision: 'deny', reason });
     }
+  }
+
+  /** 计划更新：更新内存、落展示记录并广播，返回给模型的一句确认。 */
+  _setTodos(conv, todos) {
+    conv.todos = Array.isArray(todos) ? todos.slice(0, 12) : [];
+    this._record(conv, { role: 'todo', todos: conv.todos });
+    this.emitTurn(conv, { type: 'todo', todos: conv.todos });
+    if (!conv.todos.length) return '计划已清空。';
+    const done = conv.todos.filter((t) => t.status === 'completed').length;
+    return '计划已更新：共 ' + conv.todos.length + ' 步，已完成 ' + done + ' 步。';
+  }
+
+  /** 子代理的系统提示：只读、只交结论、不问用户、不整段抄输出。 */
+  _exploreSystem(ctx) {
+    const en = ctx.lang === 'en';
+    const hosts = Array.isArray(ctx.hosts) ? ctx.hosts : [];
+    const names = Array.isArray(ctx.hostRows) && ctx.hostRows.length
+      ? ctx.hostRows.map((h) => h.assetName ? h.assetName + '（' + h.host + '）' : h.host)
+      : hosts;
+    return [
+      en ? 'You are a read-only subagent spawned by the main assistant.' : '你是主助手派出的只读子代理。',
+      (en ? 'Execution scope: ' : '执行范围：') + (names.join(', ') || (en ? 'none' : '无')),
+      en
+        ? 'Only read-only tools are available: run_command (read-only commands only), read_file, grep, list_dir, list_assets. Write operations are refused by policy.'
+        : '只能使用只读工具：run_command（仅限只读命令）、read_file、grep、list_dir、list_assets；写操作会被策略拒绝。',
+      en
+        ? 'Return conclusions only: what you found, the evidence (command/file/line), and what is still uncertain. Group by asset name and keep it under 800 words.'
+        : '只交回结论：查到了什么、证据（命令/文件/行号）、还有哪些不确定。多台主机按资产名分节，控制在 800 字以内。',
+      en
+        ? 'Do not ask the user anything, do not paste whole command outputs, and always call each machine by its asset name.'
+        : '不要向用户提问，也不要把命令输出整段抄回来；称呼每台机器时一律用资产名。',
+    ].join('\n');
+  }
+
+  /**
+   * 只读子代理：独立消息列表 + 只读工具子集，跑完只把结论交回主会话。
+   * 权限强制 auto：只读命令静默执行，写操作在闸门处被拦，不会弹主会话的审批卡片。
+   * 只做一层，不支持嵌套（工具清单里也没有 explore）。
+   */
+  async _runExplore(conv, task, info) {
+    const { model, toolsCtx, skills } = info;
+    const started = Date.now();
+    // 轮数直接复用设置里的「会话轮数」上限：同一个用户预期，不为子代理另立一套数字
+    const maxRounds = Math.max(3, Math.min(Number(toolsCtx.settings && toolsCtx.settings.maxTurns) || 8, 300));
+    // 每个子代理一个 id：并行派出多个时，渲染端靠它把步骤归到各自的卡片上
+    const agentId = 'ag-' + crypto.randomUUID().slice(0, 8);
+    let steps = 0;
+    /** 子代理自己的过程流：思考 / 正文 / 每一步命令与输出，面板里逐条铺开看。 */
+    const entries = [];
+    let thinkBuf = '';
+    let sayBuf = '';
+    let thinkAt = 0;
+    const flush = () => {
+      if (thinkBuf.trim()) {
+        // 思考段落收尾：带上耗时并默认折叠，回放时和外层思考块长得一样
+        entries.push({
+          k: 'think', text: thinkBuf.slice(-8000), running: false, ms: thinkAt ? Date.now() - thinkAt : 0, open: false,
+        });
+        thinkBuf = '';
+        thinkAt = 0;
+      }
+      if (sayBuf.trim()) {
+        entries.push({ k: 'say', text: sayBuf.slice(-4000) });
+        sayBuf = '';
+      }
+    };
+    const emit = (payload) => this.emitTurn(conv, {
+      type: 'agent',
+      agentId,
+      state: payload.state,
+      steps,
+      // 任务只在起止两个事件里带上：增量事件每秒十几条，不重复塞长文本
+      ...(payload.state === 'start' || payload.state === 'done' ? { task: task.slice(0, 400) } : {}),
+      ...payload,
+    });
+    emit({ state: 'start' });
+    const childSettings = { ...toolsCtx.settings, permission: 'auto' };
+    const childTools = createTools({
+      ...toolsCtx,
+      settings: childSettings,
+      subagent: true,
+      skillsReady: Array.isArray(skills) && skills.length > 0,
+      // 子代理不弹审批、不读父会话屏幕、不更新父计划、不再嵌套子代理
+      requestApproval: async () => ({ effect: 'deny' }),
+      requestChoice: async () => '',
+      readScreen: null,
+      reportProgress: null,
+      updateTodos: null,
+      loadSkill: null,
+      runExplore: null,
+    });
+    const messages = [
+      { role: 'system', content: this._exploreSystem({ lang: this.store.getSettings().lang, hosts: toolsCtx.hosts.map((h) => h.host), hostRows: toolsCtx.hosts.map((h) => ({ host: h.host, assetName: h.assetName || '' })) }) },
+      { role: 'user', content: task },
+    ];
+    let result = { channel: 'agent', text: '子代理没有在限定轮次内得出结论，请缩小任务范围后重试。' };
+    try {
+      for (let round = 0; round < maxRounds; round += 1) {
+        if (toolsCtx.signal && toolsCtx.signal.aborted) {
+          result = { channel: 'agent', canceled: true, text: '本轮已停止，子代理随之中止。' };
+          break;
+        }
+        const res = await streamChat({
+          baseUrl: model.baseUrl,
+          apiKey: model.apiKey,
+          model: model.model,
+          messages,
+          tools: childTools.definitions,
+          maxTokens: this._outputCap(conv, model),
+          temperature: childSettings.temperature,
+          cacheKey: 'explore-' + conv.sessionId,
+          extraBody: reasoningExtra(model.reasoning),
+          signal: toolsCtx.signal,
+          log: this.log,
+          // 子代理的过程照样推到面板，但只落在它自己的弹窗里，不占用主对话的时间线
+          onText: (d) => { sayBuf += d; emit({ state: 'say', text: d }); },
+          onReason: (d) => {
+            if (!thinkBuf) thinkAt = Date.now();
+            thinkBuf += d;
+            emit({ state: 'think', text: d });
+          },
+          onCall: () => {},
+        });
+        if (!res.toolCalls.length) {
+          const text = String(res.text || '').trim();
+          result = { channel: 'agent', text: text || '子代理没有返回结论。' };
+          break;
+        }
+        messages.push({
+          role: 'assistant',
+          content: res.text || null,
+          tool_calls: res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args || {}) } })),
+        });
+        for (const call of res.toolCalls) {
+          steps += 1;
+          // 先落地再推事件：思考段落在这里切断，弹窗里「想完再动手」的节奏才对得上
+          flush();
+          emit({ state: 'step', tool: call.name, label: stepLabel(call) });
+          const stepStarted = Date.now();
+          let out;
+          try {
+            out = await childTools.invoke(call, null, { halted: false });
+          } catch (error) {
+            out = { text: '工具执行失败：' + (error.message || String(error)), failed: true };
+          }
+          const outText = String(out.text || '');
+          const stepEntry = {
+            k: 'step',
+            tool: call.name,
+            label: stepLabel(call),
+            out: outText.slice(0, 800),
+            failed: !!out.failed,
+            elapsed: Date.now() - stepStarted,
+            exitCode: Number.isInteger(out.exitCode) ? out.exitCode : null,
+            state: out.failed ? 'failed' : 'done',
+          };
+          entries.push(stepEntry);
+          emit({
+            state: 'stepOut',
+            out: stepEntry.out,
+            failed: stepEntry.failed,
+            elapsed: stepEntry.elapsed,
+            exitCode: stepEntry.exitCode,
+            done: stepEntry.state,
+          });
+          messages.push({ role: 'tool', tool_call_id: call.id, content: outText.slice(0, 6000) || '(no output)' });
+        }
+      }
+    } catch (error) {
+      this.log && this.log.warn('ai', 'ai explore failed', {
+        sessionId: conv.sessionId, ms: Date.now() - started, message: error.message, code: error.code,
+      });
+      result = { channel: 'agent', failed: true, text: '子代理执行失败：' + (error.message || String(error)) };
+    }
+    flush();
+    // 末轮那段正文就是交回的结论：过程流里去掉它，只在结论区显示一次
+    const tail = entries[entries.length - 1];
+    const dropTailSay = !!tail && tail.k === 'say' && String(tail.text).trim() === String(result.text || '').trim();
+    if (dropTailSay) entries.pop();
+    emit({
+      state: 'done',
+      ms: Date.now() - started,
+      summary: String(result.text || '').slice(0, 400),
+      failed: !!result.failed,
+      canceled: !!result.canceled,
+      dropTailSay,
+    });
+    // 整段过程随会话记录落盘：刷新或换窗口之后，这张卡片仍然点得开、看得到当时做了什么
+    this._record(conv, {
+      role: 'agent',
+      agentId,
+      task,
+      steps,
+      entries: entries.slice(-300),
+      state: result.canceled ? 'canceled' : result.failed ? 'failed' : 'done',
+      summary: String(result.text || ''),
+      ms: Date.now() - started,
+    });
+    this.log && this.log.info('ai', 'ai explore finished', {
+      sessionId: conv.sessionId, ms: Date.now() - started, steps, chars: String(result.text || '').length,
+    });
+    return result;
   }
 
   _requestScreen(sessionId) {
@@ -1079,7 +1419,7 @@ class AiManager {
   }
 
   systemPrompt(ctx) {
-    const { settings, target, cwd, screen, platform, lang, hosts, hostRows, hostAssetName } = ctx;
+    const { settings, target, screen, platform, lang, hosts, hostRows, hostAssetName, todos, skills } = ctx;
     const en = lang === 'en';
     // 汇报一律用用户命名的资产名，括号里附主机仅供定位；没有名字的资产才退回主机名
     const named = Array.isArray(hostRows) && hostRows.length
@@ -1117,7 +1457,6 @@ class AiManager {
           + ' (' + target.host + ':' + target.port + ')'
           + (platform ? ' · ' + (en ? 'OS' : '系统') + ' ' + platform : '')
           + (en ? '. Call this machine by its asset name when reporting.' : '。汇报时用该资产名称呼，不要用主机名或 IP。'),
-        (en ? 'Working directory: ' : '当前目录：') + (cwd || (en ? 'unknown' : '未知')),
       ]),
       (en ? 'Approval mode: ' : '审批模式：') + permissionText,
       en
@@ -1127,11 +1466,17 @@ class AiManager {
         ? 'Rules: prefer read-only inspection; never start long-running foreground programs (top, vim, servers) because you wait for them to exit - use one-shot commands or nohup ... & instead; do not print secrets; explain what a write command will do before running it.'
         : '规则：优先用只读命令排查；不要启动需要交互或常驻前台的程序（top、vim、直接起服务），那会让命令等不到结束，一次性取数或改用 nohup ... &；不要在回答里复述密钥；写操作先说明后果再执行。',
       en
+        ? 'Long commands (deploys, upgrades, builds) are fine: if one runs past the command timeout it is moved to the background and the result carries a job id - call wait(job_id) for new output and the exit code, or cancel(job_id) to stop it. Never re-run a command just because a previous call timed out.'
+        : '部署、升级、编译这类长命令照常执行：超过命令超时还没结束的会自动转入后台并返回 job id，用 wait(job_id) 继续取新输出与退出码，确认放弃时用 cancel(job_id) 停掉；绝不能因为「上一次超时了」就把同一条命令再执行一遍。',
+      en
         ? 'If a destructive step has an ambiguous scope (which directories, which service), call ask_user with concrete options instead of guessing - the user can also answer freely.'
         : '破坏性操作的范围不明确时（清哪些目录、重启哪个服务），用 ask_user 给出具体候选项征求确认，不要凭猜测扩大范围；用户也可以不选，直接自由回答。',
       en
-        ? 'To change a file use the file tools, not the shell: edit_file with mode=append adds lines at the end without reading the file first; edit_file with mode=replace changes part of it, so read_file first and quote old_string verbatim; write_file is only for creating or rewriting the whole file. Never edit a file with echo >>, sed -i or tee.'
-        : '改文件用文件工具，不要用 shell：往末尾追加几行直接 edit_file 的 mode=append（不必先读全文）；改其中几行先 read_file，再用 edit_file 的 mode=replace，old_string 要逐字取自读到的内容。write_file 只用于新建或整份重写。不要用 echo >>、sed -i、tee 这类命令直接改文件。',
+        ? 'To change a file use the file tools, not the shell: edit_file with mode=append adds lines at the end without reading the file first; edit_file with mode=replace changes part of it, so read_file first and quote old_string verbatim; write_file is only for creating or rewriting the whole file, and it needs the full current content read first - never rewrite from memory. Never edit a file with echo >>, sed -i or tee.'
+        : '改文件用文件工具，不要用 shell：往末尾追加几行直接 edit_file 的 mode=append（不必先读全文）；改其中几行先 read_file，再用 edit_file 的 mode=replace，old_string 要逐字取自读到的内容；write_file 只用于新建或整份重写，整份重写前必须先把当前全文读回来，不要凭记忆重写。不要用 echo >>、sed -i、tee 这类命令直接改文件。',
+      en
+        ? 'read_file prefixes each line with a line number and a tab. That prefix is a locator, not file content: never copy it into old_string or new_string. When old_string matches more than once, widen it with surrounding lines or set replace_all. Any tool that needs approval must carry a rationale - it is the only text the user sees on the confirmation card, so state exactly what changes: which file, create or overwrite, or what the command does.'
+        : 'read_file 返回的每行行首是行号加一个制表符，那只是定位用的，不属于文件内容，绝不能复制进 old_string/new_string；old_string 命中多处时用上下文扩大范围，或置 replace_all 全替换。需要确认的工具都要填 rationale——它是审批卡片上用户唯一能看到的说明，要写清具体改什么：哪个文件、新建还是覆盖、或者这条命令做什么。',
       en
         ? 'Local files: a path the user mentions without naming a host is on the user\'s own machine. Inspect it with list_dir (no host param), send it to an asset with upload_file, and pull a remote file back with download_file (it lands in the app download folder unless you pass local_path). For a directory, call list_dir first to see what is inside, then pass recursive=true. To move files between two assets use copy_between_hosts: it streams directly and never touches the local disk, so prefer it over download-then-upload for cluster rollouts. When you need an artifact from the public internet (installer, dependency library, patch), fetch it onto this machine with fetch_url and then distribute it with upload_file: servers usually have no outbound access, so never detour through another server just to grab a public file, and do not keep retrying curl on a host that cannot reach the internet. Apart from the fetch_url download folder, the user\'s local files are read-only for you — never delete or rename them, and do not overwrite an existing local file unless the user explicitly agreed.'
         : '本地文件：用户没点名主机、只给了一个路径时，那是他自己的电脑。看不带 host 的 list_dir，传到资产用 upload_file，从资产取回用 download_file（不给 local_path 就落到应用下载目录）。目录要先 list_dir 看清里面有什么，再传 recursive=true。两台资产之间搬文件用 copy_between_hosts，它流式直传、不落本地磁盘，集群分发比「先下载再上传」快一倍。要公网上的安装包、依赖库、补丁时用 fetch_url 下到本机，再用 upload_file 分发：服务器不通外网是常态，不要为了取一个公网文件绕到别的机器上，也不要对着不通外网的机器反复试 curl。除了 fetch_url 的下载目录，用户的本地文件对你只读：不要删除或重命名，也不要覆盖已有本地文件，除非用户明确同意。',
@@ -1142,6 +1487,9 @@ class AiManager {
           : '多机范围：本会话面向 ' + hosts.length + ' 台资产（' + named.join('、') + '）。括号前是用户命名的资产名，括号内是主机名/IP 仅供定位——汇报时一律用资产名称呼每一台，绝不要用裸主机名或 IP。只有用户没有点名机器、或明确说「所有机器」时，run_command 才缺省下发到每一台；用户提到了具体资产（哪怕只说了资产名）就必须给 run_command 和文件工具传 host 参数（资产名、主机名都行）限定到那几台，绝不允许把点名请求下发到全部机器。输出按资产分节，汇报结果时逐台用资产名说明。文件工具同样支持 host 参数。'
             + (ctx.workspace ? '' : '读屏与当前目录只作用于主主机 ' + named[0] + '。'),
       ] : []),
+      en
+        ? 'Answer style: lead with the conclusion - one line stating the result or recommendation - then the evidence and the steps. Text you emit between tool calls is commentary and must stay to one or two sentences about what you are doing and why; do not build up long paragraphs in the middle of the work. Close the turn with the key findings, the commands you ran and what the user should do next.'
+        : '回答风格：先给结论——一句话说清结果或建议，再给依据与步骤；夹在工具调用之间的说明只是过程交代，只写一两句「在做什么、为什么」，不要在工作中间铺开长段落；收尾时把关键结论、执行过的命令与用户接下来要做什么写完整。',
       en ? 'Answer in English.' : '用中文回答。',
     ];
     if (settings.search && settings.search.enabled && settings.search.apiKey) {
@@ -1150,8 +1498,24 @@ class AiManager {
         : '你可以使用 web_search 工具检索公开网页：涉及你训练数据之后的信息（新版本发布、近期公告、实时状态）或拿不准的事实时主动使用，并在回答里给出引用的来源链接。');
     }
     if (screen) {
+      // 屏幕快照不再进 system：它每轮都变，挂在 system 里会让整段前缀缓存每轮失效。
+      // 现在由 turn() 拼进当轮用户消息的 <env> 块，这里只在历史会话里保留说明。
       lines.push('');
-      lines.push(en ? '--- terminal screen (most recent lines) ---\n' + screen : '——— 用户终端当前屏幕（最近若干行）———\n' + screen);
+      lines.push(en ? '(The terminal screen snapshot is attached to the current user message.)' : '（终端屏幕快照附在本轮用户消息末尾。）');
+    }
+    // 当前计划：todowrite 更新后每轮重新声明，压缩/裁剪都不会把进行中的计划弄丢
+    if (Array.isArray(todos) && todos.length) {
+      lines.push('');
+      lines.push(en ? 'Current plan (keep it updated with todowrite):' : '当前任务计划（用 todowrite 保持更新）：');
+      for (const item of todos) lines.push('- [' + item.status + '] ' + item.content);
+    }
+    // 技能清单：只给三行摘要，模型判断相关后再用 skill 工具取正文（渐进披露）
+    if (Array.isArray(skills) && skills.length) {
+      lines.push('');
+      lines.push(en
+        ? 'Skills provide specialized workflows. Call the skill tool with an id before doing a matching task:'
+        : '以下是可用的技能，任务与描述匹配时先用 skill 工具按 id 取回完整说明再动手：');
+      for (const sk of skills) lines.push('- ' + sk.id + ' · ' + sk.name + (sk.description ? ' · ' + sk.description : ''));
     }
     return lines.join('\n');
   }
@@ -1371,7 +1735,16 @@ class AiManager {
     conv.running = true;
     conv.abort = abort;
     conv.turnId = 't' + (conv.turnSeq += 1);
-    const userMessage = { role: 'user', content: userContent(text, attachments, model.supportImages) };
+    // 易变环境块：屏幕快照与当前目录跟着当轮用户消息走，system 前缀才能跨轮保持字节一致，
+    // 长会话持续命中供应商的前缀缓存；屏幕里也不会再出现「system 说旧目录」的错位。
+    const cwdText = typeof req.cwd === 'string' ? req.cwd.slice(0, 400) : '';
+    const envLines = [];
+    if (cwdText) envLines.push((lang === 'en' ? 'Working directory: ' : '当前目录：') + cwdText);
+    if (screen) {
+      envLines.push((lang === 'en' ? '--- terminal screen (most recent lines) ---\n' : '——— 用户终端当前屏幕（最近若干行）———\n') + screen);
+    }
+    const envText = envLines.length ? '<env>\n' + envLines.join('\n') + '\n</env>' : '';
+    const userMessage = { role: 'user', content: userContent(text, attachments, model.supportImages, envText) };
     conv.messages.push(userMessage);
     // 插话沿用它自己的气泡 id 落盘，面板编辑这条时才能按 id 找回同一行记录
     const userId = USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID();
@@ -1390,6 +1763,9 @@ class AiManager {
       conv.titleAuto = false;
     }
     this._archive(conv, conv.title);
+    // 会话标题在提问落盘后立刻开始起：等整轮答完才命名，长回合里侧栏会一直挂着兜底名。
+    // 生成失败仍静默保留兜底名，用户改过名也不会被覆盖（_aiTitle 内部按 titleAuto 判）。
+    if (conv.titleAuto) setImmediate(() => { this._aiTitle(conv, model).catch(() => {}); });
     // 提问即落盘，把记录身份立刻递给面板：侧栏的时间与排序当场更新成这一次提问，
     // 不必等整轮答完（也能避免同一条会话同时出现「未归档」快照行和记录行两条）。
     if (conv.recordId) this.emitTurn(conv, { type: 'record', recordId: conv.recordId });
@@ -1404,12 +1780,16 @@ class AiManager {
       scopeAll: workspace && req.scopeAll === true,
       hostLabel,
       hostAssetName: target ? assetNameOf(target) : '',
-      cwd: typeof req.cwd === 'string' ? req.cwd.slice(0, 400) : '',
+      cwd: cwdText,
       screen,
       platform: target && target.cache && target.cache.platformInfo ? target.cache.platformInfo.platform : '',
       lang,
     };
-    const tools = createTools({
+    // 技能清单在每轮开始时读一次（目录 mtime 有缓存）：提示词只放 id/名称/描述三行
+    const dataDir = this.store.dataDir();
+    const skills = discoverSkills(dataDir);
+    // 工具层依赖一次备好：子代理要复用它（只是换成只读子集），所以先落成对象再传进去
+    const toolsCtx = {
       sessionId,
       target,
       hosts,
@@ -1417,6 +1797,13 @@ class AiManager {
       cwd: ctx.cwd,
       settings,
       log: this.log,
+      // 目标平台全都已知为 Windows 时收起 POSIX 文件工具：模型看不到注定失败的工具
+      familyHint: hosts.length && hosts.every((h) => h.target && h.target.cache && h.target.cache.platformInfo
+        && h.target.cache.platformInfo.platform === 'windows') ? 'windows' : '',
+      skillsReady: skills.length > 0,
+      // 计划：落记录 + 广播，面板渲染成一张计划卡
+      updateTodos: (todos) => this._setTodos(conv, todos),
+      loadSkill: (id) => loadSkill(dataDir, id),
       // 工作台特有：给模型看的资产清单（只读元数据）。已限定目标时只暴露这批资产，
       // 与执行边界保持一致——不允许借 list_assets 跨界看到或点名范围外的资产。
       listAssets: workspace
@@ -1431,6 +1818,11 @@ class AiManager {
       reportProgress: (info) => this.emitTurn(conv, { type: 'toolProgress', ...info }),
       // 停止按钮要能掐断正在跑的远程命令，否则命令得自己等到 commandTimeoutSec 才放手
       signal: abort.signal,
+    };
+    const tools = createTools({
+      ...toolsCtx,
+      // 只读子代理：独立上下文跑完只交回结论；探针里用同一份工具依赖（换成只读子集）
+      runExplore: (task) => this._runExplore(conv, task, { model, toolsCtx, skills }),
     });
 
     this.emitTurn(conv, { type: 'state', running: true });
@@ -1477,7 +1869,8 @@ class AiManager {
           }
           this.log && this.log.info('ai', 'ai steer injected', { sessionId, host: hostLabel, count: arrived.length });
         }
-        const system = this.systemPrompt(ctx);
+        // 计划与技能每轮现读：todowrite 可能刚更新过，压缩后也要靠这里把当前状态重新声明
+        const system = this.systemPrompt({ ...ctx, todos: conv.todos, skills });
         // 预算只认工具定义的数组：createTools 返回的是 {definitions, invoke}，整个塞进去会让
         // aiContext 的 defs.length 读成 undefined，工具开销永远算 0，水位偏低、压缩晚触发。
         scope = { model, settings, system, tools: tools.definitions, maxTokens: this._outputCap(conv, model) };
@@ -1588,28 +1981,28 @@ class AiManager {
           tool_calls: result.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args || {}) } })),
         });
         if (result.text) this._record(conv, { role: 'ai', text: result.text });
-        const answered = new Set();
-        let halted = false;
-        for (const call of result.toolCalls) {
+        // 同一轮的多个 tool_call 并行执行：模型本来就声明它们互不依赖，串行 await 会把
+        // N 次往返叠成 N 倍延迟。审批仍逐张串行，一张被拒绝就短路同批后续调用。
+        const batch = { halted: false };
+        const settled = await Promise.all(result.toolCalls.map(async (call) => {
           // 过程行的展示文本：命令用 command，文件工具用路径（回放与老记录重建都靠它）
           const isFileTool = call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file';
           const isXferTool = call.name === 'list_dir' || call.name === 'upload_file'
             || call.name === 'download_file' || call.name === 'copy_between_hosts'
             || call.name === 'fetch_url';
-          const command = isFileTool && typeof call.args?.path === 'string'
-            ? call.args.path.trim().slice(0, 400)
-            : isXferTool ? xferLabel(call)
-              : call.name === 'web_search' && typeof call.args?.query === 'string' ? call.args.query.trim().slice(0, 400)
-                : (call.args && typeof call.args.command === 'string' ? call.args.command : '');
-          // ask_user 自己发 ask / 落 choice，不能再套一层命令卡片
-          const isAsk = call.name === 'ask_user';
+          const command = isFileTool && typeof call.args?.file_path === 'string'
+            ? call.args.file_path.trim().slice(0, 400)
+            : call.name === 'grep' && call.args
+              ? ('grep ' + String(call.args.pattern || '') + ' ' + String(call.args.path || '')).trim().slice(0, 400)
+              : (call.name === 'wait' || call.name === 'cancel') && call.args
+                ? String(call.args.job_id || '').trim().slice(0, 400)
+                : isXferTool ? xferLabel(call)
+                  : call.name === 'web_search' && typeof call.args?.query === 'string' ? call.args.query.trim().slice(0, 400)
+                    : (call.args && typeof call.args.command === 'string' ? call.args.command : '');
+          // ask_user 自己发 ask / 落 choice，todowrite 与 explore 各有专属卡片，都不能再套一层命令卡
+          const quiet = call.name === 'ask_user' || call.name === 'todowrite' || call.name === 'explore';
           // OpenAI 要求每个 tool_call 都有对应回包，缺一条下一轮请求就会被拒
-          if (halted || abort.signal.aborted) {
-            halted = true;
-            conv.messages.push({ role: 'tool', tool_call_id: call.id, content: '未执行：本轮已停止，或上一条命令被用户拒绝。' });
-            answered.add(call.id);
-            continue;
-          }
+          if (abort.signal.aborted || batch.halted) return { call, command, quiet, skipped: true };
           // 「执行中」必须在审批通过、命令真的要跑时才报，否则面板里执行行会排在审批行前面，
           // 而且等待用户点击的时间会被算进命令耗时。
           let began = Date.now();
@@ -1633,17 +2026,29 @@ class AiManager {
           };
           let outcome;
           try {
-            outcome = await tools.invoke(call, markRunning);
+            outcome = await tools.invoke(call, markRunning, batch);
           } catch (error) {
             outcome = { channel: 'error', text: '工具执行失败：' + (error.message || String(error)) };
             this.log && this.log.error('ai', 'ai tool call failed', { sessionId, name: call.name, code: error.code, message: error.message });
           }
-          if (!reported && !isAsk) markRunning();
-          const ms = Date.now() - began;
+          if (!reported && !quiet) markRunning();
+          // 被拒绝/被停止过：同批还没轮到审批的调用直接收场，不再打扰用户
+          if (outcome.denied || outcome.canceled) batch.halted = true;
+          return { call, command, quiet, outcome, ms: Date.now() - began };
+        }));
+        // 回填按模型给出的原始顺序：事件、记录与 tool 回包都保持确定性，
+        // 否则并行完成顺序会让历史回放与下一轮上下文对不上。
+        for (const item of settled) {
+          const { call, command, quiet } = item;
+          if (item.skipped) {
+            conv.messages.push({ role: 'tool', tool_call_id: call.id, content: '未执行：本轮已停止，或上一条命令被用户拒绝。' });
+            continue;
+          }
+          const { outcome, ms } = item;
           const output = String(outcome.text || '').slice(0, 4000);
           const exitCode = Number.isInteger(outcome.exitCode) ? outcome.exitCode : null;
           const state = stepState(outcome, exitCode);
-          if (!isAsk) {
+          if (!quiet) {
             const hostStates = Array.isArray(outcome.hosts) ? outcome.hosts : undefined;
             if (hostStates && hostStates.length > 1) {
               // 多机扇出按主机拆成独立命令卡：每台自己的状态、退出码与输出，标签写资产名。
@@ -1681,8 +2086,6 @@ class AiManager {
             }
           }
           conv.messages.push({ role: 'tool', tool_call_id: call.id, content: String(outcome.text || '(no output)') });
-          answered.add(call.id);
-          if (outcome.denied || outcome.canceled) halted = true;
         }
       }
       // 跑满回合上限不是错误，但必须让用户知道这一轮没做完，否则表现为「话说一半就停了」
@@ -1857,6 +2260,8 @@ class AiManager {
   /** 会话断开或宿主窗口销毁：中止在跑的请求，归档还没存过的对话，丢掉审批等待。 */
   stopSession(sessionId, reason) {
     this.overrides.delete(sessionId);
+    // 超时转后台的命令挂在会话的 exec 通道上：会话没了就必须把它们一起停掉
+    cancelSessionJobs(sessionId);
     const conv = this.conversations.get(sessionId);
     if (!conv) return;
     if (conv.abort) conv.abort.abort();

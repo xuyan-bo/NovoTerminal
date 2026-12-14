@@ -82,7 +82,7 @@ describe('AI 工作台（无宿主会话）的工具集', () => {
     const run = await tools.invoke({ name: 'run_command', args: { command: 'uptime' } });
     expect(run.failed).toBe(true);
     expect(run.text).toContain('没有选择任何目标资产');
-    const read = await tools.invoke({ name: 'read_file', args: { path: '/etc/hosts' } });
+    const read = await tools.invoke({ name: 'read_file', args: { file_path: '/etc/hosts' } });
     expect(read.failed).toBe(true);
     expect(read.text).toContain('没有选择任何目标资产');
   });

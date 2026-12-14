@@ -37,8 +37,10 @@ export function newTurn(turnId) {
 export function splitSegments(turn) {
   const segs = [];
   for (const n of turn.nodes) {
-    // 压缩提示与正文一样是「用户要直接看到」的信息，不收进折叠块
+    // 压缩提示、计划卡与子代理卡和正文一样是「用户要直接看到」的信息，不收进折叠块
     if (n.nk === 'zip') { segs.push({ k: n.key, t: 'zip', node: n }); continue; }
+    if (n.nk === 'todo') { segs.push({ k: n.key, t: 'todo', node: n }); continue; }
+    if (n.nk === 'agent') { segs.push({ k: n.key, t: 'agent', node: n }); continue; }
     if (n.nk === 'say') {
       if (!n.typing && !String(n.text || '').trim()) continue;
       segs.push({ k: n.key, t: 'say', node: n });
@@ -114,6 +116,20 @@ export function rowsFromRecord(record) {
       useTurn().nodes.push({
         key: nextKey(), nk: 'choice', requestId: '', question: e.question, options: e.options || [],
         picked: e.choice || '', state: e.state === 'skipped' ? 'skipped' : 'picked', askedAt: 0, open: false,
+      });
+    } else if (e.role === 'todo') {
+      // 同一条提问里的多次计划更新只留一张卡：后面来的覆盖前面的，回放不会出现两排计划
+      const row = useTurn();
+      const hit = row.nodes.filter((n) => n.nk === 'todo').pop();
+      if (hit) hit.todos = e.todos || [];
+      else row.nodes.push({ key: nextKey(), nk: 'todo', todos: e.todos || [] });
+    } else if (e.role === 'agent') {
+      // 子代理是会话的一部分：回放时保留入口行与它当时的过程流，点开仍能看
+      useTurn().nodes.push({
+        key: nextKey(), nk: 'agent', agentId: e.agentId || '', task: e.task || '', steps: e.steps || 0,
+        entries: Array.isArray(e.entries) ? e.entries : [],
+        state: e.state === 'running' ? 'running' : (e.state || 'done'),
+        summary: e.summary || '', startedAt: 0, ms: e.ms || null,
       });
     } else if (e.role === 'compress') {
       useTurn().nodes.push({ key: nextKey(), nk: 'zip', moved: e.moved, from: e.from, to: e.to });

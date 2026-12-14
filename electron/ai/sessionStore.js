@@ -487,6 +487,17 @@ function normalizeMessage(m) {
     if (hosts) out.hosts = hosts;
     return out;
   }
+  if (m.role === 'todo') {
+    // 计划卡只服务回放：内容短、条数有限，状态白名单之外一律按待办处理
+    const todos = (Array.isArray(m.todos) ? m.todos : [])
+      .map((t) => ({
+        content: str(t && t.content, 200).trim(),
+        status: ['pending', 'in_progress', 'completed'].includes(t && t.status) ? t.status : 'pending',
+      }))
+      .filter((t) => t.content)
+      .slice(0, 12);
+    return todos.length ? { role: 'todo', todos } : null;
+  }
   if (m.role === 'think') {
     const text = str(m.text, ANSWER_CHARS).trim();
     return text ? { role: 'think', text, ms: numOrNull(m.ms) } : null;

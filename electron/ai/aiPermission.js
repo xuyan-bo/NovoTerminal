@@ -171,7 +171,8 @@ function shellPattern(command) {
   const take = ['sudo', 'env', 'nohup', 'time'].includes(words[0]) ? 3 : 2;
   const head = [words[0]];
   for (let i = 1; i < Math.min(take, words.length); i += 1) {
-    if (!/^[A-Za-z0-9_.:@-]+$/.test(words[i])) break;
+    // 参数（-la、--short）不进前缀：把选项写进模式会让「始终允许」只对带同一组选项的调用生效
+    if (words[i].startsWith('-') || !/^[A-Za-z0-9_.:@-]+$/.test(words[i])) break;
     head.push(words[i]);
   }
   return head.join(' ') + ' *';

@@ -180,12 +180,48 @@
           <!-- 一次提问不再是一座卡片：思考/命令按正文打断成若干过程段，正文始终留在时间线上 -->
           <div v-else class="turn">
             <template v-for="seg in segments(row)" :key="seg.k">
-              <div v-if="seg.t === 'say'" class="answer">
-                <ai-markdown :text="seg.node.text" /><span v-if="seg.node.typing" class="msg-ai-cursor"></span>
+              <div v-if="seg.t === 'say'" class="answer" :class="{ 'is-mid': !seg.tail }">
+                <ai-markdown :text="seg.node.text" :cursor="!!seg.node.typing && !!seg.node.text" />
               </div>
               <div v-else-if="seg.t === 'zip'" class="zip-line mono">
                 <el-icon><Scissor /></el-icon>{{ $t('ai.zipLine', { moved: seg.node.moved, from: fmtTok(seg.node.from), to: fmtTok(seg.node.to) }) }}
               </div>
+              <!-- 计划卡：模型维护的多步任务，直接平铺在时间线上，不折进过程块 -->
+              <div v-else-if="seg.t === 'todo'" class="todo-card">
+                <div class="todo-head">
+                  <span class="todo-badge"><el-icon><List /></el-icon></span>
+                  <span class="todo-title">{{ $t('ai.todoTitle') }}</span>
+                  <span class="todo-count mono">{{ todoDone(seg.node) }}/{{ (seg.node.todos || []).length }}</span>
+                </div>
+                <div class="todo-bar"><i :style="{ width: todoPct(seg.node) + '%' }"></i></div>
+                <div class="todo-rows">
+                  <div v-for="(t, ti) in seg.node.todos" :key="ti" class="todo-row" :class="'is-' + t.status">
+                    <!-- 转圈动画要挂在 el-icon 上：Element 的 .is-loading 是给它自己加的 -->
+                    <el-icon class="t-ico" :class="{ 'is-loading': t.status === 'in_progress' }">
+                      <CircleCheckFilled v-if="t.status === 'completed'" />
+                      <Loading v-else-if="t.status === 'in_progress'" />
+                      <Minus v-else />
+                    </el-icon>
+                    <span class="t-text">{{ t.content }}</span>
+                  </div>
+                </div>
+              </div>
+              <!-- 子代理入口：只留一行「机器人 + 探查 Agent | 任务」，步骤与结论点开弹窗再看，时间线不被刷满 -->
+              <button
+                v-else-if="seg.t === 'agent'"
+                type="button"
+                class="agent-row"
+                :class="'is-' + (seg.node.state || 'running')"
+                :title="$t('ai.agentOpen')"
+                @click="openAgent(seg.node)"
+              >
+                <svg-icon class="agent-ico" name="agent" :size="13" />
+                <span class="agent-name">{{ $t('ai.agentTitle') }}</span>
+                <span class="agent-sep">|</span>
+                <span class="agent-task" :title="seg.node.task">{{ agentRowText(seg.node) }}</span>
+                <el-icon v-if="seg.node.state === 'running'" class="is-loading agent-spin"><Loading /></el-icon>
+                <el-icon class="agent-arrow"><ArrowRight /></el-icon>
+              </button>
               <div v-else class="blk" :class="blkLive(row, seg) ? 'is-live' : 'is-done'">
                 <button type="button" class="turn-head" @click="toggleBlk(row, seg)">
                   <el-icon class="h-ico" :class="{ 'is-loading': blkLive(row, seg) }"><Loading v-if="blkLive(row, seg)" /><CircleCheck v-else /></el-icon>
@@ -255,10 +291,10 @@
                 </div>
               </div>
             </template>
-            <div v-if="row.live" class="turn-live">
+            <div v-if="rowLiveText(row)" class="turn-live">
               <span class="dots"><b></b><b></b><b></b></span>
-              <span class="txt">{{ row.live }}</span>
-              <span class="lbl mono">{{ elapsed(row.liveStart) }}</span>
+              <span class="txt">{{ rowLiveText(row) }}</span>
+              <span v-if="row.live && tickNow - row.liveStart > LIVE_TIMER_MS" class="lbl mono">{{ elapsed(row.liveStart) }}</span>
             </div>
             <div v-if="row.truncated" class="turn-truncated">
               <el-icon><WarningFilled /></el-icon>{{ $t(row.clipped ? 'ai.clippedTip' : 'ai.truncatedTip') }}
@@ -316,6 +352,84 @@
       </template>
     </el-dialog>
 
+    <!-- 子代理详情：从时间线上的入口点开，步骤与结论都在这里看，不占对话区 -->
+    <el-dialog v-model="agentOpen" width="880px" top="7vh" class="ai-agent" append-to-body>
+      <template #header>
+        <div class="ag-head">
+          <span class="ag-ico"><svg-icon name="agent" :size="14" /></span>
+          <span class="ag-title">{{ $t('ai.agentTitle') }}</span>
+          <span class="ag-state" :class="'is-' + (agentView ? agentView.state : 'done')">
+            {{ agentStateText(agentView || {}) }}
+          </span>
+          <span class="ag-stat mono">
+            {{ $t('ai.agentSteps', { n: (agentView && agentView.steps) || 0 }) }}<template v-if="agentView && agentView.ms"> · {{ fmtMs(agentView.ms) }}</template>
+          </span>
+        </div>
+      </template>
+      <div v-if="agentView" class="ag-body">
+        <!-- 上半：主助手交给它的任务原文 -->
+        <div class="ag-sec">{{ $t('ai.agentPromptTitle') }}</div>
+        <div class="ag-prompt">{{ agentView.task }}</div>
+        <!-- 中段：子代理自己的过程流，和主对话一样按「思考 / 正文 / 命令」铺开，不加外层包裹 -->
+        <div class="ag-sec">{{ $t('ai.agentProcessTitle') }}</div>
+        <div ref="agLogEl" class="ag-stream" @scroll.passive="onAgentScroll">
+          <template v-for="(e, ei) in agentView.entries || []" :key="ei">
+            <!-- 思考：仍在生成时展开，收尾自动折叠成一行，点开再看 -->
+            <div v-if="e.k === 'think'" class="act" :class="e.running ? 'is-think is-live' : 'is-think'">
+              <button type="button" class="act-head" @click="toggleAgentEntry(e)">
+                <el-icon class="a-ico"><MagicStick /></el-icon>
+                <span class="a-title">{{ $t(e.running ? 'ai.thinkRunning' : 'ai.thinkDone') }}</span>
+                <span class="a-stat mono">{{ agentThinkStat(e) }}</span>
+                <el-icon class="a-caret"><ArrowDown v-if="e.open" /><ArrowRight v-else /></el-icon>
+              </button>
+              <div class="fold" :class="{ 'is-open': e.open }">
+                <div class="fold-inner">
+                  <div class="act-detail"><div class="think-text mono">{{ e.text }}</div></div>
+                </div>
+              </div>
+            </div>
+            <div v-else-if="e.k === 'say'" class="ag-say">{{ e.text }}</div>
+            <!-- 步骤：复用外层的 .act 折叠结构，完成即收起成一行，点开看输出 -->
+            <div v-else class="act" :class="agentActClass(e)">
+              <button type="button" class="act-head" @click="toggleAgentEntry(e)">
+                <svg-icon v-if="!isElementIcon(stepIcon(e))" class="a-ico" :name="stepIcon(e)" :size="12" />
+                <el-icon v-else class="a-ico"><component :is="stepIcon(e)" /></el-icon>
+                <span class="a-title"><span class="a-obj mono">{{ e.label || toolName(e.tool) }}</span></span>
+                <span class="a-stat mono">{{ agentStepStat(e) }}</span>
+                <el-icon class="a-caret"><ArrowDown v-if="e.open" /><ArrowRight v-else /></el-icon>
+              </button>
+              <div class="fold" :class="{ 'is-open': e.open }">
+                <div class="fold-inner">
+                  <div class="act-detail">
+                    <div v-if="e.out" class="cmd-out mono">{{ e.out }}</div>
+                    <div v-else-if="e.state !== 'running'" class="step-note">{{ $t('ai.agentNoOutput') }}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+          <div v-if="!(agentView.entries || []).length" class="ag-empty">{{ $t('ai.agentNoSteps') }}</div>
+          <div v-if="agentView.state === 'running'" class="ag-live">
+            <el-icon class="is-loading"><Loading /></el-icon>
+            <span>{{ $t('ai.agentRunning') }}</span>
+          </div>
+        </div>
+        <!-- 结论区高度固定：没出来先占位，出来时淡入，弹窗不会突然长高 -->
+        <div class="ag-sec">{{ $t('ai.agentSummaryTitle') }}</div>
+        <div class="ag-sum">
+          <div v-if="agentView.summary" class="ag-sum-text">{{ agentView.summary }}</div>
+          <div v-else class="ag-sum-wait">
+            {{ $t(agentView.state === 'running' ? 'ai.agentSummaryWait' : 'ai.agentEmptySummary') }}
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="hist-foot">
+          <el-button @click="agentOpen = false">{{ $t('ai.histClose') }}</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
     <!-- 多机目标：复用首页监控的资产选择器（直开树形），SSH 过滤 + 分组树；选中即建连，状态由 chips 的状态点呈现 -->
     <HomeAssetPickerDialog
       :visible="targetDlg.visible"
@@ -342,13 +456,32 @@
         <span v-if="pending.hosts && pending.hosts.length > 2" class="pin-host pin-more mono">+{{ pending.hosts.length - 2 }}</span>
         <span class="pin-wait mono">{{ elapsed(pending.askedAt) }}</span>
       </div>
-      <div v-if="pending.nk === 'ask' && pending.command" class="cmd-line mono">{{ pending.command }}</div>
+      <!-- 命令类审批支持「改完再执行」：命令原文在这里可编辑，执行时以改后的版本为准 -->
+      <template v-if="pending.nk === 'ask' && (pending.command || pending.editing)">
+        <el-input
+          v-if="pending.editing"
+          v-model="pending.editCommand"
+          type="textarea"
+          :autosize="{ minRows: 2, maxRows: 6 }"
+          class="approve-edit"
+        />
+        <div v-else class="cmd-line mono">{{ pending.command }}</div>
+        <button
+          v-if="!pending.editing && pending.name === 'run_command'"
+          type="button"
+          class="link-btn"
+          @click="editApproval(pending)"
+        >{{ $t('ai.approveEdit') }}</button>
+        <button v-else-if="pending.editing" type="button" class="link-btn" @click="cancelApprovalEdit(pending)">
+          {{ $t('ai.approveEditCancel') }}
+        </button>
+      </template>
       <div v-if="pending.reason" class="step-note">{{ pending.reason }}</div>
       <div v-if="pending.nk === 'ask'" class="ask-btns">
         <el-button type="primary" size="small" @click="decide(pending, 'allow')">
-          {{ $t('ai.approveAllow') }}
+          {{ pending.editing ? $t('ai.approveRunEdited') : $t('ai.approveAllow') }}
         </el-button>
-        <el-button v-if="pending.save && pending.save.length" size="small" @click="decide(pending, 'always')">
+        <el-button v-if="pending.save && pending.save.length && !pending.editing" size="small" @click="decide(pending, 'always')">
           {{ $t('ai.approveAlways') }}
         </el-button>
         <el-button size="small" @click="decide(pending, 'deny')">
@@ -624,10 +757,12 @@ const DAY_MS = 86400000;
 const CAP_RATIO = 0.42;
 const CAP_MIN = 140;
 const TICK_MS = 200;
+/** 占位行先显示 3 秒再出秒表：几百毫秒就结束的请求跳着读数反而显得慢。 */
+const LIVE_TIMER_MS = 3000;
 /** 执行目标上限：与主进程 aiManager 的 TARGET_CAP 一致，超出部分提示分批。 */
 const TARGET_CAP = 16;
 /** 打字机节拍：流式分片整块追加会一顿一顿，这里把积压按拍匀速放出。 */
-const TYPE_TICK_MS = 22;
+const TYPE_TICK_MS = 16;
 const ATT_LIMIT = 6;
 const ATT_ERROR_KEYS = {
   AI_ATTACH_TOO_LARGE: 'ai.attTooLarge',
@@ -637,8 +772,11 @@ const ATT_ERROR_KEYS = {
 /** 没有命令行可显示的工具，过程行头部用本地化工具名。 */
 const TOOL_LABELS = {
   run_command: 'ai.toolRunCmd',
+  wait: 'ai.toolWait',
+  cancel: 'ai.toolCancel',
   read_terminal_screen: 'ai.toolReadScreen',
   read_file: 'ai.toolReadFile',
+  grep: 'ai.toolGrep',
   write_file: 'ai.toolWriteFile',
   edit_file: 'ai.toolEditFile',
   web_search: 'ai.toolWebSearch',
@@ -652,8 +790,11 @@ const TOOL_LABELS = {
  * 新工具与 TOOL_LABELS 各加一条。选型注意：Cpu/Monitor 这类底部带引脚/底座的字形视觉重心偏上，与文字对不齐。 */
 const TOOL_ICONS = {
   run_command: 'terminal',
+  wait: 'Timer',
+  cancel: 'CircleClose',
   read_terminal_screen: 'View',
   read_file: 'Document',
+  grep: 'Search',
   write_file: 'DocumentAdd',
   edit_file: 'EditPen',
   web_search: 'Search',
@@ -721,6 +862,11 @@ export default {
       permissions: AI_PERMISSIONS,
       /** 历史会话弹框：列表来自磁盘上的会话记录，当前会话未归档时以「live」虚拟行插在最前。 */
       historyOpen: false,
+      /** 子代理详情弹窗：持的是时间线上那个节点本身，运行中打开也能跟着更新 */
+      agentOpen: false,
+      agentView: null,
+      /** 子代理过程流是否贴着底部：用户往上翻时不再自动跟滚 */
+      agFollow: true,
       historyLoading: false,
       historyRows: [],
       /** 正在后台运行的已归档会话 id（转圈图标） */
@@ -1340,6 +1486,15 @@ export default {
             ms: null, hosts: n.hosts || null, open: false });
         } else if (n.nk === 'zip') {
           out.push({ key: nextKey(), nk: 'zip', moved: n.moved, from: n.from, to: n.to });
+        } else if (n.nk === 'todo') {
+          out.push({ key: nextKey(), nk: 'todo', todos: n.todos || [] });
+        } else if (n.nk === 'agent') {
+          out.push({
+            key: nextKey(), nk: 'agent', agentId: n.agentId || '', task: n.task || '', steps: n.steps || 0,
+            entries: Array.isArray(n.entries) ? n.entries.map((e) => (e.k === 'say' ? e : { ...e, open: false, running: false })) : [],
+            state: n.state === 'running' ? 'running' : (n.state || 'done'),
+            summary: n.summary || '', startedAt: 0, ms: n.ms || null,
+          });
         }
       }
       return out;
@@ -1403,6 +1558,19 @@ export default {
       turn.liveStart = Date.now();
     },
 
+    /** 占位行文案：整轮在跑但眼下没有任何东西在长（比如首片还没到、正在规划下一步），也要有处理中的动画 */
+    rowLiveText(row) {
+      if (row.live) return row.live;
+      if (!row.running) return '';
+      // 「在长」按最近 600ms 内有没有新分片算：模型停下来规划工具调用时，占位动画就该补上来
+      const fresh = (n) => this.tickNow - (n.lastAt || 0) < 600;
+      const streaming = (row.nodes || []).some((n) => (n.nk === 'say' && n.typing && n.text && fresh(n))
+        || (n.nk === 'think' && n.running && fresh(n))
+        || (n.nk === 'cmd' && n.state === 'running')
+        || (n.nk === 'agent' && n.state === 'running'));
+      return streaming ? '' : this.$t('ai.liveIdle');
+    },
+
     /** 打字机平滑层：流式分片先进积压，按拍匀速放出——积压越多吐得越快，尾段保持逐字节奏。 */
     type(node, text) {
       if (!text) return;
@@ -1412,13 +1580,16 @@ export default {
     typeTick() {
       for (const [node, pending] of this._typeBufs) {
         if (!pending) { this._typeBufs.delete(node); continue; }
-        // 积压越大步长越大（约 0.6s 追平当前积压），低于 15 字时退回逐字
-        const step = pending.length > 15 ? Math.max(2, Math.ceil(pending.length / 28)) : 1;
+        // 一拍至少一个字；积压多时按比例追（约 0.22s 追平），但单拍最多 8 字，
+        // 回得再快也是「打字」而不是整段糊上去；回得慢自然就慢。
+        const step = pending.length > 12 ? Math.min(8, Math.max(2, Math.ceil(pending.length / 14))) : 1;
         node.text += pending.slice(0, step);
         this._typeBufs.set(node, pending.slice(step));
         if (node.nk === 'think' && node.running) this.scrollThink();
       }
       this.stick();
+      // 子代理弹窗里的文字也在走这台打字机，跟着一起贴底
+      if (this.agentOpen && this.agFollow) this.scrollAgentLog();
       if (![...this._typeBufs.values()].some(Boolean)) this.stopTypewriter();
     },
     stopTypewriter() {
@@ -1474,6 +1645,110 @@ export default {
         this.stick();
         return;
       }
+      if (ev.type === 'todo') {
+        const turn = this.turnOf(ev);
+        this.endThink(turn);
+        this.closeSay(turn);
+        // 同一条提问下只保留一张计划卡：一轮里模型可能多次更新计划，
+        // 而回合行可能因为 turnId 变化被拆开，所以按「最近一次提问之后」整段去找
+        let blockFrom = 0;
+        for (let i = this.items.length - 1; i >= 0; i -= 1) {
+          if (this.items[i].kind !== 'turn') { blockFrom = i + 1; break; }
+        }
+        let plan = null;
+        for (const row of this.items.slice(blockFrom)) {
+          for (const n of row.nodes || []) if (n.nk === 'todo') plan = n;
+        }
+        if (plan) plan.todos = ev.todos || [];
+        else turn.nodes.push({ key: nextKey(), nk: 'todo', todos: ev.todos || [] });
+        this.stick();
+        return;
+      }
+      if (ev.type === 'agent') {
+        const turn = this.turnOf(ev);
+        this.endThink(turn);
+        this.closeSay(turn);
+        // 一个子代理一张卡：按 agentId 定位，并行派出的多个探查各自独立展示
+        const same = ev.agentId
+          ? turn.nodes.filter((n) => n.nk === 'agent' && n.agentId === ev.agentId).pop()
+          : turn.nodes.filter((n) => n.nk === 'agent' && n.state === 'running').pop();
+        let node = same;
+        if (!node) {
+          node = {
+            key: nextKey(), nk: 'agent', agentId: ev.agentId || '', task: ev.task || '',
+            steps: 0, entries: [], state: 'running', summary: '', startedAt: Date.now(), ms: null,
+          };
+          turn.nodes.push(node);
+          // 后面要往 entries 里打字，必须持有数组里的响应式代理
+          node = turn.nodes[turn.nodes.length - 1];
+        }
+        if (ev.task) node.task = ev.task;
+        if (Number.isFinite(ev.steps)) node.steps = ev.steps;
+        // 思考段落收尾：折叠成一行，记下耗时——和外层思考块同一套表现
+        const closeThinks = () => {
+          for (const e of node.entries) {
+            if (e.k === 'think' && e.running) {
+              e.running = false;
+              e.ms = e.startedAt ? Date.now() - e.startedAt : 0;
+              e.open = false;
+            }
+          }
+        };
+        // 过程流与主对话同一套积木：思考、正文按增量拼段，命令行一条一条追加，输出跟在后面。
+        // 增量统一过打字机，模型分片大小不一时不会一跳一跳。
+        if (ev.state === 'think' || ev.state === 'say') {
+          const last = node.entries[node.entries.length - 1];
+          if (last && last.k === ev.state && !last.closed) {
+            this.type(last, ev.text || '');
+          } else {
+            closeThinks();
+            const entry = { k: ev.state, text: '', closed: false };
+            if (ev.state === 'think') Object.assign(entry, { running: true, startedAt: Date.now(), ms: null, open: true });
+            node.entries.push(entry);
+            if (node.entries.length > 300) node.entries.shift();
+            // 必须拿数组里那个响应式代理去喂打字机：直接改原始对象不会触发重渲染，文字就不会逐字出
+            this.type(node.entries[node.entries.length - 1], ev.text || '');
+          }
+        } else if (ev.state === 'step') {
+          closeThinks();
+          const last = node.entries[node.entries.length - 1];
+          if (last) last.closed = true;
+          // 步骤一律默认收起：过程流里只有思考会自己展开，这样内容高度不会一步一抖
+          node.entries.push({
+            k: 'step', tool: ev.tool || '', label: ev.label || '', out: '', failed: false,
+            elapsed: null, exitCode: null, state: 'running', open: false,
+          });
+          if (node.entries.length > 300) node.entries.shift();
+        } else if (ev.state === 'stepOut') {
+          const last = node.entries[node.entries.length - 1];
+          if (last && last.k === 'step') {
+            last.out = ev.out || '';
+            last.failed = !!ev.failed;
+            last.elapsed = Number.isFinite(ev.elapsed) ? ev.elapsed : null;
+            last.exitCode = Number.isInteger(ev.exitCode) ? ev.exitCode : null;
+            last.state = ev.done === 'failed' ? 'failed' : 'done';
+            last.open = false;
+          }
+        } else if (ev.state === 'done') {
+          closeThinks();
+          // 末轮正文已经作为结论单独展示，过程流里把同一段去掉
+          if (ev.dropTailSay) {
+            const last = node.entries[node.entries.length - 1];
+            if (last && last.k === 'say') {
+              this._typeBufs.delete(last);
+              node.entries.pop();
+            }
+          }
+          node.state = ev.canceled ? 'canceled' : ev.failed ? 'failed' : 'done';
+          node.summary = ev.summary || '';
+          node.ms = Number.isFinite(ev.ms) ? ev.ms : (Date.now() - node.startedAt);
+        }
+        // 只有自己贴着底、且这一轮还在跑时才跟随；用户往上翻看历史时不再被拽回去
+        if (this.agentOpen && this.agFollow && node.state === 'running') this.scrollAgentLog();
+        this.busy(turn, ev.state === 'done' ? this.$t('ai.liveNext') : this.$t('ai.agentRunning'));
+        this.stick();
+        return;
+      }
       if (ev.type === 'context') {
         this.ctx = { window: ev.window, used: ev.used, pct: ev.pct, parts: ev.parts || null, reserve: ev.reserve || 0 };
         return;
@@ -1493,13 +1768,16 @@ export default {
         // 同一段正文要一直并在一行里追加：中间插进来的思考不能把答复切成两行。
         // 命令/审批用 closeSay 收掉真正的段落边界，边界之后的正文另起一行留在时间线上。
         const say = turn.nodes.filter((n) => n.nk === 'say' && n.typing).pop();
-        if (say) this.type(say, ev.text || '');
-        else {
+        if (say) {
+          say.lastAt = Date.now();
+          this.type(say, ev.text || '');
+        } else {
           // 新起一段正文时首片内容也要进去：以前建完空节点就把这一片丢了，切回会话后
           // 首段正文会少开头（非流式网关只有一片时整段答复都看不到）
-          const node = { key: nextKey(), nk: 'say', text: '', typing: true };
+          const node = { key: nextKey(), nk: 'say', text: '', typing: true, lastAt: Date.now() };
           turn.nodes.push(node);
-          this.type(node, ev.text || '');
+          // 打字机必须拿数组里的响应式代理：直接改刚 push 的原始对象不会触发重渲染，首段正文就不会逐字出
+          this.type(turn.nodes[turn.nodes.length - 1], ev.text || '');
         }
         this.stick();
         return;
@@ -1519,9 +1797,11 @@ export default {
         }
         let node = turn.nodes[turn.nodes.length - 1];
         if (!node || node.nk !== 'think' || !node.running) {
-          node = { key: nextKey(), nk: 'think', text: '', ms: null, running: true, startedAt: Date.now(), open: true };
+          node = { key: nextKey(), nk: 'think', text: '', ms: null, running: true, startedAt: Date.now(), open: true, lastAt: Date.now() };
           turn.nodes.push(node);
+          node = turn.nodes[turn.nodes.length - 1];
         }
+        node.lastAt = Date.now();
         this.type(node, ev.text || '');
         this.stick();
         this.scrollThink();
@@ -2117,6 +2397,8 @@ export default {
       if (h.state === 'stopped') return t('ai.stateStopped');
       if (h.state === 'failed') return t('ai.hostFailed');
       if (h.state === 'denied') return t('ai.decided.deny');
+      // 超时转后台的那台还没结束：既不是成功也没有退出码，别让它显示成「完成」
+      if (h.state === 'background') return t('ai.stateBackground');
       // 还没有退出码（执行中占位、或连接失败没走到命令）时不编造 exit ?
       if (h.exitCode == null) return h.state === 'done' ? '' : t('ai.stateRunning');
       return 'exit ' + h.exitCode;
@@ -2689,6 +2971,10 @@ export default {
       this.newLiveScope();
       this.queued = [];
       this.ctx = { ...EMPTY_CTX };
+      // 新会话自己没在跑：不清掉会把上一场会话的忙状态带过来，发送时被误排进队列
+      this.running = false;
+      this.agentOpen = false;
+      this.agentView = null;
       this.refreshContext();
     },
 
@@ -3095,17 +3381,134 @@ export default {
     },
 
     async decide(node, decision) {
+      // 编辑态下点「执行修改后的命令」：把改后的命令一起发回主进程，实际执行以它为准
+      const edited = decision === 'allow' && node.editing && typeof node.editCommand === 'string'
+        ? node.editCommand.trim()
+        : '';
       node.decided = decision;
       if (!api.aiApprove) return;
       try {
-        const r = unwrap(await api.aiApprove({ sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, decision }));
+        const payload = { sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, decision };
+        if (edited && edited !== node.command) payload.command = edited;
+        const r = unwrap(await api.aiApprove(payload));
         // stale 说明主进程早已把这条审批结掉（整轮被停止或会话结束）。把卡片恢复成可点只会永远点不动，
         // 所以按「未执行」收场，命令本身确定没有跑过。
         if (r && r.ok === false) node.decided = 'canceled';
+        // 主进程以改后的命令为准：卡片跟着显示真正执行的那一条
+        else if (payload.command) node.command = payload.command;
+        // 允许、拒绝、过期都一样：编辑态收掉，卡片回到结论态
+        node.editing = false;
+        node.editCommand = '';
       } catch (e) {
         node.decided = '';
         this.error = { code: e.code || 'AI_REQUEST', message: e.message };
       }
+    },
+
+    /** 审批卡进入编辑态：把命令原文带出来，改完点「执行修改后的命令」才发回主进程。 */
+    editApproval(node) {
+      node.editCommand = node.command || '';
+      node.editing = true;
+    },
+
+    cancelApprovalEdit(node) {
+      node.editing = false;
+      node.editCommand = '';
+    },
+
+    /** 计划卡的完成计数：已完成 / 总数。 */
+    todoDone(node) {
+      return (node.todos || []).filter((t) => t.status === 'completed').length;
+    },
+
+    /** 计划完成度：进度条按百分比走，全空时是 0。 */
+    todoPct(node) {
+      const total = (node.todos || []).length;
+      return total ? Math.round((this.todoDone(node) / total) * 100) : 0;
+    },
+
+    /** 子代理卡片的状态文字：运行中 / 已交回结论 / 已停止 / 失败。 */
+    agentStateText(node) {
+      if (node.state === 'running') return this.$t('ai.agentRunning');
+      if (node.state === 'canceled') return this.$t('ai.agentCanceled');
+      if (node.state === 'failed') return this.$t('ai.agentFailed');
+      return this.$t('ai.agentDone');
+    },
+
+    /** 子代理步骤耗时：模板只能取实例成员，模块里的 fmtS 要包一层 */
+    fmtMs(ms) {
+      return fmtS(ms);
+    },
+
+    toggleAgentEntry(entry) {
+      entry.open = !entry.open;
+      if (entry.open) this.scrollAgentLog();
+    },
+
+    /** 步骤行沿用外层过程块的状态类名：运行中、完成、失败 */
+    agentActClass(entry) {
+      if (entry.state === 'running') return 'is-live';
+      return entry.failed ? 'is-deny' : 'is-ok';
+    },
+
+    /** 步骤右侧统计复用命令卡那套口径（耗时、退出码、失败） */
+    agentStepStat(entry) {
+      return this.nodeStat({
+        nk: 'cmd',
+        state: entry.state === 'running' ? 'running' : (entry.failed ? 'failed' : 'done'),
+        exitCode: entry.exitCode,
+        ms: entry.elapsed,
+      });
+    },
+
+    /** 思考行右侧：生成中显示计时，结束后显示耗时 */
+    agentThinkStat(entry) {
+      return this.nodeStat({ nk: 'think', running: !!entry.running, startedAt: entry.startedAt, ms: entry.ms });
+    },
+
+    /** 入口行右侧：跑着时实时报它在做什么，结束后报状态 */
+    agentRowText(node) {
+      if (node.state === 'running') {
+        const steps = (node.entries || []).filter((e) => e.k === 'step');
+        const cur = steps[steps.length - 1];
+        if (!cur) return node.task || this.$t('ai.agentRunning');
+        // 正在跑这一步就报命令原文；这步跑完、还没发下一条时报「正在规划下一步」
+        return cur.state === 'running'
+          ? (cur.label || this.toolName(cur.tool))
+          : this.$t('ai.agentPlanning');
+      }
+      if (node.state === 'failed') return this.$t('ai.agentFailed');
+      if (node.state === 'canceled') return this.$t('ai.agentCanceled');
+      return this.$t('ai.agentFinished');
+    },
+
+    /** 打开子代理详情：直接引用节点，弹窗里能实时看到它继续跑步骤 */
+    openAgent(node) {
+      this.agentView = node;
+      this.agentOpen = true;
+      // 跑着的从底部开始跟；已经结束的从头看，别一打开就被拽到最后
+      this.agFollow = node.state === 'running';
+      if (this.agFollow) this.scrollAgentLog();
+    },
+
+    /** 过程流是否贴底：滚轮往上翻就停止跟随，避免一边看一边被拽回去 */
+    onAgentScroll(ev) {
+      const el = ev.target;
+      if (!el) return;
+      this.agFollow = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    },
+
+    /** 子代理过程流跟着最新内容滚：运行中打开弹窗也不用一直手动往下拖 */
+    scrollAgentLog() {
+      this.$nextTick(() => {
+        const el = this.$refs.agLogEl;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    },
+
+    /** 子代理步骤的图标沿用过程行那一套，缺省用搜索图标。 */
+    stepIcon(step) {
+      return TOOL_ICONS[step && step.tool] || 'Search';
     },
 
     /** 反问的答复同样走 ai:approve，只是 decision 换成选中的那一项文本；不选就什么都不发。 */
@@ -3593,14 +3996,6 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
 .msg-atts.is-steer { display: flex; margin-top: 4px; }
 .steer-att { display: inline-flex; align-items: center; gap: 3px; max-width: 180px; font-size: calc(11px * var(--fs-scale)); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steer-att .el-icon { flex: none; }
-.msg-ai-cursor {
-  display: inline-block;
-  width: 6px;
-  height: 12px;
-  background: var(--accent);
-  vertical-align: -1px;
-  animation: ai-blink 1s steps(1) infinite;
-}
 @keyframes ai-blink { 50% { opacity: 0; } }
 /* 一次提问 = 一个逻辑回合，但视觉上不是一座卡片：正文平铺在时间线上，过程按段折叠并缩进在左侧细线里 */
 .turn {
@@ -3728,6 +4123,191 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
   color: var(--text-3);
 }
 .zip-line .el-icon { font-size: calc(12px * var(--fs-scale)); color: var(--accent); }
+/* 计划卡：标题 + 进度条 + 状态行；进行中的一步带流光，让「它正在做」看得见 */
+.todo-card {
+  margin: 4px 0 8px;
+  padding: 9px 11px 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-radius: 8px;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--bg-panel) 92%, transparent),
+    color-mix(in srgb, var(--bg-panel) 68%, transparent));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+.todo-head { display: flex; align-items: center; gap: 7px; }
+.todo-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; flex: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+}
+.todo-title { font-size: calc(12px * var(--fs-scale)); font-weight: 600; color: var(--text); }
+.todo-count {
+  margin-left: auto; padding: 0 6px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg-app);
+  font-size: calc(10px * var(--fs-scale)); color: var(--text-3);
+}
+.todo-bar {
+  height: 3px; margin: 8px 0 6px;
+  border-radius: 2px; overflow: hidden;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
+}
+.todo-bar i {
+  display: block; height: 100%; border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 45%, var(--success)));
+  transition: width 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.todo-rows { display: flex; flex-direction: column; gap: 1px; }
+.todo-row {
+  display: flex; align-items: flex-start; gap: 7px;
+  padding: 3px 4px; border-radius: 5px;
+  font-size: calc(12px * var(--fs-scale));
+  color: var(--text-2);
+  line-height: 1.55;
+  animation: card-row-in 0.22s ease both;
+}
+.todo-row .t-ico { flex: none; margin-top: 1px; font-size: calc(13px * var(--fs-scale)); color: var(--text-3); }
+/* 进行中的一步：不做整行底色，只让文字里扫过一道蓝光，和命令执行时的提示同一路数 */
+.todo-row.is-in_progress { color: var(--text); }
+.todo-row.is-in_progress .t-text {
+  background-image: linear-gradient(100deg,
+    var(--text) 30%,
+    var(--accent) 46%,
+    color-mix(in srgb, var(--accent) 55%, var(--text)) 52%,
+    var(--text) 68%);
+  background-size: 260% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: todo-shine 2.6s linear infinite;
+}
+.todo-row.is-in_progress .t-ico { color: var(--accent); }
+.todo-row.is-completed { color: var(--text-3); }
+.todo-row.is-completed .t-text {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-3) 60%, transparent);
+}
+.todo-row.is-completed .t-ico { color: var(--success); }
+
+/* 子代理入口：一行「机器人 + 探查 Agent | 任务 ›」，细节都收进弹窗，时间线保持清爽 */
+.agent-row {
+  display: flex; align-items: center; gap: 7px;
+  width: 100%; margin: 2px 0 5px; padding: 5px 8px;
+  border: 1px solid transparent; border-radius: 7px;
+  background: transparent;
+  font-family: inherit;
+  font-size: calc(12px * var(--fs-scale));
+  color: inherit;
+  text-align: left; cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.agent-row:hover {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 20%, var(--border));
+}
+.agent-row .agent-ico { flex: none; color: var(--text-2); }
+.agent-row .agent-name { flex: none; font-weight: 600; color: var(--text); }
+.agent-row .agent-sep { flex: none; color: color-mix(in srgb, var(--text-3) 70%, transparent); }
+.agent-row .agent-task {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-3);
+}
+.agent-row .agent-spin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--accent); }
+.agent-row .agent-arrow { flex: none; font-size: calc(10px * var(--fs-scale)); color: var(--text-3); }
+.agent-row.is-running .agent-ico { color: var(--accent); }
+.agent-row.is-done .agent-ico { color: var(--success); }
+.agent-row.is-failed .agent-ico { color: var(--danger); }
+.agent-row.is-canceled .agent-ico { color: var(--text-3); }
+
+/* 子代理弹窗：任务、逐步动作、交回的结论三段，运行中点开也跟着刷新 */
+.ag-head { display: flex; align-items: center; gap: 8px; }
+.ag-ico {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; flex: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.ag-title { font-size: calc(13px * var(--fs-scale)); font-weight: 600; color: var(--text); }
+.ag-state {
+  padding: 0 6px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg-app);
+  font-size: calc(10px * var(--fs-scale)); color: var(--text-3);
+}
+.ag-state.is-running { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); color: var(--accent); }
+.ag-state.is-done { color: var(--success); }
+.ag-stat { margin-left: auto; font-size: calc(10px * var(--fs-scale)); color: var(--text-3); }
+.ag-body { display: flex; flex-direction: column; gap: 6px; height: min(74vh, 700px); }
+.ag-sec { flex: none; font-size: calc(11px * var(--fs-scale)); font-weight: 600; color: var(--text-3); }
+.ag-prompt {
+  flex: none; height: 120px; overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-panel) 70%, transparent);
+  font-size: calc(12px * var(--fs-scale)); color: var(--text-2);
+  line-height: 1.7; white-space: pre-wrap;
+}
+/* 过程流：固定占满中间剩余高度，内容再长也在内部滚，弹窗本身不跳 */
+.ag-stream {
+  flex: 1 1 auto; min-height: 0; overflow: auto;
+  padding: 2px 2px 2px 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.ag-say {
+  padding: 1px 2px;
+  font-size: calc(12px * var(--fs-scale));
+  color: var(--text-2);
+  line-height: 1.7; white-space: pre-wrap;
+  animation: card-row-in 0.18s ease both;
+}
+/* 复用外层 .act：折叠体、箭头、输出块都走同一套样式，这里只压掉外层留的左边距 */
+.ag-stream .act { animation: none; }
+.ag-stream .act-head { padding-left: 0; }
+.ag-stream .act-detail { margin: 1px 0 3px 20px; }
+.ag-stream .cmd-out { max-height: 200px; }
+.ag-stream .think-text { max-height: 220px; }
+.ag-empty { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
+.ag-live {
+  display: flex; align-items: center; gap: 6px;
+  padding-left: 2px;
+  font-size: calc(11px * var(--fs-scale)); color: var(--accent);
+}
+.ag-sum {
+  flex: none; height: 168px; overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 7px;
+  background: var(--bg-app);
+  font-size: calc(12px * var(--fs-scale)); color: var(--text-2);
+  line-height: 1.75; white-space: pre-wrap;
+}
+/* 结论出现时淡入，而不是「啪」地插进来 */
+.ag-sum-text { animation: card-row-in 0.28s ease both; }
+.ag-sum-wait { color: var(--text-3); font-size: calc(11px * var(--fs-scale)); }
+@keyframes card-row-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes todo-shine {
+  0% { background-position: 120% 0; }
+  100% { background-position: -60% 0; }
+}
+.approve-edit { margin: 2px 0 4px; }
+.approve-edit :deep(.el-textarea__inner) {
+  font-family: var(--mono, monospace);
+  font-size: calc(11px * var(--fs-scale));
+}
+.link-btn {
+  padding: 0; margin: 0 0 4px;
+  border: 0; background: none; cursor: pointer;
+  font-size: calc(11px * var(--fs-scale));
+  color: var(--accent);
+}
+.link-btn:hover { text-decoration: underline; }
 .step-note { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); line-height: 1.6; }
 .step-note.is-center { text-align: center; }
 .xfer { margin: 6px 0 2px; }
@@ -3759,6 +4339,8 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
 .turn-usage { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); text-align: right; padding-top: 2px; }
 /* 正文：无气泡无卡片，纯排版；字号行高由 .ai-item + markdown 样式共同决定 */
 .answer { color: var(--text); font-size: calc(13px * var(--fs-scale)); line-height: 1.85; }
+/* 被后续过程打断的正文只是过程交代，压成次要层级，让最后那段结论保持视觉主位 */
+.answer.is-mid { color: var(--text-2); font-size: calc(12.5px * var(--fs-scale)); line-height: 1.75; }
 .ask-btns { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; }
 /* Element Plus 默认给相邻按钮再加 12px 左边距，和这里的 gap 叠成一道大缝 */
 .ask-btns :deep(.el-button + .el-button) { margin-left: 0; }
@@ -3868,6 +4450,7 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
 .h-dot.done { background: var(--success); }
 .h-dot.failed { background: var(--danger); }
 .h-dot.stopped { background: var(--warning); }
+.h-dot.background { background: var(--accent); }
 .h-name { color: var(--text); }
 .h-stat { margin-left: auto; color: var(--text-3); }
 .ai-input { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--bg-panel); padding: 7px 9px 9px; }
