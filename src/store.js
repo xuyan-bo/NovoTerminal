@@ -697,6 +697,18 @@ function findRegion(node, id) {
   return findRegion(node.a, id) || findRegion(node.b, id);
 }
 
+/** 固定页签（首页 / AI 工作台）恒在左上角第一个区域：既不能被拖走，也不能被分出去。 */
+function isFixedTab(tabId) {
+  const tab = findTab(tabId);
+  return !!tab && !tab.closable;
+}
+
+/** 区域里是否住着固定页签：这样的区域必须留在左上角，拖它左/上边缘时新区域只能落在另一侧。 */
+export function regionHasFixedTab(regionId) {
+  const g = store.layout && findRegion(store.layout, regionId);
+  return !!g && g.tabs.some((id) => isFixedTab(id));
+}
+
 function regionOfTab(node, tabId) {
   if (!node) return null;
   if (node.type === 'group') return node.tabs.indexOf(tabId) >= 0 ? node : null;
@@ -840,6 +852,7 @@ export function layoutMainRegionId() {
 /** 栏内落位或跨区移入；beforeTabId 为空表示放到末尾。 */
 export function layoutMoveTab(tabId, toRegionId, beforeTabId) {
   if (!store.layout) return;
+  if (isFixedTab(tabId)) return;
   handoverAllLive();
   const from = regionOfTab(store.layout, tabId);
   const target = findRegion(store.layout, toRegionId);
@@ -863,6 +876,7 @@ export function layoutMoveTab(tabId, toRegionId, beforeTabId) {
 /** 四边落点：目标区域按方向对半分，被拖页签住进新区域。 */
 export function layoutSplitTab(tabId, regionId, zone) {
   if (!store.layout) return;
+  if (isFixedTab(tabId)) return;
   handoverAllLive();
   const from = regionOfTab(store.layout, tabId);
   if (from && from.id === regionId && from.tabs.length === 1) return;
@@ -875,7 +889,8 @@ export function layoutSplitTab(tabId, regionId, zone) {
   if (!target) return;
   const ng = newRegion([tabId], tabId);
   const dir = zone === 'left' || zone === 'right' ? 'row' : 'col';
-  const first = zone === 'left' || zone === 'top';
+  // 含固定页签的区域恒在左上角：拖它的左/上边缘时，新区域只能落在它的右侧/下方。
+  const first = !regionHasFixedTab(regionId) && (zone === 'left' || zone === 'top');
   const piece = { type: 'split', dir, ratio: 0.5, a: first ? ng : target, b: first ? target : ng };
   const repl = (node) => {
     if (node.type === 'group' && node.id === regionId) return piece;

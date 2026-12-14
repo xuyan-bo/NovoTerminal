@@ -65,7 +65,7 @@ import UpdateDialog from './components/dialogs/UpdateDialog.vue';
 import SshAuthDialog from './components/dialogs/SshAuthDialog.vue';
 import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from './store';
 import { t, applySettings, elementLocale } from './i18n';
-import { applyAppearance } from './lib/appearance';
+import { applyAppearance, reapplyAppearance, watchSystemTheme } from './lib/appearance';
 import { installShortcuts } from './lib/shortcuts';
 
 const MIN_SIDEBAR_W = 180;
@@ -222,19 +222,13 @@ export default {
       });
     // 更新进度由主进程广播，三个窗口都收：弹窗可能开在任一个窗口里
     this._offUpdate = bindUpdateEvents();
-    if (window.matchMedia) {
-      const mq = window.matchMedia('(prefers-color-scheme: light)');
-      const onChange = () => {
-        const th = (store.snapshot.settings || {}).theme;
-        if (th !== 'system') return;
-        applySettings({ ...store.snapshot.settings, theme: 'system' });
-        // 主题类写在 DOM 上，跟随系统换肤不经过 store 刷新，界面靠这个 tick 重取颜色
-        store.themeTick++;
-      };
-      if (mq.addEventListener) mq.addEventListener('change', onChange);
-      this._mq = mq;
-      this._mqHandler = onChange;
-    }
+    // 系统明暗翻转：从「深色」切到「跟随系统」时，要等主进程改完 nativeTheme.themeSource
+    // 这一刻才真正跟随系统，所以外观必须在这里按新明暗重贴一遍（未保存的预览也保持）。
+    this._offSystemTheme = watchSystemTheme(() => {
+      reapplyAppearance();
+      // 主题类写在 DOM 上，跟随系统换肤不经过 store 刷新，界面靠这个 tick 重取颜色
+      store.themeTick++;
+    });
   },
   beforeUnmount() {
     if (this._onHash) window.removeEventListener('hashchange', this._onHash);
@@ -248,9 +242,7 @@ export default {
     if (this._offStore) this._offStore();
     if (this._offTheme) this._offTheme();
     if (this._offUpdate) this._offUpdate();
-    if (this._mq && this._mqHandler && this._mq.removeEventListener) {
-      this._mq.removeEventListener('change', this._mqHandler);
-    }
+    if (this._offSystemTheme) this._offSystemTheme();
   },
   methods: {
     /** Drag the divider between the asset tree and the right pane */

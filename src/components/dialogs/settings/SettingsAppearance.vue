@@ -98,9 +98,15 @@
         :class="{ on: bgPreset === 'custom' }"
         @click="$emit('bg-custom-select')"
       >
-        <span class="swatch" :style="{ background: bgCustom || '#151b23' }" @click.stop>
+        <!-- 自定义只让用户挑一个底色，面板/悬浮层的对照色由底色算出来，色块与预设同构（左底右面板） -->
+        <span
+          class="swatch"
+          :style="{ background: customBgSwatch.bgApp, borderColor: customBgSwatch.border }"
+          @click.stop
+        >
+          <span class="swatch-inner" :style="{ background: customBgSwatch.bgPanel }"></span>
           <el-color-picker
-            :model-value="bgCustom || '#151b23'"
+            :model-value="customBgSwatch.bgApp"
             size="small"
             :predefine="bgCustomPredefine"
             @update:model-value="$emit('update:bg-custom', $event)"
@@ -211,7 +217,7 @@
 <script>
 import { api, unwrap, store, connectionErrorMessage } from '../../../store';
 import { t } from '../../../i18n';
-import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc } from '../../../lib/appearance';
+import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset } from '../../../lib/appearance';
 import {
   UI_FONTS,
   TERMINAL_THEMES,
@@ -292,6 +298,10 @@ export default {
     /** 背景图预览地址：走 novo-bg 协议，和界面里实际使用的地址完全一致 */
     bgImageSrc() {
       return backgroundImageSrc(this.bgImage);
+    },
+    /** 自定义底色的完整色阶：面板/悬浮层/描边都由这一个色算出来，色块与预设一样显示深浅两半 */
+    customBgSwatch() {
+      return buildCustomPreset(this.bgCustom || '#151b23');
     },
   },
   watch: {
@@ -442,6 +452,7 @@ export default {
   color: var(--accent);
 }
 .swatch {
+  position: relative;
   display: block;
   width: 100%;
   height: 26px;
@@ -450,11 +461,13 @@ export default {
   box-shadow: var(--shadow-1);
   overflow: hidden;
 }
+/* 右半是面板色，与左半的底色构成一组深浅对照；绝对定位才能在自定义格里和取色器叠在一起 */
 .swatch-inner {
-  display: block;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
   width: 55%;
-  height: 100%;
-  margin-left: 45%;
 }
 .swatch-name { line-height: 1.2; white-space: nowrap; }
 /* 自定义色块：整格可点选「自定义」，颜色条本身是取色器触发区 */
@@ -465,8 +478,11 @@ export default {
   align-items: center;
   justify-content: center;
 }
-/* el-color-picker 默认只有 24px，撑满整条颜色条才能点哪儿都弹取色面板 */
+/* el-color-picker 默认只有 24px，撑满整条颜色条才能点哪儿都弹取色面板。
+   面板色是绝对定位的一层，触发区必须叠在它上面，否则图标会被盖住 */
 .swatch-cell-custom :deep(.el-color-picker) {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;

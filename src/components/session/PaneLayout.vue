@@ -73,6 +73,7 @@ import {
   layoutSplitTab,
   layoutMainRegionId,
   reportRegionOrder,
+  regionHasFixedTab,
   hostedInGroup,
 } from '../../store';
 import { t } from '../../i18n';
@@ -263,11 +264,17 @@ export default {
     zoneFor(event, rect) {
       const x = (event.clientX - rect.left) / rect.width;
       const y = (event.clientY - rect.top) / rect.height;
-      if (x < 0.3 && y > 0.25 && y < 0.75) return 'left';
-      if (x > 0.7 && y > 0.25 && y < 0.75) return 'right';
-      if (y < 0.3 && x <= 0.7) return 'top';
-      if (y > 0.7 && x >= 0.3) return 'bottom';
+      if (x < 0.3 && y > 0.25 && y < 0.75) return this.splitZone('left');
+      if (x > 0.7 && y > 0.25 && y < 0.75) return this.splitZone('right');
+      if (y < 0.3 && x <= 0.7) return this.splitZone('top');
+      if (y > 0.7 && x >= 0.3) return this.splitZone('bottom');
       return 'center';
+    },
+    /** 含固定页签的区域恒在左上角：左/上落点实际会分到右侧/下方，提示跟着落点走，松手才不会跳位。 */
+    splitZone(zone) {
+      if (zone === 'left' && regionHasFixedTab(this.node.id)) return 'right';
+      if (zone === 'top' && regionHasFixedTab(this.node.id)) return 'bottom';
+      return zone;
     },
 
     /* ---- 拖出窗口的幽灵预览：仅根实例监听文档级 dragover ---- */

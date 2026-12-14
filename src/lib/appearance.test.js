@@ -12,6 +12,7 @@ import {
   hexToRgb,
   hexToRgba,
   mixHex,
+  reapplyAppearance,
 } from './appearance';
 
 const HEX6 = /^#[0-9a-f]{6}$/;
@@ -185,5 +186,17 @@ describe('applyAppearance', () => {
     applyAppearance({ theme: 'dark', fontSize: 'huge' });
     expect(fallback.vars.get('--fs-scale')).toBe('1');
     expect(fallback.vars.get('--fs-weight')).toBe('400');
+  });
+
+  it('系统明暗翻转后按最近一次设置重贴，跟随系统的背景换成同明暗预设', () => {
+    fakeDom(false);
+    const dark = applyAppearance({ theme: 'system', bgPreset: 'night' });
+    expect(dark.preset.id).toBe('night');
+
+    // 切到「跟随系统」时主进程改完 themeSource 才真正跟随系统，这一刻靠 reapplyAppearance 重贴
+    const dom = fakeDom(true);
+    reapplyAppearance();
+    expect(dom.vars.get('--bg-app-solid')).toBe(findBgPreset('bright').bgApp);
+    expect(dom.vars.get('--text')).toBe('#171a1f');
   });
 });

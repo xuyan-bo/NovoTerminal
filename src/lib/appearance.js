@@ -6,6 +6,8 @@
  * 背景色则由 preset 给出，这样新增配色只需要往表里加一行。
  */
 
+import { ref } from 'vue';
+
 /** 深/浅两套文本与强调色的兜底值，预设只负责背景系 */
 const BASE_TEXT = {
   dark: { text: '#eceef1', text2: '#9aa3ae', text3: '#666f7b' },
@@ -167,6 +169,29 @@ export function systemPrefersLight() {
   return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
 }
 
+/**
+ * 系统明暗的版本号：Electron 的 prefers-color-scheme 由主进程的 nativeTheme.themeSource 决定，
+ * 从「深色」切到「跟随系统」要等主进程改完 themeSource 才翻转。只在切换那一刻读一次拿到的是旧值
+ * （设置页的推荐列表会停在另一套明暗上），所以系统明暗必须是可监听的引用。
+ */
+export const systemThemeTick = ref(0);
+
+/** 订阅系统明暗变化，返回取消函数；命中 system 主题时靠它把外观按新明暗重贴一遍 */
+export function watchSystemTheme(onChange) {
+  const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)');
+  if (!mq || (!mq.addEventListener && !mq.addListener)) return () => {};
+  const handler = () => {
+    systemThemeTick.value += 1;
+    if (onChange) onChange(!!mq.matches);
+  };
+  if (mq.addEventListener) mq.addEventListener('change', handler);
+  else mq.addListener(handler);
+  return () => {
+    if (mq.removeEventListener) mq.removeEventListener('change', handler);
+    else if (mq.removeListener) mq.removeListener(handler);
+  };
+}
+
 /** 纯地址形式：<el-image> 的 src 直接用它，CSS 里再包一层 url() */
 export function backgroundImageSrc(name) {
   const file = String(name || '').trim();
@@ -182,12 +207,21 @@ export function backgroundImageUrl(name) {
   return src ? `url("${src}")` : '';
 }
 
+/** 最近一次应用的外观设置：系统明暗翻转时按新明暗原地重贴，不用调用方再传一份 */
+let lastApplied = null;
+
+/** 系统明暗变化后重贴最近一次的外观：跟随系统与设置页未保存的预览都靠它回到正确的一套 */
+export function reapplyAppearance() {
+  if (lastApplied) applyAppearance(lastApplied);
+}
+
 /**
  * 应用外观。返回实际生效的 { light, preset, accent }，设置页预览与启动恢复共用这一条路径。
  * 不落盘、不广播，调用方负责决定是临时预览还是保存后生效。
  */
 export function applyAppearance(settings) {
   const s = settings || {};
+  lastApplied = s;
   const root = document.documentElement;
   const theme = s.theme === 'light' || s.theme === 'dark' ? s.theme : 'system';
   const light = theme === 'light' || (theme === 'system' && systemPrefersLight());

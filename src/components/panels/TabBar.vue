@@ -337,8 +337,9 @@ export default {
           break;
         }
       }
-      // 主窗口的主栏首页恒在首位；独立窗口没有首页，第一条前也能落。
-      const floor = this.tabs[0] && this.tabs[0].id === 'home' ? 1 : 0;
+      // 主栏的固定页签（首页 / AI 工作台）恒在栏首：外来页签只能落在它们之后，插不进两者中间
+      let floor = 0;
+      while (floor < this.tabs.length && !this.tabs[floor].closable) floor += 1;
       this.dockGhostIndex = Math.max(floor, Math.min(index, this.tabs.length));
       return this.dockGhostIndex < this.tabs.length ? this.tabs[this.dockGhostIndex].id : null;
     },
@@ -495,7 +496,7 @@ export default {
     onTabContextmenu(event, tab) {
       const protocol = getProtocol(tab.kind);
       const isSession = !!(protocol && protocol.component);
-      const isHome = tab.id === 'home';
+      const index = this.tabs.findIndex((tb) => tb.id === tab.id);
       const items = [];
       if (isSession) {
         items.push({ label: t('tab.refresh'), icon: 'Refresh', action: 'refresh', tabId: tab.id });
@@ -510,11 +511,13 @@ export default {
           { sep: true }
         );
       }
-      if (!isHome) {
+      // 固定页签（首页、AI 工作台）关不掉，也就不该给「关闭当前」
+      if (tab.closable) {
         items.push({ label: t('tab.closeCurrent'), icon: 'Close', action: 'closeCurrent', tabId: tab.id });
       }
       items.push({ label: t('tab.closeOthers'), icon: 'CircleClose', action: 'closeOthers', tabId: tab.id });
-      if (!isHome) {
+      // 左侧没有能关的页签时不给「关闭左侧」：固定页签恒在栏首，这条点下去什么也不会发生
+      if (this.tabs.slice(0, Math.max(0, index)).some((tb) => tb.closable)) {
         items.push({ label: t('tab.closeLeft'), icon: 'Back', action: 'closeLeft', tabId: tab.id });
       }
       items.push(

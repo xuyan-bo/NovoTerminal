@@ -142,6 +142,7 @@ import {
   findBgPreset,
   buildCustomPreset,
   systemPrefersLight,
+  systemThemeTick,
   applyAppearance as applyAppearanceVars,
 } from '../../lib/appearance';
 import {
@@ -285,6 +286,8 @@ export default {
     },
     /** 预设按当前明暗过滤：浅色主题下选深色背景会让文本色与背景打架 */
     lightMode() {
+      // 「跟随系统」的实际明暗要等主进程改完 themeSource 才翻转，读一下版本号才会跟着换组
+      void systemThemeTick.value;
       return this.form.theme === 'light' || (this.form.theme === 'system' && systemPrefersLight());
     },
     visiblePresets() {

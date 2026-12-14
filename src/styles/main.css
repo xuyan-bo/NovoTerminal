@@ -246,16 +246,33 @@ html.has-bg-image .app-root {
 }
 
 /* 下拉/气泡等浮层同样用不透明底色；弹窗本身在 .el-dialog 规则里已经处理。
-   浮出的菜单按「面板」档走 8px 圆角，只有弹窗才是 12px。 */
+   浮出的菜单按「面板」档走 8px 圆角，只有弹窗才是 12px。
+   底色/描边/投影只画在 popper 外层：内层再画一遍时，内层投影会从两层圆角之间的
+   缝隙里透出来，表现为菜单底部两个角各挂一块灰影。 */
 .el-popover.el-popper,
-.el-popper.is-light,
-.el-select-dropdown,
-.el-dropdown-menu,
-.el-picker-panel {
+.el-popper.is-light {
   background-color: var(--bg-elevated-solid, var(--bg-elevated)) !important;
   border: 1px solid var(--border);
   border-radius: var(--r-dialog);
   box-shadow: var(--shadow-2);
+}
+
+/* 内层容器只负责排布，底色/描边/投影全部交给外层 popper。
+   悬停/选中的整行底色会铺满菜单宽度，必须按外层圆角裁一刀（圆角减掉 popper 的 1px 描边，
+   让内圈弧线和外圈对齐），否则第一/最后一项的底色会从菜单圆角处冒出去。 */
+.el-select-dropdown,
+.el-dropdown-menu,
+.el-picker-panel {
+  background-color: transparent !important;
+  border: none;
+  box-shadow: none;
+  border-radius: calc(var(--r-dialog) - 1px);
+  overflow: hidden;
+}
+
+/* 箭头默认取跟随全局透明度的 --bg-elevated，调过透明度后箭头会比浮层本体深一截 */
+.el-popper.is-light > .el-popper__arrow::before {
+  background: var(--bg-elevated-solid, var(--bg-elevated)) !important;
 }
 
 button {
