@@ -710,6 +710,7 @@ function tabbarScreenRect(wcId) {
  * toggling always-on-top would leave the window below the rest of the OS after the drag.
  */
 const DOCK_POLL_MS = 90;
+const DOCK_ABORT_GRACE_MS = 180;
 let dockRaise = null;
 
 const hostWindows = () =>
@@ -726,7 +727,6 @@ function pollDockTarget() {
   const source = dockRaise.source;
   if (source.isDestroyed() || source.webContents.isDestroyed()) {
     restoreDockTargets();
-    clearDockGhosts();
     return;
   }
   const point = screen.getCursorScreenPoint();
@@ -739,15 +739,35 @@ function pollDockTarget() {
 }
 
 function raiseDockTargets(source) {
-  if (dockRaise || !source) return;
-  if (hostWindows().length < 2) return;
-  dockRaise = { source, forward: null, focusBack: BrowserWindow.getFocusedWindow(), timer: setInterval(pollDockTarget, DOCK_POLL_MS) };
+  if (!source) return;
+  if (dockRaise) {
+    clearInterval(dockRaise.timer);
+    clearTimeout(dockRaise.abortTimer);
+  }
+  dockRaise = {
+    source, forward: null, focusBack: BrowserWindow.getFocusedWindow(),
+    timer: setInterval(pollDockTarget, DOCK_POLL_MS), abortTimer: null,
+  };
+  for (const w of hostWindows()) {
+    if (!w.webContents.isDestroyed()) w.webContents.send('session:dock-start');
+  }
+  pollDockTarget();
+}
+
+function scheduleDockAbort(source) {
+  const held = dockRaise;
+  if (!held || held.source !== source || held.abortTimer) return;
+  // 源窗口的 dragend 可能先到，应当给目标窗口的 drop 留出提交时间。
+  held.abortTimer = setTimeout(() => {
+    if (dockRaise === held) restoreDockTargets();
+  }, DOCK_ABORT_GRACE_MS);
 }
 
 /** 把窗口提到最前并交给它焦点——投放成功后用户要看的正是接收方。 */
 function raiseWindow(w) {
   if (!w || w.isDestroyed()) return;
   if (w.isMinimized()) w.restore();
+  if (!w.isVisible()) w.show();
   w.moveTop();
   w.focus();
 }
@@ -760,14 +780,18 @@ function clearDockGhosts() {
 }
 
 function restoreDockTargets(keepTop) {
-  if (!dockRaise) return;
   const held = dockRaise;
   dockRaise = null;
-  clearInterval(held.timer);
+  if (held) {
+    clearInterval(held.timer);
+    clearTimeout(held.abortTimer);
+    clearDockGhosts();
+  }
   if (keepTop && !keepTop.isDestroyed()) {
     raiseWindow(keepTop);
     return;
   }
+  if (!held) return;
   if (held.source && !held.source.isDestroyed()) held.source.moveTop();
   // 抬层不能把键盘从正在拖的窗口抢走。
   const back = held.focusBack;
@@ -922,16 +946,28 @@ function mainWinSize(area) {
   return sizedTo(area || screen.getPrimaryDisplay().workAreaSize, MAIN_WIN);
 }
 
+const windowChrome = process.platform === 'darwin'
+  ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 12 } }
+  : { titleBarStyle: 'hidden' };
+
+function bindWindowChrome(window) {
+  const pushWindowState = () => {
+    if (window.isDestroyed() || window.webContents.isDestroyed()) return;
+    window.webContents.send('app:window-state', {
+      maximized: window.isMaximized(),
+      fullscreen: window.isFullScreen(),
+      focused: window.isFocused(),
+    });
+  };
+  for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'focus', 'blur']) {
+    window.on(event, pushWindowState);
+  }
+}
+
 function createWindow() {
   const size = mainWinSize();
   // 窗口底色必须跟持久化主题一致：写死深色时浅色主题会先闪一块深底，再被启动画面覆盖
   const bootLight = resolveInitialTheme() === 'light';
-  // 自绘标题栏只给主窗口：独立会话窗口与 SFTP 窗口保留原生标题栏（见 AGENTS.md）。
-  // macOS 走 hiddenInset，保留系统红绿灯并把它们挪到 36px 栏内垂直居中；
-  // Windows/Linux 走 hidden，整窗交给渲染端排版，缩放边框与贴边吸附仍由窗口管理器负责。
-  const macChrome = process.platform === 'darwin'
-    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 12 } }
-    : { titleBarStyle: 'hidden' };
   win = new BrowserWindow({
     width: size.width,
     height: size.height,
@@ -943,7 +979,7 @@ function createWindow() {
     backgroundColor: bootLight ? '#f4f5f7' : '#0a0b0d',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     autoHideMenuBar: true,
-    ...macChrome,
+    ...windowChrome,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -952,19 +988,7 @@ function createWindow() {
     },
   });
 
-  // 自绘标题栏：最大化/全屏/焦点状态由主进程广播，渲染端据此换还原图标、让出 macOS 红绿灯位置。
-  // 只发给本窗口，别的窗口没有自绘栏，收不到也无所谓。
-  const pushWindowState = () => {
-    if (!win || win.isDestroyed()) return;
-    win.webContents.send('app:window-state', {
-      maximized: win.isMaximized(),
-      fullscreen: win.isFullScreen(),
-      focused: win.isFocused(),
-    });
-  };
-  ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'focus', 'blur'].forEach((evt) => {
-    win.on(evt, pushWindowState);
-  });
+  bindWindowChrome(win);
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
     console.error('[load-fail]', code, desc, url);
@@ -1292,8 +1316,8 @@ function registerIpc() {
     tabbarScreenRect,
     pollDockTarget,
     raiseDockTargets,
+    scheduleDockAbort,
     raiseWindow,
-    clearDockGhosts,
     restoreDockTargets,
     overBar,
     hostWindows,
@@ -1335,6 +1359,8 @@ function registerIpc() {
     resolveSftpInitialPath,
     switchDataPath,
     // 窗口尺寸与页面缩放
+    windowChrome,
+    bindWindowChrome,
     mainWinSize,
     sizedTo,
     SESSION_WIN,

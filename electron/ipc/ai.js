@@ -134,7 +134,7 @@ module.exports = function registerAiIpc(ctx) {
     fs.writeFileSync(r.filePath, markdown, 'utf8');
     logger.info('ai', 'ai session exported', { file: path.basename(r.filePath), bytes: Buffer.byteLength(markdown, 'utf8') });
     return { ok: true, path: r.filePath };
-  });
+  }, true);
   /** 审批级别只改这条会话，不回写设置里的默认值。 */
   handle('ai:permission', (sender, req) => {
     ownAi(sender, req && req.sessionId);

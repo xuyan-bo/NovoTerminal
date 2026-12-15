@@ -370,6 +370,57 @@ describe('aiManager 会话侧动作（置顶 / 导出）', () => {
     expectCode(() => mgr.exportSession({ sessionId: '', id: 'ais-x' }), 'AI_REQUEST', 'invalid sessionId');
   });
 
+  it('会话级审批级别与模型选择写入记录并在重开会话/重启后恢复', () => {
+    const saved = {
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-workspace', assetName: 'AI 工作台', protocol: 'workspace',
+      host: 'workspace', port: 0, createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [{ role: 'user', text: '磁盘怎么满了？' }], permission: 'ask', modelRef: { serviceId: 'svc-a', modelId: 'm-1' },
+    };
+    let writes = 0;
+    const calls = [];
+    const sessions = {
+      read: () => ({ ...saved }),
+      write(rec) { writes += 1; return { id: rec.id, title: rec.title }; },
+      setOverrides(assetId, protocol, id, patch) {
+        calls.push([assetId, protocol, id, patch]);
+        if ('permission' in patch) saved.permission = patch.permission;
+        if ('modelRef' in patch) saved.modelRef = patch.modelRef;
+        return { id, title: saved.title };
+      },
+    };
+    // 新进程：内存里没有任何覆盖，打开记录时应从落盘恢复
+    const mgr = makeMgr();
+    mgr.sessions = sessions;
+    const conv = mgr._meta('ai-workspace', 'ws:ais-x');
+    conv.recordId = 'ais-cur';
+    conv.record = [{ role: 'user', text: 'x' }];
+    const opened = mgr.openSession({ sessionId: 'ai-workspace', convId: 'ws:ais-x', id: 'ais-x' });
+    expect(opened.permissionOverride).toBe('ask');
+    expect(opened.modelOverride).toEqual({ serviceId: 'svc-a', modelId: 'm-1' });
+    expect(writes).toBe(0);
+    expect(mgr.history({ sessionId: 'ai-workspace', convId: 'ws:ais-x' })).toMatchObject({
+      permissionOverride: 'ask', modelOverride: { serviceId: 'svc-a', modelId: 'm-1' },
+    });
+
+    // 改偏好立即写记录，不等下一轮归档
+    mgr.setPermission({ sessionId: 'ai-workspace', convId: 'ws:ais-x', permission: 'full' });
+    mgr.setModel({ sessionId: 'ai-workspace', convId: 'ws:ais-x', modelRef: { serviceId: 'svc-b', modelId: 'm-2' } });
+    expect(calls).toContainEqual(['a-workspace', 'workspace', 'ais-x', { permission: 'full' }]);
+    expect(calls).toContainEqual(['a-workspace', 'workspace', 'ais-x', { modelRef: { serviceId: 'svc-b', modelId: 'm-2' } }]);
+    expect(saved.permission).toBe('full');
+    expect(saved.modelRef).toEqual({ serviceId: 'svc-b', modelId: 'm-2' });
+
+    // 打开一条没有覆盖的旧记录：该槽位不能残留上一条会话的偏好
+    saved.permission = undefined;
+    saved.modelRef = undefined;
+    const plain = mgr.openSession({ sessionId: 'ai-workspace', convId: 'ws:ais-x', id: 'ais-x' });
+    expect(plain.permissionOverride).toBe('');
+    expect(plain.modelOverride).toBeNull();
+    expect(mgr.history({ sessionId: 'ai-workspace', convId: 'ws:ais-x' })).toMatchObject({
+      permissionOverride: '', modelOverride: null,
+    });
+  });
+
   it('openSession 切换会话时不重写已落盘记录：updatedAt 不被刷新，列表顺序稳定', () => {
     const { mgr } = makeMgrWithSessions();
     let writes = 0;

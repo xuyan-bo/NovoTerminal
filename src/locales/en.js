@@ -1,7 +1,8 @@
 export default {
   'nav.home': 'Home',
-  'nav.aiWorkspace': 'AI Workspace',
-  'nav.aiWorkspaceTab': 'Workspace',
+  'nav.workMode': 'Workspace mode',
+  'nav.terminalMode': 'Terminal mode',
+  'nav.aiMode': 'AI mode',
   'nav.settings': 'Settings',
   'nav.logs': 'Logs',
   'nav.credentials': 'Credentials',
@@ -316,6 +317,7 @@ export default {
   'shortcuts.app.zoomOut': 'Zoom out',
   'shortcuts.app.zoomReset': 'Reset zoom',
   'shortcuts.app.maximize': 'Maximize / restore window',
+  'shortcuts.app.toggleMode': 'Switch between Terminal and AI modes',
   'shortcuts.unavailable': 'This action is not available right now',
   'shortcuts.win.prev': 'Previous window',
   'shortcuts.win.next': 'Next window',

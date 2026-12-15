@@ -55,12 +55,12 @@
     <div v-if="workspace" class="ws-resizer" :title="$t('ai.wsResizeTip')" @mousedown.prevent="startSideResize"></div>
 
     <div class="ws-body">
-    <!-- 工作台顶栏：页签固定写「AI 工作台」，这里补当前会话标题与运行状态；
-         新建入口只留侧栏那一个，不在右上角重复 -->
-    <div v-if="workspace" class="ws-top">
-      <span class="ws-top-title">{{ sessionTitleText }}</span>
-      <span v-if="running" class="ws-top-state mono">· {{ $t('ai.wsRunning') }}</span>
-    </div>
+    <teleport v-if="workspace" defer to="#workspace-mode-context">
+      <div class="ws-top">
+        <span class="ws-top-title">{{ sessionTitleText }}</span>
+        <span v-if="running" class="ws-top-state mono">{{ $t('ai.wsRunning') }}</span>
+      </div>
+    </teleport>
     <div v-if="!workspace" class="panel-head">
       <svg-icon name="ai" :size="14" class="head-logo" />
       <span class="panel-title">{{ $t('ai.title') }}</span>
@@ -98,7 +98,7 @@
       <button type="button" class="panel-close" @click="error = null"><el-icon><Close /></el-icon></button>
     </div>
 
-    <div v-if="available" class="ai-main">
+    <div v-if="available" ref="mainEl" class="ai-main">
       <div ref="logEl" class="ai-log" :class="{ 'is-faded': !follow }" @scroll.passive="onLogScroll">
         <div v-if="!items.length" class="ai-empty">
           <p class="ai-empty-title">{{ $t('ai.welcomeTitle') }}</p>
@@ -119,7 +119,7 @@
             <a class="ai-error-link" @click="openSettings">{{ $t('ai.openSettings') }}</a>
           </p>
         </div>
-        <div v-for="row in items" :key="row.key" class="ai-item">
+        <div v-for="row in items" :key="row.key" v-memo="rowMemo(row)" class="ai-item" :data-row-key="row.key">
           <template v-if="row.kind === 'user' || row.kind === 'steer'">
             <div v-if="row.editing" class="msg-edit">
               <el-input
@@ -311,6 +311,29 @@
             <div v-if="turnFoot(row)" class="turn-usage mono">{{ turnFoot(row) }}</div>
           </div>
         </div>
+      </div>
+      <!-- 会话进度条：每条用户提问一个刻度，悬停拉长并预览该轮内容，点击跳转到那次对话 -->
+      <div
+        v-if="railAnchors.length > 1"
+        class="ai-rail"
+        :style="{ height: Math.min(railAnchors.length * 12, 420) + 'px' }"
+        @mouseleave="railHover = -1"
+      >
+        <button
+          v-for="(a, i) in railAnchors"
+          :key="a.key"
+          type="button"
+          class="rail-dot"
+          :class="{ 'is-active': i === railActive, 'is-hot': i === railHover }"
+          :aria-label="a.q"
+          @mouseenter="onRailEnter(i, $event)"
+          @focus="onRailEnter(i, $event)"
+          @click="jumpAnchor(a, i)"
+        ><i class="rail-bar"></i></button>
+      </div>
+      <div v-if="railTip" class="rail-tip" :style="{ top: railTipTop + 'px' }">
+        <div v-if="railTip.q" class="rail-tip-q">{{ railTip.q }}</div>
+        <div v-if="railTip.a" class="rail-tip-a">{{ railTip.a }}</div>
       </div>
       <button v-show="!follow" type="button" class="back-tail" @click="goBottom">{{ $t('ai.backBottom') }}</button>
     </div>
@@ -853,6 +876,10 @@ export default {
       error: null,
       /** 自动跟随底部；用户往上翻阅时暂停，出现「回到底部」胶囊。 */
       follow: true,
+      /** 右侧会话进度条：当前悬停/激活的刻度与预览卡片纵向位置（相对 .ai-main）。 */
+      railHover: -1,
+      railActive: 0,
+      railTipTop: 0,
       /** 思考全文/命令输出的展开上限，按会话区高度算，见 syncCap。 */
       actCap: 240,
       /** 心跳时间戳，驱动「处理中 3.2s」「等待选择 12.4s」这类实时统计。 */
@@ -915,7 +942,7 @@ export default {
       /** chips 两行折叠后藏掉的枚数；0 表示全部可见。 */
       chipOverflow: 0,
       /** 工作台左侧栏宽度：拖拽分隔条调整，区间收在 [180, 460] */
-      sideWidth: 238,
+      sideWidth: 300,
     };
   },
   computed: {
@@ -928,7 +955,7 @@ export default {
      * - 内嵌面板按宿主页签 tab.id（SSH 会话 id 重连后会换，tab 与页签同寿命）；
      * - 工作台按 AI 会话隔离：已归档用记录 id（ws:ais-xxx），进行中的用本地
      *   live 键（ws-live:xxx，clearLocal 时换新），recordId 到手后迁移到记录键。
-     * 同一工作台页签里 A 会话限定的资产不再影响 B 会话。
+     * 工作台里 A 会话限定的资产不再影响 B 会话。
      */
     scopeKey() {
       if (!this.workspace) return this.tabId || this.sessionId;
@@ -1157,6 +1184,36 @@ export default {
     errorNeedsSettings() {
       return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL', 'AI_VISION'].includes(this.error && this.error.code);
     },
+    /** 进度条刻度：每条用户提问一个锚点；只读行身份与提问文字，不碰流式正文，避免每拍跟着重算。 */
+    railAnchors() {
+      const out = [];
+      for (const row of this.items) {
+        if (row.kind !== 'user' && row.kind !== 'steer') continue;
+        const text = String(row.text || '').trim();
+        const files = (row.attachments || []).map((a) => a.name).filter(Boolean).join('、');
+        if (!text && !files) continue;
+        out.push({ key: row.key, q: text || files });
+      }
+      return out;
+    },
+    /** 悬停刻度的预览卡片：提问原文 + 该轮第一段正文摘要，遇到下一条提问即止。 */
+    railTip() {
+      const a = this.railAnchors[this.railHover];
+      if (!a) return null;
+      const at = this.items.findIndex((r) => r.key === a.key);
+      if (at < 0) return null;
+      const parts = [];
+      for (let i = at + 1; i < this.items.length; i += 1) {
+        const r = this.items[i];
+        if (r.kind === 'user' || r.kind === 'steer') break;
+        if (r.kind !== 'turn') continue;
+        for (const n of r.nodes || []) {
+          if (n.nk === 'say' && String(n.text || '').trim()) parts.push(String(n.text).trim());
+        }
+        if (parts.length) break;
+      }
+      return { q: clip(a.q, 80), a: clip(parts.join('\n\n'), 260) };
+    },
     /** 圆环配色分两档：60% 起变黄提醒，85%（主进程触发压缩的水位）变红。 */
     ctxColor() {
       if (this.ctx.pct >= 85) return '#f56c6c';
@@ -1225,6 +1282,7 @@ export default {
     this._bodyPending = false;
     this._typeBufs = new Map();
     this._typeTimer = null;
+    this._typeDrain = false;
     // 右键菜单的全局监听用稳定引用，卸载时才能精确摘除
     this._sessMenuClose = (e) => {
       const el = this.$refs.sessMenuEl;
@@ -1265,6 +1323,11 @@ export default {
   },
   beforeUnmount() {
     this._disposed = true;
+    if (this._railRaf) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._railRaf);
+      else clearTimeout(this._railRaf);
+      this._railRaf = 0;
+    }
     this.clearAttachments();
     this.setTicker(false);
     this.stopTypewriter();
@@ -1366,6 +1429,8 @@ export default {
       this.stopTypewriter();
       this.error = null;
       this.follow = true;
+      this.railHover = -1;
+      this.railActive = 0;
       this.ctx = { ...EMPTY_CTX };
       this.sessionPermission = '';
       this.sessionModel = null;
@@ -1583,15 +1648,20 @@ export default {
     /** 打字机平滑层：流式分片先进积压，按拍匀速放出——积压越多吐得越快，尾段保持逐字节奏。 */
     type(node, text) {
       if (!text) return;
+      this._typeDrain = false;
       this._typeBufs.set(node, (this._typeBufs.get(node) || '') + text);
       if (!this._typeTimer) this._typeTimer = setInterval(() => this.typeTick(), TYPE_TICK_MS);
     },
     typeTick() {
+      const draining = this._typeDrain;
       for (const [node, pending] of this._typeBufs) {
         if (!pending) { this._typeBufs.delete(node); continue; }
-        // 一拍至少一个字；积压多时按比例追（约 0.22s 追平），但单拍最多 8 字，
-        // 回得再快也是「打字」而不是整段糊上去；回得慢自然就慢。
-        const step = pending.length > 12 ? Math.min(8, Math.max(2, Math.ceil(pending.length / 14))) : 1;
+        // 一拍至少一个字；积压多时按比例追（约 0.22s 追平）。流式阶段单拍最多 8 字，
+        // 回得再快也是「打字」而不是整段糊上去；模型已结束但还有积压时进入排空，
+        // 上限放宽到 20 字，仍是平滑追平而不是一次贴完。
+        const cap = draining ? 20 : 8;
+        const ratio = draining ? 10 : 14;
+        const step = pending.length > 12 ? Math.min(cap, Math.max(2, Math.ceil(pending.length / ratio))) : 1;
         node.text += pending.slice(0, step);
         this._typeBufs.set(node, pending.slice(step));
         if (node.nk === 'think' && node.running) this.scrollThink();
@@ -1607,13 +1677,23 @@ export default {
         this._typeTimer = null;
       }
       this._typeBufs.clear();
+      this._typeDrain = false;
     },
-    /** 收尾时把积压文字一次吐完再停表：否则「已终止」之后还会继续慢慢冒字，像没停住。 */
+    /** 用户主动停止/切走时把积压文字一次吐完再停表：否则「已终止」之后还会继续慢慢冒字，像没停住。 */
     flushTypewriter() {
       for (const [node, pending] of this._typeBufs) {
         if (pending) node.text += pending;
       }
       this.stopTypewriter();
+    },
+    /** 正常结束不立刻贴完：剩余积压留给打字机平滑追完，避免快速回复在收尾瞬间整段蹦出来。 */
+    drainTypewriter() {
+      if (![...this._typeBufs.values()].some(Boolean)) {
+        this.stopTypewriter();
+        return;
+      }
+      this._typeDrain = true;
+      if (!this._typeTimer) this._typeTimer = setInterval(() => this.typeTick(), TYPE_TICK_MS);
     },
 
     endThink(turn) {
@@ -1960,8 +2040,9 @@ export default {
       if (ev.type === 'done') {
         this.running = false;
         this.stopping = false;
-        // 先补完打字机积压，再关闭打字状态：停止后的文字要一次到位，不能继续逐字冒
-        this.flushTypewriter();
+        // 主动停止要立刻到位；正常结束则让积压继续按拍排空，避免收尾瞬间整段贴出
+        if (ev.error && ev.error.code === 'AI_CANCELED') this.flushTypewriter();
+        else this.drainTypewriter();
         const turn = this.turnOf(ev);
         this.endThink(turn);
         this.closeSay(turn);
@@ -1970,7 +2051,8 @@ export default {
         turn.truncated = !!ev.truncated;
         turn.clipped = !!ev.clipped;
         turn.label = ev.error ? this.$t(this.turnLabelKey(ev.error.code)) : '';
-        const dropped = closeTurn(turn);
+        const hasPendingAnswer = turn.nodes.some((node) => node.nk === 'say' && this._typeBufs.get(node)?.trim());
+        const dropped = closeTurn(turn) && !hasPendingAnswer;
         if (dropped) this.removeTurn(turn);
         // 主动停止时这一轮可能一个字都没产出，回合整条被收掉后对话里只剩自己的提问，
         // 看上去就像消息没发出去：单独补一行提示，明确告诉用户是「已被终止」而非无响应
@@ -2390,7 +2472,7 @@ export default {
       const startX = e.clientX;
       const startW = this.sideWidth;
       const onMove = (ev) => {
-        this.sideWidth = Math.min(460, Math.max(180, startW + (ev.clientX - startX)));
+        this.sideWidth = Math.min(500, Math.max(220, startW + (ev.clientX - startX)));
       };
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
@@ -2787,6 +2869,8 @@ export default {
         targetAssets: this.targetsAssetPayload,
         scopeAll: this.scopeAll,
       };
+      // 新一轮提问开始了：上一轮若还在排空打字的余量立刻贴完，别让两轮文字抢同一台打字机
+      this.flushTypewriter();
       const bubble = {
         key: nextKey(), kind: 'user', text, attachments: attachments || [],
         id, at: Date.now(), accepted: false,
@@ -2967,6 +3051,8 @@ export default {
       }
       this.error = null;
       this.follow = true;
+      this.railHover = -1;
+      this.railActive = 0;
       this.sessionTitle = '';
       this.recordId = '';
       this.editingId = '';
@@ -3252,6 +3338,8 @@ export default {
 
     applySession(rec, extra) {
       this.stopTypewriter();
+      this.railHover = -1;
+      this.railActive = 0;
       // 打开即视为已读：清掉这条会话的未读绿点（用新对象触发响应式）
       if (rec && rec.id) this.seenRecords = { ...this.seenRecords, [rec.id]: Number(rec.updatedAt) || 0 };
       // 会话级覆盖按这条会话自己恢复：清了再取默认会让权限条与下拉停在上一条会话的值上
@@ -3611,6 +3699,39 @@ export default {
       document.addEventListener('mouseup', this._boxUp);
     },
 
+    /**
+     * 行级 v-memo 依赖：会话长起来后流式每拍只重绘正在输出的那一行，历史行依赖不变直接复用 vnode。
+     * 运行中的行塞一个永不相等的新对象，保证每拍都跟；非运行行把模板读到的可变字段全列进依赖。
+     */
+    rowMemo(row) {
+      const deps = [row, this.actCap, this.$t('ai.turnDone')];
+      if (row.kind === 'user' || row.kind === 'steer') {
+        deps.push(row.text, row.editing, row.editText, row.failed, row.at, row.state, row.attachments);
+        return deps;
+      }
+      if (row.kind === 'note') {
+        deps.push(row.text);
+        return deps;
+      }
+      if (row.running) {
+        deps.push({});
+        return deps;
+      }
+      deps.push(row.ms, row.usage, row.label, row.truncated, row.clipped, row.live, row.liveStart);
+      const blk = row.blk || {};
+      for (const k of Object.keys(blk)) deps.push(k, blk[k]);
+      for (const n of row.nodes || []) {
+        if (n.nk === 'todo') deps.push(this.running);
+        deps.push(
+          n, n.open, n.nk, n.running, n.typing, n.text, n.state, n.ms, n.exitCode, n.progress,
+          n.decided, n.picked, n.question, n.options, n.command, n.name, n.auto, n.reason,
+          n.readOnly, n.hosts, n.todos, n.entries && n.entries.length, n.steps, n.task,
+          n.summary, n.agentId, n.startedAt, n.editing, n.editCommand, n.output,
+        );
+      }
+      return deps;
+    },
+
     /** 距底部还有余量就算「不在末尾」，留 24px 容忍滚动回整与亚像素。 */
     atBottom() {
       const el = this.$refs.logEl;
@@ -3619,12 +3740,68 @@ export default {
     },
     onLogScroll() {
       // 收起时容器 display:none，布局塌缩引发的滚动不算用户上翻，否则收起前的位置就丢了
-      if (!this.open) return;
+      if (!this.open || !this.$refs.logEl?.clientHeight) return;
       this.follow = this.atBottom();
+      this.queueRailActive();
     },
     goBottom() {
       this.follow = true;
       this.scrollToEnd();
+    },
+    /** 悬停刻度：定位预览卡片，靠近上下边缘时收拢在对话区内。 */
+    onRailEnter(i, ev) {
+      this.railHover = i;
+      const main = this.$refs.mainEl;
+      const tick = ev && ev.currentTarget;
+      if (!main || !tick) return;
+      const mr = main.getBoundingClientRect();
+      const tr = tick.getBoundingClientRect();
+      const half = 86;
+      const y = tr.top + tr.height / 2 - mr.top;
+      this.railTipTop = Math.max(half, Math.min(Math.max(half, mr.height - half), y));
+    },
+    /** 点击刻度时先停止贴底，避免流式输出将视图拉回末尾。 */
+    jumpAnchor(a, i) {
+      const log = this.$refs.logEl;
+      if (!log || !a) return;
+      const el = [...log.querySelectorAll('[data-row-key]')].find((x) => x.getAttribute('data-row-key') === a.key);
+      if (!el) return;
+      this.follow = false;
+      this.railActive = i;
+      const offset = el.getBoundingClientRect().top - log.getBoundingClientRect().top;
+      if (this.workspace && Math.abs(offset) > log.clientHeight) {
+        // 跳过多屏时，中间离屏行的占位高度会在平滑滚动过程中变化，直接定位到目标行。
+        el.scrollIntoView({ block: 'start', behavior: 'instant', container: 'nearest' });
+        return;
+      }
+      const top = log.scrollTop + offset - 8;
+      log.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    },
+    queueRailActive() {
+      if (this._railRaf) return;
+      const run = () => {
+        this._railRaf = 0;
+        this.updateRailActive();
+      };
+      this._railRaf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(run) : setTimeout(run, 16);
+    },
+    /** 滚动态标出当前阅读到的提问：贴在末尾时直接认最后一问，不用逐行量高度。 */
+    updateRailActive() {
+      const anchors = this.railAnchors;
+      const log = this.$refs.logEl;
+      if (!log || anchors.length < 2) { this.railActive = 0; return; }
+      if (this.atBottom()) { this.railActive = anchors.length - 1; return; }
+      const els = new Map();
+      for (const el of log.querySelectorAll('[data-row-key]')) els.set(el.getAttribute('data-row-key'), el);
+      const edge = log.getBoundingClientRect().top + log.clientHeight * 0.32;
+      let active = 0;
+      for (let i = 0; i < anchors.length; i += 1) {
+        const el = els.get(anchors[i].key);
+        if (!el) continue;
+        if (el.getBoundingClientRect().top <= edge) active = i;
+        else break;
+      }
+      this.railActive = active;
     },
     /** 流式增量只在用户没有往上翻时才把会话区拽到底部。 */
     stick() {
@@ -3723,15 +3900,11 @@ export default {
   flex-direction: column;
   background: transparent;
 }
-/* 工作台顶栏：与内嵌面板的 panel-head 同高同位，只把标题换成会话名 + 状态 */
 .ws-top {
-  flex: 0 0 auto;
   display: flex;
   align-items: center;
+  max-width: 100%;
   gap: 8px;
-  height: 44px;
-  padding: 0 12px 0 28px;
-  border-bottom: 1px solid var(--border);
 }
 .ws-top-title {
   min-width: 0;
@@ -3886,7 +4059,7 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 10px 16px;
+  padding: 12px 24px 16px 10px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3957,6 +4130,12 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
   line-height: 1.7;
 }
 .ai-item { font-size: calc(13px * var(--fs-scale)); flex: none; }
+/* 切回工作台时只排版视口附近的消息，离屏行保留上次测得的高度。 */
+.is-workspace .ai-item {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 96px;
+  scroll-margin-top: 8px;
+}
 /* 用户消息：右对齐的浅底块，无描边无头像，宽度收到 76%，和正文列拉开主次 */
 .msg-user {
   margin-left: auto;
@@ -4401,6 +4580,87 @@ body.ws-col-resizing .ws-resizer::after { background: var(--text-2); }
   font-size: calc(11px * var(--fs-scale)); line-height: 1.6; color: var(--warning);
 }
 .turn-truncated .el-icon { font-size: calc(12px * var(--fs-scale)); margin-top: 2.5px; }
+/* 右侧会话进度条：一条提问一个刻度，常显细短线；悬停/激活时拉长变深，点击平滑跳到那一轮 */
+.ai-rail {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  max-height: calc(100% - 48px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  z-index: 3;
+}
+.rail-dot {
+  flex: 1 1 0;
+  min-height: 2px;
+  width: 32px;
+  padding: 0 4px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.rail-dot:focus { outline: none; }
+.rail-bar {
+  display: block;
+  width: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transition: width 0.18s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.18s ease, background-color 0.18s ease;
+}
+.rail-dot:hover .rail-bar,
+.rail-dot.is-hot .rail-bar { width: 24px; height: 3px; background: var(--text-2); }
+.rail-dot.is-active .rail-bar { width: 15px; background: var(--text-2); }
+.rail-dot.is-active:hover .rail-bar,
+.rail-dot.is-active.is-hot .rail-bar { width: 26px; background: var(--text); }
+.rail-dot:focus-visible .rail-bar { width: 24px; background: var(--accent); }
+.rail-tip {
+  position: absolute;
+  right: 46px;
+  z-index: 4;
+  width: min(300px, 46%);
+  max-width: 320px;
+  transform: translateY(-50%);
+  padding: 12px 14px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+  animation: rail-tip-in 0.16s ease both;
+}
+.rail-tip-q {
+  font-size: calc(13px * var(--fs-scale));
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.5;
+  margin-bottom: 6px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+.rail-tip-a {
+  font-size: calc(12px * var(--fs-scale));
+  color: var(--text-2);
+  line-height: 1.65;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+@keyframes rail-tip-in {
+  from { opacity: 0; margin-right: -4px; }
+  to { opacity: 1; margin-right: 0; }
+}
 /* 回到最新：一颗中性的小胶囊，只在离底较远时出现，不用主色喊人 */
 .back-tail {
   position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 2;

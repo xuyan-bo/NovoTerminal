@@ -2,20 +2,23 @@
   <!-- split 节点：左右或上下两格，中间是可拖的比例分隔条；toggle-tree 沿递归链冒泡到根 -->
   <div v-if="isSplit" class="pane-split" :class="node.dir === 'row' ? 'is-row' : 'is-col'">
     <div class="pane-cell" :style="cellStyle(node.ratio)">
-      <pane-layout :node="node.a" :tree-hidden="treeHidden" @toggle-tree="onToggleTree" />
+      <pane-layout :node="node.a" :tree-hidden="treeHidden" :titlebar-tabs="titlebarTabs" :visible="visible" @toggle-tree="onToggleTree" />
     </div>
     <div class="pane-divider" @mousedown="startDivider"></div>
     <div class="pane-cell" style="flex: 1 1 0">
-      <pane-layout :node="node.b" :tree-hidden="treeHidden" @toggle-tree="onToggleTree" />
+      <pane-layout :node="node.b" :tree-hidden="treeHidden" :titlebar-tabs="titlebarTabs" :visible="visible" @toggle-tree="onToggleTree" />
     </div>
   </div>
 
   <!-- 叶子区域：自己的页签栏 + 内容区，会话页签住在区域里 -->
   <div v-else class="pane-region">
-    <tab-bar :node="node" :main="isMain" :tree-hidden="treeHidden" @toggle-tree="onToggleTree" />
+    <teleport defer :to="titlebarTabs ? '#main-titlebar-tabs' : 'body'" :disabled="!titlebarTabs || !isMain">
+      <tab-bar :node="node" :main="isMain" :titlebar="titlebarTabs && isMain" :tree-hidden="treeHidden" :visible="visible" @toggle-tree="onToggleTree" />
+    </teleport>
 
     <div
       class="region-body"
+      :data-region-id="node.id"
       @dragover="onBodyDragOver"
       @dragleave="onBodyDragLeave"
       @drop="onBodyDrop"
@@ -34,8 +37,8 @@
           :asset-id="tabField(tid, 'assetId')"
           :method-id="tabField(tid, 'methodId')"
           :title="viewTitle(tid)"
-          :active="store.activeTab === tid"
-          :shown="tid === 'home' ? node.active === tid : undefined"
+          :active="visible && store.activeTab === tid"
+          :shown="tid === 'home' ? visible && node.active === tid : undefined"
           :attach-session-id="attachId(tid)"
           @session="onViewSession(tid, $event)"
         />
@@ -65,6 +68,7 @@ import {
   tabDrag,
   api,
   moveTabToWindow,
+  detachTab,
   setDockTarget,
   clearDockTarget,
   setPendingRegionDrop,
@@ -72,8 +76,9 @@ import {
   layoutMoveTab,
   layoutSplitTab,
   layoutMainRegionId,
+  layoutRegionOfTab,
+  layoutRegionTabs,
   reportRegionOrder,
-  regionHasFixedTab,
   hostedInGroup,
 } from '../../store';
 import { t } from '../../i18n';
@@ -81,7 +86,6 @@ import { TAB_DRAG_TYPE } from '../../constants';
 import { getProtocol } from '../../protocols';
 
 const HOME_VIEW = defineAsyncComponent(() => import('../views/HomeView.vue'));
-const AI_WORKSPACE_VIEW = defineAsyncComponent(() => import('../views/AiWorkspaceView.vue'));
 
 /** Preview size of the detached-window outline shown while a tab is dragged out. */
 const GHOST_W = 320;
@@ -101,6 +105,8 @@ export default {
     /** 根实例负责拖出窗口的幽灵预览与文档级 dragover；递归子实例只渲染自己的区域。 */
     root: { type: Boolean, default: false },
     treeHidden: { type: Boolean, default: false },
+    titlebarTabs: { type: Boolean, default: false },
+    visible: { type: Boolean, default: true },
   },
   data() {
     return {
@@ -128,12 +134,14 @@ export default {
     }
     if (this.root) {
       document.addEventListener('dragover', this.onDocDragOver, true);
+      document.addEventListener('drop', this.onDocDrop, true);
     }
   },
   beforeUnmount() {
     if (this._offDockClear) this._offDockClear();
     if (this.root) {
       document.removeEventListener('dragover', this.onDocDragOver, true);
+      document.removeEventListener('drop', this.onDocDrop, true);
     }
   },
   methods: {
@@ -162,7 +170,6 @@ export default {
     },
     compOf(tid) {
       if (tid === 'home') return HOME_VIEW;
-      if (tid === 'ai-workspace') return AI_WORKSPACE_VIEW;
       const protocol = getProtocol(this.kindOf(tid));
       return protocol && protocol.component ? protocol.component : null;
     },
@@ -209,9 +216,16 @@ export default {
     /* ---- 内容区落点：中心＝移入该区域栏，四边＝按方向分屏并带走页签 ---- */
     onBodyDragOver(event) {
       if (!this.isDragEvent(event)) return;
+      const body = event.currentTarget;
+      const zone = this.zoneFor(event, body.getBoundingClientRect());
+      if (!this.canDropInBody(body, zone)) {
+        this.dropZone = '';
+        event.dataTransfer.dropEffect = 'none';
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
-      this.dropZone = this.zoneFor(event, event.currentTarget.getBoundingClientRect());
+      this.dropZone = zone;
     },
     onBodyDragLeave(event) {
       if (event.currentTarget.contains(event.relatedTarget)) return;
@@ -219,13 +233,15 @@ export default {
     },
     onBodyDrop(event) {
       if (!this.isDragEvent(event)) return;
-      event.preventDefault();
-      const zone = this.zoneFor(event, event.currentTarget.getBoundingClientRect());
+      const body = event.currentTarget;
+      const zone = this.zoneFor(event, body.getBoundingClientRect());
       this.dropZone = '';
+      if (!this.canDropInBody(body, zone)) return;
       const tabId = this.resolveDropTab(event);
       if (!tabId) return;
+      event.preventDefault();
       if (!tabDrag.tabId) {
-        this.acceptForeignTab(tabId, null, this.node.id);
+        this.acceptForeignTab(tabId, zone);
         return;
       }
       tabDrag.handled = true;
@@ -240,11 +256,11 @@ export default {
       if (tabDrag.tabId) return tabDrag.tabId;
       return event.dataTransfer.getData(TAB_DRAG_TYPE) || '';
     },
-    async acceptForeignTab(tabId, beforeId, regionId) {
+    async acceptForeignTab(tabId, zone) {
       if (hostedInGroup()) {
-        setPendingRegionDrop(tabId, regionId, beforeId);
+        setPendingRegionDrop(tabId, this.node.id, null, zone);
         try {
-          await moveTabToWindow(tabId, beforeId, false);
+          await moveTabToWindow(tabId, null, false);
         } catch (e) {
           clearPendingRegionDrop(tabId);
           this.$message.error(e.code === 'DOCK_TAB' ? t('tab.dockFail') : e.message || t('tab.dockFail'));
@@ -253,7 +269,7 @@ export default {
       }
       const parked = store.tabs.find((t) => t.id === tabId && t.detached);
       if (!parked) return;
-      setDockTarget(tabId, beforeId, regionId);
+      setDockTarget(tabId, null, this.node.id, zone);
       try {
         await moveTabToWindow(tabId, null, true);
       } catch (e) {
@@ -264,35 +280,46 @@ export default {
     zoneFor(event, rect) {
       const x = (event.clientX - rect.left) / rect.width;
       const y = (event.clientY - rect.top) / rect.height;
-      if (x < 0.3 && y > 0.25 && y < 0.75) return this.splitZone('left');
-      if (x > 0.7 && y > 0.25 && y < 0.75) return this.splitZone('right');
-      if (y < 0.3 && x <= 0.7) return this.splitZone('top');
-      if (y > 0.7 && x >= 0.3) return this.splitZone('bottom');
+      if (y < 0.27) return 'top';
+      if (y > 0.73) return 'bottom';
+      if (x < 0.27) return 'left';
+      if (x > 0.73) return 'right';
       return 'center';
     },
-    /** 含固定页签的区域恒在左上角：左/上落点实际会分到右侧/下方，提示跟着落点走，松手才不会跳位。 */
-    splitZone(zone) {
-      if (zone === 'left' && regionHasFixedTab(this.node.id)) return 'right';
-      if (zone === 'top' && regionHasFixedTab(this.node.id)) return 'bottom';
-      return zone;
+    canDropInBody(body, zone) {
+      const tabId = tabDrag.tabId;
+      if (!tabId || layoutRegionOfTab(tabId) !== body.dataset.regionId) return true;
+      // 回到自己的内容区中间时没有合并目标，让源窗口继续执行拖出。
+      return zone !== 'center' && layoutRegionTabs(tabId).length > 1;
     },
 
-    /* ---- 拖出窗口的幽灵预览：仅根实例监听文档级 dragover ---- */
+    isDetachSurface(event) {
+      if (!tabDrag.tabId || !tabDrag.detachable || !this.isDragEvent(event)) return false;
+      const target = event.target;
+      if (target?.closest?.('.tabbar-row')) return false;
+      const body = target?.closest?.('.region-body');
+      return !body || !this.canDropInBody(body, this.zoneFor(event, body.getBoundingClientRect()));
+    },
     onDocDragOver(event) {
-      if (!tabDrag.tabId) {
-        if (tabDrag.show) tabDrag.show = false;
-        return;
-      }
-      const el = this.$el;
-      const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-      const inside = rect
-        && event.clientX >= rect.left && event.clientX <= rect.right
-        && event.clientY >= rect.top && event.clientY <= rect.bottom;
-      tabDrag.show = !inside && tabDrag.detachable;
+      tabDrag.show = this.isDetachSurface(event);
       if (!tabDrag.show) return;
-      tabDrag.title = tabDrag.title || '';
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = 'move';
       tabDrag.left = Math.max(8, Math.min(event.clientX - GHOST_W / 2, window.innerWidth - GHOST_W - 8));
       tabDrag.top = Math.max(8, Math.min(event.clientY - GHOST_H / 2, window.innerHeight - GHOST_H - 8));
+    },
+    async onDocDrop(event) {
+      if (!this.isDetachSurface(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      tabDrag.handled = true;
+      tabDrag.show = false;
+      try {
+        await detachTab(tabDrag.tabId, true, true);
+      } catch (e) {
+        this.$message.error(e.code === 'DETACH_KIND' ? t('tab.detachBadKind') : e.message || t('tab.detachFail'));
+      }
     },
 
     /* ---- 折叠树按钮：任何区域的栏上都可能触发，沿递归链冒泡到根，由根转给 App ---- */
@@ -397,30 +424,27 @@ export default {
   left: 4px;
   right: 4px;
   top: 4px;
-  height: 26%;
+  height: calc(27% - 8px);
 }
 .dz.bottom {
   left: 4px;
   right: 4px;
   bottom: 4px;
-  height: 26%;
+  height: calc(27% - 8px);
 }
 .dz.left {
-  top: 4px;
-  bottom: 4px;
+  top: 27%;
+  bottom: 27%;
   left: 4px;
-  width: 26%;
+  width: calc(27% - 8px);
 }
 .dz.right {
-  top: 4px;
-  bottom: 4px;
+  top: 27%;
+  bottom: 27%;
   right: 4px;
-  width: 26%;
+  width: calc(27% - 8px);
 }
 .dz.center {
-  left: 30%;
-  right: 30%;
-  top: 30%;
-  bottom: 30%;
+  inset: 27%;
 }
 </style>

@@ -1,30 +1,56 @@
 <template>
   <el-config-provider :locale="epLocale">
   <div class="app-root" :class="{ 'is-sftp': isSftpRoute, 'is-window': isGroupRoute }">
+    <title-bar v-if="isGroupRoute" />
     <sftp-page v-if="isSftpRoute" />
     <session-window v-else-if="isGroupRoute" :group-id="groupQuery.gid || ''" />
     <template v-else>
-    <!-- 自绘标题栏只属于主窗口：独立会话窗口与 SFTP 窗口保留原生标题栏 -->
-    <title-bar />
-    <div class="body-row">
-      <side-bar v-show="!treeHidden" :style="sidebarStyle" />
-      <div
-        v-show="!treeHidden"
-        class="sidebar-resizer"
-        :class="{ active: resizing }"
-        :style="{ left: sidebarWidth + 'px' }"
-        @mousedown="startResize"
-      ></div>
-      <section class="main">
-        <!-- 主窗口与独立窗口同一套分屏模型：每个区域自己的页签栏，首页是主栏里的固定页签 -->
-        <pane-layout
-          v-if="mainLayout"
-          :node="mainLayout"
-          root
-          :tree-hidden="treeHidden"
-          @toggle-tree="treeHidden = !treeHidden"
+    <title-bar
+      :mode="workspaceMode"
+      :sidebar-width="sidebarWidth"
+      :tree-hidden="treeHidden"
+      :resizing-sidebar="resizing"
+      @change-mode="workspaceMode = $event"
+    />
+    <div class="mode-stage">
+      <transition name="mode-view">
+        <div v-show="workspaceMode === 'traditional'" class="body-row mode-surface" :inert="workspaceMode !== 'traditional'">
+          <div
+            class="asset-tree-slot"
+            :class="{ 'is-collapsed': treeHidden, 'is-resizing': resizing }"
+            :style="{ '--asset-tree-width': sidebarWidth + 'px' }"
+            :inert="treeHidden"
+          >
+            <side-bar :style="sidebarStyle" />
+          </div>
+          <div
+            v-show="!treeHidden"
+            class="sidebar-resizer"
+            :class="{ active: resizing }"
+            :style="{ left: sidebarWidth + 'px' }"
+            @mousedown="startResize"
+          ></div>
+          <section class="main">
+            <pane-layout
+              v-if="mainLayout"
+              :node="mainLayout"
+              root
+              titlebar-tabs
+              :visible="workspaceMode === 'traditional'"
+              :tree-hidden="treeHidden"
+              @toggle-tree="treeHidden = !treeHidden"
+            />
+          </section>
+        </div>
+      </transition>
+      <transition name="mode-view">
+        <ai-workspace-view
+          v-if="aiOpened"
+          v-show="workspaceMode === 'ai'"
+          class="mode-surface"
+          :inert="workspaceMode !== 'ai'"
         />
-      </section>
+      </transition>
     </div>
 
     <settings-dialog />
@@ -118,11 +144,13 @@ export default {
     ClosePromptDialog,
     UpdateDialog,
     SshAuthDialog,
+    AiWorkspaceView: defineAsyncComponent(() => import('./components/views/AiWorkspaceView.vue')),
     SftpPage: defineAsyncComponent(() => import('./components/views/SftpPage.vue')),
     SessionWindow: defineAsyncComponent(() => import('./components/views/SessionWindow.vue')),
   },
   data() {
     return {
+      aiOpened: store.workspaceMode === 'ai',
       sidebarWidth: defaultSidebarWidth(),
       resizing: false,
       isSftpRoute: !!parseHashRoute('sftp'),
@@ -131,6 +159,14 @@ export default {
     };
   },
   computed: {
+    workspaceMode: {
+      get() {
+        return store.workspaceMode;
+      },
+      set(mode) {
+        store.workspaceMode = mode;
+      },
+    },
     /** 资产树的显隐放在 store 里，侧栏按钮与快捷键共用同一状态 */
     treeHidden: {
       get() {
@@ -155,6 +191,11 @@ export default {
       return store.layout;
     },
   },
+  watch: {
+    workspaceMode(mode) {
+      if (mode === 'ai') this.aiOpened = true;
+    },
+  },
   created() {
     this._onHash = () => {
       const q = parseHashRoute('sftp');
@@ -165,7 +206,7 @@ export default {
     };
     window.addEventListener('hashchange', this._onHash);
     // 快捷键分发挂在这个根组件上：主窗口、独立会话窗口、SFTP 面板窗口都渲染 App
-    this._offShortcuts = installShortcuts();
+    this._offShortcuts = installShortcuts(this.toggleWorkspaceMode);
     try {
       const saved = Number(localStorage.getItem(SIDEBAR_W_KEY));
       if (saved >= MIN_SIDEBAR_W && saved <= MAX_SIDEBAR_W) this.sidebarWidth = saved;
@@ -205,8 +246,7 @@ export default {
         checkForUpdates(true).catch(() => {});
       }, 3000);
     }
-    // 主题广播三个窗口都要收（SFTP 面板与拆分窗不走上面的分支）：系统标题栏由主进程统一改，
-    // 面板配色只能靠每扇窗口自己重贴主题类，漏了就会出现"标题栏变了、面板没变"的穿帮。
+    // 每个窗口都要应用主题广播，标题栏和面板共用对应窗口的主题变量。
     this._offTheme =
       api.onThemeChanged &&
       api.onThemeChanged((payload) => {
@@ -245,6 +285,11 @@ export default {
     if (this._offSystemTheme) this._offSystemTheme();
   },
   methods: {
+    toggleWorkspaceMode(repeat) {
+      if (this.isSftpRoute || this.isGroupRoute) return false;
+      if (!repeat) this.workspaceMode = this.workspaceMode === 'ai' ? 'traditional' : 'ai';
+      return true;
+    },
     /** Drag the divider between the asset tree and the right pane */
     startResize(e) {
       if (e.button !== 0) return;

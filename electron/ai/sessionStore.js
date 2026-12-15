@@ -33,6 +33,7 @@ const ANSWER_CHARS = 200000;
 const CONTEXT_ARGS_CHARS = 4000;
 const CONTEXT_CALLS = 8;
 const AGENT_ENTRIES = 300;
+const PERMISSION_VALUES = ['ask', 'auto', 'full'];
 
 function str(v, max) {
   return typeof v === 'string' ? v.slice(0, max) : '';
@@ -86,6 +87,19 @@ function normalizeTargetAssets(list) {
     out.push({ assetId: id, assetName: str(t.assetName, 120) });
   }
   return out.length ? out : null;
+}
+
+/** 会话级审批级别与模型覆盖：只留合法值，未知/损坏字段一律丢弃，读取端按「未覆盖」回落默认。 */
+function normalizeOverrides(src) {
+  const out = {};
+  if (src && PERMISSION_VALUES.includes(src.permission)) out.permission = src.permission;
+  const m = src && src.modelRef;
+  if (m && typeof m === 'object') {
+    const serviceId = str(m.serviceId, 64).trim();
+    const modelId = str(m.modelId, 120).trim();
+    if (serviceId && modelId) out.modelRef = { serviceId, modelId };
+  }
+  return out;
 }
 
 function summaryOf(rec) {
@@ -223,6 +237,14 @@ class AiSessionStore {
     };
     const targets = normalizeTargetAssets(record.targetAssets);
     if (targets) rec.targetAssets = targets;
+    // 会话覆盖项随记录落盘：只有调用方显式给了字段才覆盖，没给时沿用旧值，
+    // 避免某条只写正文的归档路径把磁盘上的审批级别/模型选择洗掉
+    const ov = normalizeOverrides({
+      permission: record.permission === undefined ? prev?.permission : record.permission,
+      modelRef: record.modelRef === undefined ? prev?.modelRef : record.modelRef,
+    });
+    if (ov.permission) rec.permission = ov.permission;
+    if (ov.modelRef) rec.modelRef = ov.modelRef;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // 先写临时文件再改名：中途崩溃不会留下半截 JSON
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
@@ -283,6 +305,32 @@ class AiSessionStore {
     const norm = normalizeTargetAssets(targets);
     if (norm) rec.targetAssets = norm;
     else delete rec.targetAssets;
+    fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+    const summary = summaryOf(rec);
+    this._indexPut(path.dirname(file), path.basename(file), file, summary);
+    return summary;
+  }
+
+  /**
+   * 只更新会话级覆盖项（审批级别 / 模型选择），不动 updatedAt——改偏好不该把会话顶到列表最前。
+   * 传入对象里出现了哪个键就改哪个；非法值按清除处理。记录不存在报 AI_SESSION_GONE。
+   */
+  setOverrides(assetId, protocol, id, patch) {
+    const file = this.fileOf(assetId, protocol, id);
+    const rec = this._readFile(file);
+    if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
+    const src = patch && typeof patch === 'object' ? patch : {};
+    if (Object.prototype.hasOwnProperty.call(src, 'permission')) {
+      const ov = normalizeOverrides({ permission: src.permission });
+      if (ov.permission) rec.permission = ov.permission;
+      else delete rec.permission;
+    }
+    if (Object.prototype.hasOwnProperty.call(src, 'modelRef')) {
+      const ov = normalizeOverrides({ modelRef: src.modelRef });
+      if (ov.modelRef) rec.modelRef = ov.modelRef;
+      else delete rec.modelRef;
+    }
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
     fs.renameSync(file + '.tmp', file);
     const summary = summaryOf(rec);
@@ -450,6 +498,11 @@ class AiSessionStore {
     if (!parsed || !Array.isArray(parsed.messages) || typeof parsed.id !== 'string') return null;
     parsed.messages = parsed.messages.map(normalizeMessage).filter(Boolean);
     parsed.title = str(parsed.title, 120);
+    const ov = normalizeOverrides(parsed);
+    delete parsed.permission;
+    delete parsed.modelRef;
+    if (ov.permission) parsed.permission = ov.permission;
+    if (ov.modelRef) parsed.modelRef = ov.modelRef;
     parsed.context = !skipContext && parsed.context && Array.isArray(parsed.context.messages) ? normalizeContext(parsed.context) : null;
     return parsed;
   }

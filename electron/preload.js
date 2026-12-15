@@ -328,6 +328,11 @@ const api = {
     ipcRenderer.on('session:tab-focus', handler);
     return () => ipcRenderer.removeListener('session:tab-focus', handler);
   },
+  onSessionDockStart: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('session:dock-start', handler);
+    return () => ipcRenderer.removeListener('session:dock-start', handler);
+  },
   onSessionDockClear: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('session:dock-clear', handler);

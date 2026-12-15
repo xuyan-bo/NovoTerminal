@@ -13,9 +13,10 @@ module.exports = function registerSessionIpc(ctx) {
     handle, logger, store, sessions, sshSessions, telnetSessions, vncSessions, rdpSessions,
     sshMonitor, sshPrompts, authRequests, sshRequestContext, resolveAuthForWindow, ownSsh,
     isMainWindow, liveState, send, sendToHost, sendGroup, sendHostTabState, groupSnapshot, groupOf,
-    sessionHostWindow, loadIndexWithRetry, clearDockGhosts, raiseDockTargets, restoreDockTargets,
+    sessionHostWindow, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort, restoreDockTargets,
     overBar, hostWindows, mainWinSize, sizedTo, mapRdpDisplay, resolveAdvanced, protocolKey,
     SSH_AUTH_RETRY, SESSION_WIN, isDev, detachedGroups, detachedTabs, tabGroup, tabbarRects,
+    windowChrome, bindWindowChrome,
   } = ctx;
   handle('session:test', (sender, req) => {
     const methodId = String((req && req.method && req.method.protocol) || '');
@@ -432,6 +433,7 @@ module.exports = function registerSessionIpc(ctx) {
       autoHideMenuBar: true,
       backgroundColor: '#0a0b0d',
       icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+      ...windowChrome,
       webPreferences: {
         preload: path.join(__dirname, '..', 'preload.js'),
         contextIsolation: true,
@@ -450,6 +452,7 @@ module.exports = function registerSessionIpc(ctx) {
     detachedTabs.set(tab.id, tab);
 
     const detached = group.window;
+    bindWindowChrome(detached);
     const wcId = detached.webContents.id;
     detached.on('page-title-updated', (e) => {
       e.preventDefault();
@@ -459,8 +462,7 @@ module.exports = function registerSessionIpc(ctx) {
       detachedGroups.delete(gid);
       // closed 之后 webContents 已经没了，只能用创建时记下的 id 摘掉它上报的页签栏矩形。
       tabbarRects.delete(wcId);
-      restoreDockTargets();
-      clearDockGhosts();
+      if (liveState.dockRaise?.source === detached) restoreDockTargets();
       // 还留在这里的页签是跟着窗口一起没的；搬走的页签早已从 tabIds 里摘掉。
       for (const tabId of group.tabIds) {
         tabGroup.delete(tabId);
@@ -486,8 +488,7 @@ module.exports = function registerSessionIpc(ctx) {
     detached.webContents.on('render-process-gone', () => {
       // 渲染进程死了就没人能答复关闭确认，也没人能报告拖放结束，三件事都在这里收尾。
       group.dead = true;
-      restoreDockTargets();
-      clearDockGhosts();
+      if (liveState.dockRaise?.source === detached) restoreDockTargets();
     });
     detached.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       if (!isMainFrame) return;
@@ -538,12 +539,12 @@ module.exports = function registerSessionIpc(ctx) {
 
       let dropAt = null;
       let dropArea = null;
+      const dragAtDetach = liveState.dockRaise;
       if (req && req.fromDrag) {
         const point = screen.getCursorScreenPoint();
-        // 松手压在任一宿主窗口的页签栏上，就说明这是"拖到那条栏上"而非拆出新窗口，交给那条栏的
-        // drop（session:tab-move）处理。Linux 上源窗口 dragend 常早于目标窗口 drop 到达：若不在这里
-        // 先挡下，会按拆出建窗、中途改写 tabGroup 映射，一旦建窗失败就会让源组的页签摘不掉而共存。
-        if (hostWindows().some((w) => overBar(w, point))) return { ok: true, cancelled: true };
+        // 只有 dragend 兜底需要避开宿主页签栏，等待目标窗口提交 drop。
+        // 源窗口已收到有效的空闲区 drop 时，下层窗口的页签栏矩形不能拦截这次拆出。
+        if (!req.fromSurface && hostWindows().some((w) => overBar(w, point))) return { ok: true, cancelled: true };
         dropAt = point;
         // getDisplayMatching requires a full rect (x/y/width/height) in Electron 33.
         dropArea = screen.getDisplayMatching({ x: point.x, y: point.y, width: 1, height: 1 }).workArea;
@@ -572,6 +573,8 @@ module.exports = function registerSessionIpc(ctx) {
         sendGroup(group);
       }
       if (!ownGroup) sendToHost('session:detached', { tabId: tab.id, detached: true });
+      // 新窗口加载可能比 dragend 的焦点恢复慢，完成交接后再把新宿主抬到最前。
+      if (!dropInto && (!liveState.dockRaise || liveState.dockRaise === dragAtDetach)) restoreDockTargets(group.window);
       logger.info('session', 'session tab handed to a detached window', {
         groupId: group.id, tabId: tab.id, kind: tab.kind, host: tab.host, port: tab.port, from: ownGroup ? ownGroup.id : 'host',
       });
@@ -744,11 +747,7 @@ module.exports = function registerSessionIpc(ctx) {
   }, true);
 
   handle('session:dock-abort', (sender) => {
-    // 只有起手那个窗口的 dragend 才有权收回这次抬层。
-    if (liveState.dockRaise && liveState.dockRaise.source === BrowserWindow.fromWebContents(sender)) {
-      restoreDockTargets();
-      clearDockGhosts();
-    }
+    scheduleDockAbort(BrowserWindow.fromWebContents(sender));
     // 描述符不在这里清：源窗口的 dragend 可能早于目标窗口的 drop 到达，清了会把一次正常投放
     // 误判成"未知页签"。它只会被下一次同 id 的 prepare 覆盖，留着不影响任何判定。
     return { ok: true };
@@ -757,17 +756,26 @@ module.exports = function registerSessionIpc(ctx) {
   /** 落点在哪个窗口，哪个窗口来报；主窗口收到就是收回，独立窗口收到就是换宿主。 */
   handle('session:tab-move', (sender, req) => {
     const toWindow = req && req.to === 'host' ? liveState.win : BrowserWindow.fromWebContents(sender);
-    // 投放成功就到此为止：停止轮询、把接收方抬到最前并交给它焦点，而不是把起手窗口放回去。
-    restoreDockTargets(toWindow);
     const tabId = String((req && req.tabId) || '');
     const tab = detachedTabs.get(tabId);
     if (!toWindow || toWindow.isDestroyed()) throw Object.assign(new Error('Unknown target window'), { code: 'SSH_OWNER' });
     if (!tab) throw Object.assign(new Error('Unknown session tab'), { code: 'DOCK_TAB' });
-    if (toWindow === liveState.win) return dockToHost(tabId);
+    if (toWindow === liveState.win) {
+      const fromGroup = groupOf(tabId);
+      if (sender !== toWindow.webContents && (!fromGroup || senderGroup(sender) !== fromGroup)) {
+        throw Object.assign(new Error('This window does not host that tab'), { code: 'SSH_OWNER' });
+      }
+      const result = dockToHost(tabId);
+      restoreDockTargets(toWindow);
+      return result;
+    }
     const toGroup = senderGroup(sender);
     if (!toGroup) throw Object.assign(new Error('Unknown target window'), { code: 'SSH_OWNER' });
     const fromGroup = groupOf(tabId);
-    if (fromGroup === toGroup) return { ok: true, same: true };
+    if (fromGroup === toGroup) {
+      restoreDockTargets(toWindow);
+      return { ok: true, same: true };
+    }
     if (fromGroup) {
       handoverTab(tab, fromGroup.window, toWindow);
       fromGroup.tabIds = fromGroup.tabIds.filter((id) => id !== tabId);
@@ -783,6 +791,7 @@ module.exports = function registerSessionIpc(ctx) {
     else toGroup.tabIds.push(tabId);
     tabGroup.set(tabId, toGroup.id);
     sendGroup(toGroup);
+    restoreDockTargets(toWindow);
     logger.info('session', 'session tab moved between windows', {
       tabId, kind: tab.kind, from: fromGroup ? fromGroup.id : 'host', to: toGroup.id,
     });

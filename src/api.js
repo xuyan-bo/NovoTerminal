@@ -220,6 +220,9 @@ const mockBridge = new Proxy({
       onSessionTabState() {
         return () => {};
       },
+      onSessionDockStart() {
+        return () => {};
+      },
       onSessionDockClear() {
         return () => {};
       },

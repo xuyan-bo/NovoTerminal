@@ -1,6 +1,6 @@
 <template>
   <!--
-    AI 工作台：首页旁的固定页签，全局运维控制台。
+    AI 模式：全局运维控制台。
     与 SSH 终端内的内嵌面板分工——终端里那块是「本机增强模式」（读屏、跟 cwd、宿主上下文），
     这里是「跨资产工作台」：资产范围常驻展示在输入框上方（默认「全部资产」，点「+」可限定
     具体资产），目标通过后台 SSH 通道静默执行，不建页签。同一个对话引擎
@@ -23,10 +23,14 @@
 
 <script>
 import AiAssistantPanel from '../panels/AiAssistantPanel.vue';
+import { releaseAllWorkspaceTargets } from '../../store';
 
 export default {
   name: 'AiWorkspaceView',
   components: { AiAssistantPanel },
+  beforeUnmount() {
+    releaseAllWorkspaceTargets();
+  },
 };
 </script>
 

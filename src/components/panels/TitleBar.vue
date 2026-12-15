@@ -1,13 +1,25 @@
 <template>
   <header
     class="titlebar"
-    :class="[`is-${platform}`, { 'is-fullscreen': fullscreen, 'is-blurred': !focused }]"
+    :class="[`is-${platform}`, { 'is-fullscreen': fullscreen, 'is-blurred': !focused, 'is-resizing-sidebar': resizingSidebar, 'is-secondary': !mode }]"
   >
-    <div class="titlebar-brand">
-      <img class="titlebar-logo" :src="logo" alt="" draggable="false" />
-      <span class="titlebar-name">NovoTerminal</span>
+    <div v-if="mode" class="titlebar-leading" :class="{ 'is-aligned': alignSidebar }"
+      :style="{ '--asset-tree-width': sidebarWidth + 'px' }">
+      <div class="titlebar-mode" :class="{ 'is-ai': mode === 'ai' }" role="group" :aria-label="$t('nav.workMode')">
+        <button type="button" :aria-pressed="mode === 'traditional'" :aria-label="$t('nav.terminalMode')"
+          :title="$t('nav.terminalMode')" @click="$emit('change-mode', 'traditional')">
+          <el-icon><Monitor /></el-icon>
+        </button>
+        <button type="button" :aria-pressed="mode === 'ai'" :aria-label="$t('nav.aiMode')"
+          :title="$t('nav.aiMode')" @click="$emit('change-mode', 'ai')">
+          <el-icon><MagicStick /></el-icon>
+        </button>
+      </div>
     </div>
-    <!-- 中间整段是纯拖拽区：双击最大化与贴边吸附由系统在标题区域上处理 -->
+    <transition name="titlebar-tabs">
+      <div v-show="mode !== 'ai'" id="main-titlebar-tabs" class="titlebar-tabs" :inert="mode === 'ai'"></div>
+    </transition>
+    <div v-if="mode" v-show="mode === 'ai'" id="workspace-mode-context" class="titlebar-context"></div>
     <div class="titlebar-drag"></div>
     <div v-if="showControls" class="titlebar-controls">
       <button
@@ -26,10 +38,10 @@
         :aria-label="maximized ? $t('win.restore') : $t('win.maximize')"
         @click="toggleMaximize"
       >
-        <el-icon class="titlebar-icon">
-          <ScaleToOriginal v-if="maximized" />
-          <FullScreen v-else />
-        </el-icon>
+        <span class="titlebar-size-icon" aria-hidden="true">
+          <el-icon class="titlebar-icon" :class="{ 'is-current': !maximized }"><FullScreen /></el-icon>
+          <el-icon class="titlebar-icon" :class="{ 'is-current': maximized }"><ScaleToOriginal /></el-icon>
+        </span>
       </button>
       <button
         type="button"
@@ -45,14 +57,13 @@
 </template>
 
 <script>
-import logoUrl from '../../assets/logo.svg';
 import { api } from '../../store';
 
 /** 只认 Electron 的三个桌面平台；浏览器预览按 Windows 那套画按钮，方便核对样式 */
 const KNOWN_PLATFORMS = ['win32', 'darwin', 'linux'];
 
 /**
- * 主窗口的标题栏。独立会话窗口与 SFTP 窗口保留原生标题栏，不渲染本组件。
+ * 主窗口和独立会话窗口共用标题栏。
  *
  * 三平台差异都在这里收口：
  * - Windows / Linux：整条无边框（主进程 titleBarStyle: hidden），右上角自绘最小化/最大化/关闭。
@@ -61,9 +72,15 @@ const KNOWN_PLATFORMS = ['win32', 'darwin', 'linux'];
  */
 export default {
   name: 'TitleBar',
+  emits: ['change-mode'],
+  props: {
+    mode: { type: String, default: '' },
+    sidebarWidth: { type: Number, default: 0 },
+    treeHidden: { type: Boolean, default: false },
+    resizingSidebar: { type: Boolean, default: false },
+  },
   data() {
     return {
-      logo: logoUrl,
       platform: KNOWN_PLATFORMS.includes(api.platform) ? api.platform : 'win32',
       maximized: false,
       fullscreen: false,
@@ -71,6 +88,9 @@ export default {
     };
   },
   computed: {
+    alignSidebar() {
+      return this.mode === 'traditional' && !this.treeHidden;
+    },
     /** macOS 的窗口按钮由系统画，自绘按钮组只在另外两个平台出现 */
     showControls() {
       return this.platform !== 'darwin';
@@ -82,7 +102,6 @@ export default {
   },
   mounted() {
     this._offState = api.onWindowState && api.onWindowState((state) => this.applyState(state));
-    // 子窗口没有自绘栏，但主窗口可能在最大化状态下重启恢复：先取一次当前状态再渲染图标
     if (api.windowState) {
       api.windowState().then((state) => this.applyState(state)).catch(() => {});
     }

@@ -616,12 +616,15 @@ button {
   overflow: hidden;
 }
 
-/* ---- 自绘标题栏（仅主窗口） ----
+/* ---- 自绘标题栏 ----
    整条是窗口拖拽区，所以内部任何可点元素都要 no-drag，否则 Windows/Linux 下点不动。
    高度写死 36px：macOS 的主进程红绿灯定位（trafficLightPosition.y = 12 + 12px 按钮高）按它居中，
    Windows/Linux 的三个按钮也按它撑满，改高度时两边要一起改。
    底色跟侧栏一样用 --bg-panel：全局不透明度与背景图都会透过来，不会在顶上压一块死色。 */
 .titlebar {
+  --titlebar-inset: 12px;
+  --window-motion: 200ms var(--ease);
+  position: relative;
   flex: 0 0 36px;
   height: 36px;
   display: flex;
@@ -634,49 +637,119 @@ button {
   -webkit-app-region: drag;
 }
 
-.titlebar-brand {
+.titlebar-leading {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 8px;
-  padding: 0 12px;
-  min-width: 0;
-  overflow: hidden;
+  width: calc(var(--titlebar-inset) + 72px);
+  border-right: 1px solid transparent;
+  transition: width var(--window-motion), border-color var(--window-motion);
 }
 
-/* macOS 的系统红绿灯画在 x=16 起、宽 52px 的位置，左侧让出这一段，进全屏后红绿灯隐藏再收回 */
-.titlebar.is-darwin .titlebar-brand {
-  padding-left: 78px;
-}
-.titlebar.is-darwin.is-fullscreen .titlebar-brand {
-  padding-left: 12px;
+.titlebar-leading.is-aligned {
+  width: var(--asset-tree-width);
+  border-right-color: var(--border);
 }
 
-.titlebar-logo {
-  width: 16px;
-  height: 16px;
-  display: block;
-  flex-shrink: 0;
+.titlebar.is-resizing-sidebar .titlebar-leading { transition: none; }
+.titlebar.is-darwin:not(.is-fullscreen) { --titlebar-inset: 84px; }
+.titlebar.is-secondary { padding-left: var(--titlebar-inset); }
+
+.titlebar-mode {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: none;
+  margin: 0 7px 0 var(--titlebar-inset);
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--bg-app);
+  -webkit-app-region: no-drag;
 }
 
-.titlebar-name {
-  font-size: calc(12px * var(--fs-scale));
-  font-weight: var(--fs-weight);
-  letter-spacing: 0.2px;
+.titlebar-mode::before {
+  content: '';
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: 29px;
+  z-index: -1;
+  border-radius: var(--r-ctl);
+  background: var(--bg-hover);
+  transition: transform 220ms var(--ease), background-color 220ms var(--ease);
+}
+
+.titlebar-mode.is-ai::before {
+  transform: translateX(29px);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated));
+}
+
+.titlebar-mode button {
+  width: 29px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  border-radius: var(--r-ctl);
+  background: transparent;
   color: var(--text-2);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
+  font-size: 14px;
+  cursor: pointer;
   transition: color var(--dur-1) var(--ease);
 }
 
-/* 失焦时整块降一档，跟 macOS 红绿灯变灰的观感一致 */
-.titlebar.is-blurred .titlebar-brand {
-  opacity: 0.6;
+.titlebar-mode button:is(:hover, [aria-pressed="true"]) { color: var(--text); }
+.titlebar-mode.is-ai button[aria-pressed="true"] { color: var(--accent); }
+.titlebar-mode button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.titlebar.is-blurred .titlebar-mode { opacity: 0.72; }
+
+.titlebar-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+
+.titlebar-tabs .tabbar-row {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.titlebar-tabs :is(.tabbar-wrap, .tab-arrow, .ctx-menu) { -webkit-app-region: no-drag; }
+.titlebar-tabs .tabbar-wrap { flex: 0 1 auto; }
+.titlebar-tabs .tabbar {
+  height: 100%;
+  /* 将标题栏底部分隔线的 1px 也计入上下留白。 */
+  padding-top: 1px;
+}
+.tabbar-tail { flex: 1 0 56px; -webkit-app-region: drag; }
+.tabbar-row.is-docking .tabbar-tail { -webkit-app-region: no-drag; }
+.titlebar:has(.tabbar-row.is-docking) { -webkit-app-region: no-drag; }
+.titlebar-tabs:has(.is-titlebar):not([inert]) ~ .titlebar-drag { display: none; }
+
+.titlebar-tabs-enter-active,
+.titlebar-tabs-leave-active { transition: opacity var(--window-motion); }
+.titlebar-tabs-enter-active :is(.tab-arrow, .tabbar-wrap),
+.titlebar-tabs-leave-active :is(.tab-arrow, .tabbar-wrap) { transition: transform var(--window-motion); }
+.titlebar-tabs-enter-from,
+.titlebar-tabs-leave-to { opacity: 0; }
+.titlebar-tabs-enter-from :is(.tab-arrow, .tabbar-wrap),
+.titlebar-tabs-leave-to :is(.tab-arrow, .tabbar-wrap) { transform: translateX(-12px); }
+
+.titlebar-context {
+  position: absolute;
+  inset: 0 max(162px, 21%) 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
 }
 
 .titlebar-drag {
-  flex: 1 1 auto;
-  min-width: 24px;
+  flex: 1 0 56px;
+  -webkit-app-region: drag;
 }
 
 /* 窗口按钮组：贴齐右上角、无圆角；命中区 46px 宽、撑满栏内高度（整条 36px，含 1px 底边） */
@@ -731,7 +804,19 @@ button {
 
 .titlebar-icon {
   pointer-events: none;
+  transition: transform var(--dur-1) var(--ease);
 }
+
+.titlebar-btn:active > .titlebar-icon,
+.titlebar-btn:active > .titlebar-size-icon { transform: scale(0.86); }
+.titlebar-size-icon { display: grid; transition: transform var(--dur-1) var(--ease); }
+.titlebar-size-icon > .titlebar-icon {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transform: scale(0.74);
+  transition: opacity var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.titlebar-size-icon > .titlebar-icon.is-current { opacity: 1; transform: scale(1); }
 
 /* gear — matches sidebar theme */
 .gear-btn {
@@ -761,6 +846,40 @@ button {
   display: flex;
   min-height: 0;
   position: relative;
+}
+
+.asset-tree-slot {
+  display: flex;
+  flex: none;
+  width: var(--asset-tree-width);
+  min-width: 0;
+  overflow: hidden;
+  transition: width 200ms var(--ease);
+}
+.asset-tree-slot > .sidebar { transition: transform 200ms var(--ease); }
+.asset-tree-slot.is-collapsed { width: 0; }
+.asset-tree-slot.is-collapsed > .sidebar { transform: translateX(-100%); }
+.asset-tree-slot.is-resizing { transition: none; }
+
+.mode-stage { position: relative; flex: 1; min-height: 0; }
+.mode-surface { position: absolute; inset: 0; }
+.mode-view-enter-active,
+.mode-view-leave-active { transition: opacity 180ms var(--ease), transform 220ms var(--ease); }
+.mode-view-enter-active { z-index: 1; }
+.mode-view-leave-active { pointer-events: none; }
+.mode-view-enter-from,
+.mode-view-leave-to { opacity: 0; transform: translateX(-10px); }
+.ai-workspace-view.mode-view-enter-from,
+.ai-workspace-view.mode-view-leave-to { transform: translateX(10px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-view-enter-active, .mode-view-leave-active,
+  .titlebar-tabs-enter-active, .titlebar-tabs-leave-active,
+  .titlebar-tabs-enter-active :is(.tab-arrow, .tabbar-wrap),
+  .titlebar-tabs-leave-active :is(.tab-arrow, .tabbar-wrap),
+  .asset-tree-slot, .asset-tree-slot > .sidebar, .titlebar-leading,
+  .titlebar-mode::before, .titlebar-btn, .titlebar-icon, .titlebar-size-icon,
+  .titlebar-size-icon > .titlebar-icon { transition: none; }
 }
 
 /* drag handle between sidebar and main pane (SFTP-splitter style) */
@@ -848,7 +967,6 @@ button {
   background: var(--bg-hover);
 }
 
-/* 选中项用「左侧 2px 主色 + 中性底」，不再整条刷主色底 */
 .tree .el-tree--highlight-current .el-tree-node.is-current > .el-tree-node__content {
   background: var(--bg-hover);
   box-shadow: inset 2px 0 0 var(--accent);
@@ -1171,7 +1289,7 @@ button {
   color: var(--text);
   background: var(--bg-hover);
   border-color: var(--border-strong);
-  box-shadow: none;
+  box-shadow: inset 0 2px 0 var(--accent);
 }
 
 .tab[draggable='true'] {
@@ -1247,7 +1365,7 @@ button {
   cursor: default;
 }
 
-/* 关闭按钮默认隐形，悬停或选中页签时才浮出来，页签本身保持干净 */
+/* SFTP 页签沿用悬停显示关闭按钮。 */
 .tab .x {
   cursor: pointer;
   width: 16px;
@@ -1262,6 +1380,11 @@ button {
 .tab:hover .x,
 .tab.active .x {
   opacity: 0.55;
+}
+
+.tabbar-row .tab .x {
+  opacity: 1;
+  color: var(--text-2);
 }
 
 .tab .x:hover {

@@ -1,7 +1,8 @@
 export default {
   'nav.home': '首页',
-  'nav.aiWorkspace': 'AI 工作台',
-  'nav.aiWorkspaceTab': '工作台',
+  'nav.workMode': '工作模式',
+  'nav.terminalMode': '终端模式',
+  'nav.aiMode': 'AI 模式',
   'nav.settings': '设置',
   'nav.logs': '日志',
   'nav.credentials': '凭证管理',
@@ -316,6 +317,7 @@ export default {
   'shortcuts.app.zoomOut': '页面缩小',
   'shortcuts.app.zoomReset': '重置缩放',
   'shortcuts.app.maximize': '最大化 / 还原窗口',
+  'shortcuts.app.toggleMode': '切换终端 / AI 模式',
   'shortcuts.unavailable': '当前无法执行该操作',
   'shortcuts.win.prev': '上一个窗口',
   'shortcuts.win.next': '下一个窗口',

@@ -605,6 +605,7 @@ class AiManager {
       // 写文件时既没有指定名也没有内存名，说明最终用的是 autoTitle 兜底：
       // 这条对话还没有「人工确认过」的名字，标记成可被 AI 自动命名。
       const fallbackTitle = !((typeof title === 'string' && title.trim()) || conv.title);
+      const ov = this.overrides.get(this._convSlot(conv.sessionId, conv.convKey)) || {};
       const summary = this.sessions.write({
         id: conv.recordId || 'ais-' + crypto.randomUUID(),
         ...conv.meta,
@@ -612,6 +613,9 @@ class AiManager {
         messages: conv.record,
         // 目标范围跟着会话走：加载这条会话时才能把引用的资产重新连回来
         targetAssets: Array.isArray(conv.targetAssets) ? conv.targetAssets : null,
+        // 会话级审批/模型选择一起落盘：重启后打开这条会话仍是当时选的那套，而不是回到默认
+        ...(ov.permission ? { permission: ov.permission } : {}),
+        ...(ov.modelRef ? { modelRef: ov.modelRef } : {}),
         touch,
         // 上下文与展示记录一起写：只存记录的话，加载时反推出来的上下文会跟当时发给模型的不一致
         context: {
@@ -825,9 +829,15 @@ class AiManager {
     const used = Number(rec.context && rec.context.used) || 0;
     conv.context = win ? { window: win, used, pct: Math.min(100, Math.round((used / win) * 100)), parts: null, reserve: 0 } : null;
     this.log && this.log.info('ai', 'ai session loaded', { sessionId: conv.sessionId, recordId: rec.id, messages: conv.record.length, contextMessages: conv.messages.length });
-    // 会话级覆盖一并交出：面板打开这条会话时要显示它自己的审批级别与模型，
-    // 只回记录会让下拉/权限条停留在上一条会话的值上
-    const ov = this.overrides.get(this._convSlot(conv.sessionId, conv.convKey)) || {};
+    // 会话级覆盖一并恢复并交出：落盘里记着的审批级别与模型选择在重启后继续生效，
+    // 记录里没有覆盖时清掉该槽位的旧值，避免切到这条会话还带着上一条的偏好
+    const slot = this._convSlot(conv.sessionId, conv.convKey);
+    const ov = {};
+    if (PERMISSIONS.includes(rec.permission)) ov.permission = rec.permission;
+    const modelRef = this._normalizeRef(rec.modelRef);
+    if (modelRef) ov.modelRef = modelRef;
+    if (ov.permission || ov.modelRef) this.overrides.set(slot, ov);
+    else this.overrides.delete(slot);
     return { ok: true, session: rec, permissionOverride: ov.permission || '', modelOverride: ov.modelRef || null };
   }
 
@@ -891,7 +901,9 @@ class AiManager {
     const sessionId = req && req.sessionId;
     const value = req && req.permission;
     if (!PERMISSIONS.includes(value)) throw aiError('AI_REQUEST', 'invalid permission');
-    this._override(sessionId, req && req.convId).permission = value;
+    const ov = this._override(sessionId, req && req.convId);
+    ov.permission = value;
+    this._persistOverride(sessionId, req && req.convId, { permission: value });
     this.log && this.log.info('ai', 'ai permission changed', { sessionId, permission: value });
     return { ok: true };
   }
@@ -901,8 +913,22 @@ class AiManager {
     const ref = this._normalizeRef(req && req.modelRef);
     if (!ref) throw aiError('AI_REQUEST', 'invalid model ref');
     this._override(req && req.sessionId, req && req.convId).modelRef = ref;
+    this._persistOverride(req && req.sessionId, req && req.convId, { modelRef: ref });
     this.log && this.log.info('ai', 'ai model changed', { sessionId: req && req.sessionId, model: ref.modelId });
     return { ok: true };
+  }
+
+  /** 已落盘的会话立刻把覆盖项写进记录文件；还没归档的新对话留待首轮 _archive 一并落盘。 */
+  _persistOverride(sessionId, convKey, patch) {
+    const conv = this.conversations.get(this._convSlot(sessionId, convKey));
+    if (!conv || !conv.recordId || !conv.meta || !this.sessions || !this.sessions.setOverrides) return;
+    try {
+      this.sessions.setOverrides(conv.meta.assetId, conv.meta.protocol, conv.recordId, patch);
+    } catch (e) {
+      this.log && this.log.warn('ai', 'ai session override persist failed', {
+        sessionId, recordId: conv.recordId, code: e.code, message: e.message,
+      });
+    }
   }
 
   /** 覆盖项按槽位存：工作台多条会话共用伪 sessionId，只按 sessionId 存会让模型/权限互相串。 */

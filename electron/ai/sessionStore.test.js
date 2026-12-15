@@ -94,4 +94,50 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
     expect(msgs.find((m) => m.role === 'todo').todos).toHaveLength(2);
     expect(msgs.find((m) => m.role === 'step').command).toBe('du -sh /var');
   });
+
+  it('会话级审批级别与模型选择随记录落盘，局部更新不互相覆盖', () => {
+    const s = store();
+    s.write({
+      id: 'ais-test', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      title: '偏好落盘', messages: [{ role: 'user', text: '你好' }],
+      permission: 'full', modelRef: { serviceId: 'svc-a', modelId: 'm-1' },
+    });
+    expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
+      permission: 'full', modelRef: { serviceId: 'svc-a', modelId: 'm-1' },
+    });
+
+    // 只改模型：审批级别保留
+    s.setOverrides('a-1', 'ssh', 'ais-test', { modelRef: { serviceId: 'svc-b', modelId: 'm-2' } });
+    expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
+      permission: 'full', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
+    });
+
+    // 只改审批级别：模型保留
+    s.setOverrides('a-1', 'ssh', 'ais-test', { permission: 'ask' });
+    expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
+      permission: 'ask', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
+    });
+
+    // 改名 / 置顶只动自己的字段，不把覆盖洗掉
+    s.rename('a-1', 'ssh', 'ais-test', '新名字');
+    s.pin('a-1', 'ssh', 'ais-test', true);
+    expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
+      title: '新名字', pinned: true, permission: 'ask', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
+    });
+
+    // 归档只携带审批级别时，沿用磁盘上的模型
+    s.write({
+      id: 'ais-test', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      title: '新名字', messages: [{ role: 'user', text: '你好' }, { role: 'ai', text: '在的' }], permission: 'auto',
+    });
+    expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
+      permission: 'auto', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
+    });
+
+    // 脏值按白名单丢弃
+    s.setOverrides('a-1', 'ssh', 'ais-test', { permission: 'bogus', modelRef: { serviceId: '', modelId: 'x' } });
+    const clean = s.read('a-1', 'ssh', 'ais-test');
+    expect(clean.permission).toBeUndefined();
+    expect(clean.modelRef).toBeUndefined();
+  });
 });

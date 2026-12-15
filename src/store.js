@@ -9,10 +9,9 @@ import { normalizeLayout } from './lib/dashGrid.js';
 export const store = reactive({
   snapshot: { groups: [], credentials: [], recent: [], settings: { theme: 'system', lang: 'zh', dataPath: '', zoom: 100, font: 'default' } },
   activeTab: 'home',
+  workspaceMode: 'traditional',
   tabs: [
     { id: 'home', title: '首页', closable: false, icon: 'HomeFilled', titleKey: 'nav.home' },
-    /** AI 工作台：全局运维控制台（不绑定 SSH 会话），与会话内嵌面板分工见 AiWorkspaceView 注释 */
-    { id: 'ai-workspace', title: 'AI 工作台', closable: false, icon: 'ai', titleKey: 'nav.aiWorkspace' },
   ],
   activeAssetId: null,
   activeGroupId: null,
@@ -192,10 +191,10 @@ export function releaseAiTargets(hostTabId) {
   }
 }
 
-/** 关闭 AI 工作台页签：撤销全部会话隔离的目标范围（ws: 记录键 + ws-live: 本地键）。 */
+/** AI 模式卸载时撤销全部会话隔离的目标范围。 */
 export function releaseAllWorkspaceTargets() {
   for (const key of Object.keys(store.aiTargets)) {
-    if (key.startsWith('ws:')) releaseAiTargets(key);
+    if (key.startsWith('ws:') || key.startsWith('ws-live:')) releaseAiTargets(key);
   }
 }
 
@@ -313,6 +312,7 @@ export async function installUpdate() {
 }
 
 export function openTab(tab, anchorTabId) {
+  store.workspaceMode = 'traditional';
   const found = store.tabs.find((t) => t.id === tab.id);
   if (found) {
     focusSessionTab(found.id);
@@ -320,7 +320,7 @@ export function openTab(tab, anchorTabId) {
   }
   store.tabs.push(tab);
   store.activeTab = tab.id;
-  // 新页签默认进主栏（左上角第一个区域），与「右键资产新建连接落主栏」的约定一致；
+  // 新页签默认进主栏，与「右键资产新建连接落主栏」的约定一致；
   // 带锚点（页签右键"复制会话"）时改落锚点所在区域、紧跟锚点之后。
   reconcileLayout();
   if (anchorTabId) placeTabAfterAnchor(tab.id, anchorTabId);
@@ -331,9 +331,7 @@ export function closeTab(id) {
   if (i < 0 || !store.tabs[i].closable) return;
   const tab = store.tabs[i];
   // 宿主页签关闭：它的 AI 多机目标范围一并撤销，引用归零的后台通道断开。
-  // AI 工作台页签的范围按会话隔离存放在 ws:/ws-live: 键下，整批撤销
-  if (id === 'ai-workspace') releaseAllWorkspaceTargets();
-  else if (store.aiTargets[id]) releaseAiTargets(id);
+  if (store.aiTargets[id]) releaseAiTargets(id);
   // Close ends the session now, in the same click; waiting for the view to be destroyed would keep
   // a connection that no longer has any tab running.
   if ((tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId && api.sshDisconnect) {
@@ -373,6 +371,7 @@ export function refreshSessionTab(id) {
 export function focusSessionTab(tabId) {
   const tab = findTab(tabId);
   if (!tab) return;
+  store.workspaceMode = 'traditional';
   tab.activity = false;
   store.activeTab = tabId;
   // 分屏窗口里让页签所在区域切到它，否则视图停在别的页签上看不见。
@@ -417,8 +416,8 @@ function isDetachable(tab) {
  */
 let dockTarget = null;
 
-export function setDockTarget(tabId, beforeId, regionId) {
-  dockTarget = { tabId, beforeId, regionId: regionId || '' };
+export function setDockTarget(tabId, beforeId, regionId, zone = 'center') {
+  dockTarget = { tabId, beforeId, regionId: regionId || '', zone };
 }
 
 /** A rejected dock request must not leave a slot behind for some later merge to consume. */
@@ -432,8 +431,8 @@ export function clearDockTarget(tabId) {
  */
 let pendingRegionDrop = null;
 
-export function setPendingRegionDrop(tabId, regionId, beforeId) {
-  pendingRegionDrop = { tabId, regionId: regionId || '', beforeId: beforeId || null };
+export function setPendingRegionDrop(tabId, regionId, beforeId, zone = 'center') {
+  pendingRegionDrop = { tabId, regionId: regionId || '', beforeId: beforeId || null, zone };
 }
 
 export function clearPendingRegionDrop(tabId) {
@@ -457,14 +456,17 @@ export function applyDetached(tabId, detached) {
   if (detached && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId) markSessionHandover(tabId);
   tab.detached = detached;
   if (!detached) {
-    if (dockTarget && dockTarget.tabId === tabId) {
-      const { beforeId, regionId } = dockTarget;
-      dockTarget = null;
-      moveTab(tabId, beforeId);
-      if (regionId && store.layout) layoutMoveTab(tabId, regionId, beforeId);
-      else reconcileLayout();
-    }
+    store.workspaceMode = 'traditional';
     store.activeTab = tabId;
+    if (dockTarget && dockTarget.tabId === tabId) {
+      const drop = dockTarget;
+      dockTarget = null;
+      if (drop.zone === 'center') moveTab(tabId, drop.beforeId);
+      reconcileLayout();
+      placeDroppedTab(drop);
+    } else {
+      reconcileLayout();
+    }
     return;
   }
   // 拆出后立即从布局树摘除：区域空了就地收拢，停放副本不再占任何区域。
@@ -535,11 +537,11 @@ export function applyGroupTabs(tabs) {
   // 一次消费：快照到达时若记着拖放落点，把新页签从主栏挪进瞄准的区域与位置；
   // 记着复制锚点且恰好新增一枚时，把复制页签落进源页签所在区域紧跟其后。
   const drop = pendingRegionDrop;
-  pendingRegionDrop = null;
   const anchor = pendingCopyAnchor;
   reconcileLayout();
   if (drop && list.some((tab) => tab.id === drop.tabId) && store.layout) {
-    layoutMoveTab(drop.tabId, drop.regionId || layoutMainRegionId(), drop.beforeId);
+    pendingRegionDrop = null;
+    placeDroppedTab(drop);
   } else if (anchor && added.length === 1 && list.some((tab) => tab.id === anchor)) {
     placeTabAfterAnchor(added[0].id, anchor);
     pendingCopyAnchor = null;
@@ -615,14 +617,14 @@ export async function openCopyForGroup(source, groupId) {
 }
 
 /** 页签归哪个窗口由主进程定；这里只发请求，本窗口的落位靠回推的组快照。 */
-export async function detachTab(tabId, fromDrag, groupId) {
+export async function detachTab(tabId, fromDrag, fromSurface = false) {
   const tab = findTab(tabId);
   if (!tab || !isDetachable(tab) || tab.detached) return;
   unwrap(
     await api.sessionDetach({
       tab: tabPayload(tab),
       fromDrag: !!fromDrag,
-      groupId: groupId ? String(groupId) : undefined,
+      fromSurface,
     })
   );
 }
@@ -671,7 +673,7 @@ export function applyTabState(payload) {
  * split 节点带方向与比例，叶子区域持有一组页签和它的活动页签。
  * 独立窗口的页签成员与顺序仍由主进程组快照决定；主窗口以 store.tabs 里未拆出的页签为准。
  * reconcileLayout 负责双向对齐：消失（关闭/拆出）的摘除收拢，新来的按 store.tabs 顺序
- * 插进主栏（左上角第一个区域）——没有已落位的邻居时排在主栏末尾，首页恒在主栏首位。 */
+ * 插进主栏——没有已落位的邻居时排在主栏末尾，首页恒在主栏首位。 */
 
 let regionSeq = 0;
 
@@ -697,22 +699,20 @@ function findRegion(node, id) {
   return findRegion(node.a, id) || findRegion(node.b, id);
 }
 
-/** 固定页签（首页 / AI 工作台）恒在左上角第一个区域：既不能被拖走，也不能被分出去。 */
+/** 固定页签不能被拖走或拆出。 */
 function isFixedTab(tabId) {
   const tab = findTab(tabId);
   return !!tab && !tab.closable;
-}
-
-/** 区域里是否住着固定页签：这样的区域必须留在左上角，拖它左/上边缘时新区域只能落在另一侧。 */
-export function regionHasFixedTab(regionId) {
-  const g = store.layout && findRegion(store.layout, regionId);
-  return !!g && g.tabs.some((id) => isFixedTab(id));
 }
 
 function regionOfTab(node, tabId) {
   if (!node) return null;
   if (node.type === 'group') return node.tabs.indexOf(tabId) >= 0 ? node : null;
   return regionOfTab(node.a, tabId) || regionOfTab(node.b, tabId);
+}
+
+function layoutMainRegion() {
+  return regionOfTab(store.layout, 'home') || layoutLeaves(store.layout)[0];
 }
 
 function collectRegionTabs(node, out) {
@@ -797,7 +797,7 @@ export function reconcileLayout() {
   for (let i = 0; i < ids.length; i += 1) {
     const id = ids[i];
     if (placed.has(id)) continue;
-    const main = layoutLeaves(store.layout)[0];
+    const main = layoutMainRegion();
     if (!main) {
       store.layout = newRegion([id], store.activeTab === id ? id : null);
       placed.add(id);
@@ -843,10 +843,17 @@ export function reportRegionOrder() {
   api.sessionGroupOrder({ tabIds: ids }).catch(() => {});
 }
 
-/** 左上角第一个区域＝主栏：新会话与从别的窗口拖进来的页签都落这里。 */
+/** 首页所在区域为主栏；无首页的独立窗口取第一个区域。 */
 export function layoutMainRegionId() {
-  const first = layoutLeaves(store.layout)[0];
-  return first ? first.id : '';
+  return layoutMainRegion()?.id || '';
+}
+
+function placeDroppedTab({ tabId, regionId, beforeId, zone }) {
+  if (!store.layout) return;
+  const target = findRegion(store.layout, regionId) || layoutMainRegion();
+  if (!target) return;
+  if (zone !== 'center' && target.tabs.some((id) => id !== tabId)) layoutSplitTab(tabId, target.id, zone);
+  else layoutMoveTab(tabId, target.id, beforeId);
 }
 
 /** 栏内落位或跨区移入；beforeTabId 为空表示放到末尾。 */
@@ -877,6 +884,8 @@ export function layoutMoveTab(tabId, toRegionId, beforeTabId) {
 export function layoutSplitTab(tabId, regionId, zone) {
   if (!store.layout) return;
   if (isFixedTab(tabId)) return;
+  const target = findRegion(store.layout, regionId);
+  if (!target) return;
   handoverAllLive();
   const from = regionOfTab(store.layout, tabId);
   if (from && from.id === regionId && from.tabs.length === 1) return;
@@ -885,12 +894,9 @@ export function layoutSplitTab(tabId, regionId, zone) {
     if (from.active === tabId) from.active = activeAfterRemoval(from, tabId);
     pruneLayout();
   }
-  const target = findRegion(store.layout, regionId);
-  if (!target) return;
   const ng = newRegion([tabId], tabId);
   const dir = zone === 'left' || zone === 'right' ? 'row' : 'col';
-  // 含固定页签的区域恒在左上角：拖它的左/上边缘时，新区域只能落在它的右侧/下方。
-  const first = !regionHasFixedTab(regionId) && (zone === 'left' || zone === 'top');
+  const first = zone === 'left' || zone === 'top';
   const piece = { type: 'split', dir, ratio: 0.5, a: first ? ng : target, b: first ? target : ng };
   const repl = (node) => {
     if (node.type === 'group' && node.id === regionId) return piece;
@@ -923,17 +929,18 @@ export function layoutRegionTabs(tabId) {
 export function layoutUnsplit() {
   if (!store.layout) return;
   const leaves = layoutLeaves(store.layout);
-  const main = leaves[0];
+  const main = layoutMainRegion();
   if (!main || leaves.length < 2) return;
   handoverAllLive();
   const moving = [];
-  leaves.slice(1).forEach((g) => {
+  leaves.filter((g) => g.id !== main.id).forEach((g) => {
     g.tabs.forEach((id) => moving.push(id));
     g.tabs = [];
   });
   main.tabs.push(...moving);
   pruneLayout();
-  if (!store.tabs.some((tab) => tab.id === store.activeTab)) store.activeTab = main.active || main.tabs[0] || '';
+  if (main.tabs.includes(store.activeTab)) main.active = store.activeTab;
+  else store.activeTab = main.active || main.tabs[0] || '';
 }
 
 /** 同资产同方式再开一条会话；非 SSH 的页签 id 稳定，会命中原页签而不是新开。 */
@@ -955,10 +962,8 @@ export function moveTab(id, beforeId) {
   const from = store.tabs.findIndex((tab) => tab.id === id);
   const before = beforeId === null ? store.tabs.length : store.tabs.findIndex((tab) => tab.id === beforeId);
   if (from < 0 || !store.tabs[from].closable || before < 0 || id === beforeId) return;
-  // 主窗口首页与 AI 工作台恒在最前；独立窗口没有它们，第一条就可以被插到最前。
-  const floor = store.tabs[0] && store.tabs[0].id === 'home'
-    ? (store.tabs[1] && store.tabs[1].id === 'ai-workspace' ? 2 : 1)
-    : 0;
+  // 主窗口首页恒在最前；独立窗口的第一条会话可以移到最前。
+  const floor = store.tabs[0] && store.tabs[0].id === 'home' ? 1 : 0;
   const to = Math.max(floor, before > from ? before - 1 : before);
   if (from === to) return;
   const tabs = store.tabs.slice();

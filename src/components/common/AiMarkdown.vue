@@ -11,9 +11,9 @@ const BLOCK_TYPES = ['paragraph', 'heading', 'code', 'blockquote', 'table', 'hr'
  * 按文本长度分档：短回答直接跟拍（打字机才逐字可见），长文本才拉开间隔控制开销。
  */
 function parseGap(len) {
-  if (len < 4000) return 0;
-  if (len < 12000) return 50;
-  return 150;
+  if (len < 6000) return 0;
+  if (len < 20000) return 32;
+  return 80;
 }
 /** 复制按钮的「已复制」提示停留时长。 */
 const COPIED_MS = 1200;

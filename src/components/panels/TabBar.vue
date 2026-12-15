@@ -1,13 +1,15 @@
 <template>
   <div
     class="tabbar-row"
-    @dragover="onRowDragOver"
+    :class="{ 'is-titlebar': titlebar, 'is-docking': docking }"
+    @dragover="onTabDragOver"
     @dragleave="onRowDragLeave"
-    @drop="onRowDrop"
+    @drop="onTabDrop"
   >
     <button
       v-if="showToggle"
       class="tab-arrow tab-toggle"
+      :aria-expanded="!treeHidden"
       :aria-label="$t('tab.toggleTree')"
       :title="$t('tab.toggleTree')"
       @click="$emit('toggle-tree')"
@@ -23,9 +25,7 @@
       ref="tabbarWrap"
       class="tabbar-wrap"
       @scroll.passive="updateTabArrows"
-      @dragover="onTabDragOver"
       @dragleave="onTabDragLeave"
-      @drop="onTabDrop"
     >
       <div class="tabbar">
         <template v-for="(t, index) in tabs" :key="t.id">
@@ -75,6 +75,7 @@
       :aria-label="$t('tab.scrollRight')"
       @click="scrollTabs(1)"
     ><el-icon><ArrowRight /></el-icon></button>
+    <div v-if="titlebar" class="tabbar-tail" aria-hidden="true"></div>
     <ctx-menu ref="tabCtxMenu" @select="onTabCtxSelect" />
   </div>
 </template>
@@ -119,7 +120,9 @@ export default {
   props: {
     node: { type: Object, required: true },
     main: { type: Boolean, default: false },
+    titlebar: { type: Boolean, default: false },
     treeHidden: { type: Boolean, default: false },
+    visible: { type: Boolean, default: true },
   },
   data() {
     return {
@@ -130,6 +133,7 @@ export default {
       tabScrollLeft: false,
       tabScrollRight: false,
       dockGhostIndex: -1,
+      docking: false,
     };
   },
   computed: {
@@ -153,6 +157,13 @@ export default {
     treeHidden() {
       this.scheduleReportBounds();
     },
+    visible() {
+      this.$nextTick(() => {
+        this.updateTabArrows();
+        if (this.visible) this.scrollActiveTabIntoView();
+        this.reportTabbarBounds();
+      });
+    },
   },
   created() {
     this._tabScrollFrame = 0;
@@ -161,6 +172,7 @@ export default {
     this._tabResizeObs = null;
     this._boundsTimer = 0;
     this._offDockClear = null;
+    this._offDockStart = null;
   },
   mounted() {
     this.observeTabbar();
@@ -169,12 +181,19 @@ export default {
     if (this.main) window.addEventListener('resize', this.scheduleReportBounds);
     // 源窗口取消拖放或渲染进程中途死掉时不会给本窗口发 dragleave，落点提示只能由主进程统一收回。
     if (api.onSessionDockClear) {
-      this._offDockClear = api.onSessionDockClear(() => this.clearDockGhost());
+      this._offDockClear = api.onSessionDockClear(() => {
+        this.docking = false;
+        this.clearDockGhost();
+      });
+    }
+    if (this.titlebar && api.onSessionDockStart) {
+      this._offDockStart = api.onSessionDockStart(() => { this.docking = true; });
     }
   },
   beforeUnmount() {
     if (this._tabResizeObs) this._tabResizeObs.disconnect();
     if (this._offDockClear) this._offDockClear();
+    if (this._offDockStart) this._offDockStart();
     if (this._boundsTimer) clearTimeout(this._boundsTimer);
     if (this.main) window.removeEventListener('resize', this.scheduleReportBounds);
   },
@@ -186,7 +205,6 @@ export default {
       // touch localeTick so the home tab label follows language switches
       void this.localeTick;
       if (tab.id === 'home') return this.$t('nav.home');
-      if (tab.id === 'ai-workspace') return this.$t('nav.aiWorkspaceTab');
       return tab.title;
     },
     /** 状态点提示：没在看的页签有新输出时点转蓝，文案补一句说明，不加图标 */
@@ -251,28 +269,10 @@ export default {
       reportRegionOrder();
       this.endTabDrag();
     },
-    isForeignDrag(event) {
-      return (
-        !tabDrag.tabId &&
-        !!event.dataTransfer &&
-        Array.from(event.dataTransfer.types).includes(TAB_DRAG_TYPE)
-      );
-    },
-    /** 上报给主进程判定的是整条栏；栏左边的按钮区也要能接住瞄准中的落点。 */
-    onRowDragOver(event) {
-      if (!this.isForeignDrag(event)) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      this.updateDockGhost(event.clientX);
-    },
     onRowDragLeave(event) {
       if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return;
+      this.onTabDragLeave(event);
       this.clearDockGhost();
-    },
-    onRowDrop(event) {
-      if (!this.isForeignDrag(event)) return;
-      event.preventDefault();
-      this.acceptForeignTab(event.dataTransfer.getData(TAB_DRAG_TYPE), event.clientX);
     },
     updateTabDropTarget() {
       const tabs = this.$refs.tabbarWrap.querySelectorAll('.tab[draggable="true"]');
@@ -295,11 +295,11 @@ export default {
         this._tabScrollFrame = requestAnimationFrame(this.scrollTabsForDrag);
       }
     },
-    endTabDrag() {
+    endTabDrag(event) {
       const dragged = tabDrag.tabId;
       // 松手不在任何落点上＝拖出窗口，按拆分独立窗口处理；跨窗口投放时主进程会在
       // session:detach 里按"页签已在别的窗口"兜底取消，不会重复建窗。
-      const detach = dragged && !tabDrag.handled && tabDrag.detachable;
+      const detach = dragged && !tabDrag.handled && tabDrag.detachable && event?.dataTransfer?.dropEffect !== 'move';
       if (tabDrag.prepared) {
         tabDrag.prepared = false;
         if (api.sessionDockAbort) api.sessionDockAbort({}).catch(() => {});
@@ -337,7 +337,7 @@ export default {
           break;
         }
       }
-      // 主栏的固定页签（首页 / AI 工作台）恒在栏首：外来页签只能落在它们之后，插不进两者中间
+      // 外来页签只能落在栏首的固定页签之后。
       let floor = 0;
       while (floor < this.tabs.length && !this.tabs[floor].closable) floor += 1;
       this.dockGhostIndex = Math.max(floor, Math.min(index, this.tabs.length));
@@ -407,8 +407,7 @@ export default {
     reportTabbarBounds() {
       // 只有主栏的矩形参与跨窗口拖放命中判定；别的区域上报会覆盖同一窗口的主栏矩形。
       if (!this.main || !api.sessionTabbarBounds || !this.$el || !this.$el.getBoundingClientRect) return;
-      const rect = this.$el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      const rect = this.visible ? this.$el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
       api
         .sessionTabbarBounds({ x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) })
         .catch(() => {});
@@ -430,6 +429,8 @@ export default {
       });
       this._tabResizeObs.observe(wrap);
       if (wrap.firstElementChild) this._tabResizeObs.observe(wrap.firstElementChild);
+      const leading = this.$el.closest('.titlebar')?.querySelector('.titlebar-leading');
+      if (leading) this._tabResizeObs.observe(leading);
     },
     updateTabArrows() {
       const wrap = this.$refs.tabbarWrap;
