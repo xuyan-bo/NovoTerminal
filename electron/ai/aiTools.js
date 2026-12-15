@@ -1568,6 +1568,7 @@ function cancelSessionJobs(sessionId) {
  */
 function createTools(ctx) {
   const { sessionId, target, cwd, settings, requestApproval, requestChoice, readScreen, signal, log } = ctx;
+  const jobScope = ctx.jobScope || sessionId;
   /** 子代理模式：只报只读工具，写操作在闸门处直接拦下。 */
   const readOnlyOnly = ctx.subagent === true;
   const hosts = Array.isArray(ctx.hosts)
@@ -1689,7 +1690,7 @@ function createTools(ctx) {
     const handle = spawn(target.client, line, target.charset);
     const raced = await settleOrTimeout(handle, timeoutMs, signal);
     if (raced.timeout) {
-      const job = registerJob(sessionId, handle, runLine, {
+      const job = registerJob(jobScope, handle, runLine, {
         host: target.host, assetName: (hosts[0] && hosts[0].assetName) || '',
       }, signal);
       const { stdout, stderr } = handle.output();
@@ -1779,7 +1780,7 @@ function createTools(ctx) {
       const raced = await settleOrTimeout(handle, settings.commandTimeoutSec * 1000, signal);
       // 与单机同一条口径：超时的那一台转后台，其余主机照常回报，整批不会一起失败
       if (raced.timeout) {
-        const job = registerJob(sessionId, handle, runLine, { host: h.host, assetName: h.assetName || '' }, signal);
+        const job = registerJob(jobScope, handle, runLine, { host: h.host, assetName: h.assetName || '' }, signal);
         const { stdout, stderr } = handle.output();
         const body = clip(stdout, perHost) + (stderr ? '\n[stderr]\n' + clip(stderr, Math.min(1000, perHost)) : '');
         return {
@@ -2041,7 +2042,7 @@ function createTools(ctx) {
   function findJob(rawId) {
     const id = typeof rawId === 'string' ? rawId.trim() : '';
     if (!id) return null;
-    return jobsOf(sessionId).get(id) || null;
+    return jobsOf(jobScope).get(id) || null;
   }
 
   async function waitJob(args = {}) {
@@ -2088,7 +2089,7 @@ function createTools(ctx) {
     if (!job) {
       return { channel: 'job', failed: true, text: '没有找到后台任务「' + String(args.job_id || '') + '」，它可能已经结束并被清理。' };
     }
-    jobsOf(sessionId).delete(job.id);
+    jobsOf(jobScope).delete(job.id);
     if (job.finished) {
       return { channel: 'job', text: '后台任务 ' + job.id + ' 已经结束（exit ' + (job.exitCode == null ? '?' : job.exitCode) + '），不需要再停。' };
     }

@@ -283,6 +283,7 @@ class AiManager {
     this.conversations = new Map(); // sessionId -> conversation
     /** 会话内的偏好覆盖（审批级别、模型）；没有覆盖的项跟随设置里的默认值，随会话一起销毁。 */
     this.overrides = new Map(); // sessionId -> { permission?, modelRef? }
+    this.deletedWorkspaceIds = new Set();
     this.pendingScreens = new Map(); // requestId -> { sessionId, resolve, timer }
     /** 选区翻译/释义这类一次性请求：不建会话、不落盘，发完即从表里移除。 */
     this.oneShots = new Map(); // requestId -> { abort, ownerId }
@@ -382,6 +383,7 @@ class AiManager {
    * 不该让纯文件操作跟着失败；没有资产身份时才回退到当前会话的 meta。
    */
   _recordScope(req) {
+    if (req && req.sessionId === WORKSPACE_ID) return this._meta(WORKSPACE_ID).meta;
     const assetId = req && req.assetId;
     const protocol = req && req.protocol;
     if (typeof assetId === 'string' && /^a-[a-zA-Z0-9-]{1,64}$/.test(assetId)
@@ -389,6 +391,47 @@ class AiManager {
       return { assetId, protocol };
     }
     return this._meta(req && req.sessionId, req && req.convId).meta;
+  }
+
+  _workspaceSession(req, create = false) {
+    const key = req && req.convId;
+    if (req?.sessionId !== WORKSPACE_ID || typeof key !== 'string' || !/^ws:ais-[a-zA-Z0-9-]{1,64}$/.test(key)) {
+      throw aiError('AI_REQUEST', 'invalid workspace conversation');
+    }
+    if (this.deletedWorkspaceIds.has(key)) throw aiError('AI_SESSION_GONE', '会话记录不存在');
+    const conv = this._meta(WORKSPACE_ID, key);
+    if (conv.recordId) return conv;
+    const id = key.slice(3);
+    const { assetId, protocol } = conv.meta;
+    const saved = this.sessions.read(assetId, protocol, id);
+    if (!saved && !create) throw aiError('AI_SESSION_GONE', '会话记录不存在');
+    if (saved) {
+      this.openSession({ ...req, id });
+      return conv;
+    }
+    const defaults = this._workspaceDefaults();
+    this.sessions.write({ ...conv.meta, id, ...defaults, messages: [] });
+    Object.assign(this._override(WORKSPACE_ID, key), defaults);
+    conv.recordId = id;
+    return conv;
+  }
+
+  _workspaceDefaults() {
+    const defaults = this.settings();
+    const service = defaults.services.find((item) => item.models.length);
+    return {
+      permission: defaults.permission,
+      modelRef: defaults.defaultRef || (service ? { serviceId: service.id, modelId: service.models[0].id } : null),
+      permissionRules: defaults.permissionRules,
+    };
+  }
+
+  saveWorkspaceDraft(req) {
+    if (typeof req?.draft !== 'string') throw aiError('AI_REQUEST', 'invalid workspace draft');
+    const conv = this._workspaceSession(req, true);
+    const { assetId, protocol } = conv.meta;
+    this.sessions.setOverrides(assetId, protocol, conv.recordId, { draft: req.draft });
+    return { ok: true, recordId: conv.recordId };
   }
 
   _record(conv, entry) {
@@ -696,9 +739,6 @@ class AiManager {
   async listSessions(req) {
     const conv = this._meta(req && req.sessionId, req && req.convId);
     const sessions = this.sessions ? await this.sessions.list(conv.meta.assetId, conv.meta.protocol) : [];
-    // 工作台里正在后台跑的会话：给出 recordId（侧栏转圈/绿点）与真实运行槽位 convKey 的映射。
-    // 多轮会话在 ws-live: 槽位运行、侧栏却是 ws:recordId 记录行，切回必须按真实槽位还原现场，
-    // 否则事件 convKey 对不上，内容会永远停在落盘那一刻、看起来像「切回来内容没了」。
     const runningIds = [];
     const runningConvs = {};
     // 卡在审批或反问上的会话：侧栏不该继续显示「转圈」，那是等用户，不是机器在跑
@@ -729,7 +769,7 @@ class AiManager {
 
   renameSession(req) {
     const scope = this._recordScope(req);
-    const conv = this.conversations.get(this._convSlot(req && req.sessionId, req && req.convId));
+    const conv = this.conversations.get(this._convSlot(req && req.sessionId, req?.sessionId === WORKSPACE_ID ? 'ws:' + req.id : req?.convId));
     const session = this.sessions.rename(scope.assetId, scope.protocol, req.id, req.title);
     // 改的正是当前这条记录时，内存里的名字必须跟着变，否则下一轮写文件会覆盖回旧名
     if (conv && req.id === conv.recordId) {
@@ -741,10 +781,19 @@ class AiManager {
 
   removeSession(req) {
     const scope = this._recordScope(req);
-    const conv = this.conversations.get(this._convSlot(req && req.sessionId, req && req.convId));
+    const workspace = req?.sessionId === WORKSPACE_ID;
+    const slot = this._convSlot(req?.sessionId, workspace ? 'ws:' + req.id : req?.convId);
+    const conv = this.conversations.get(slot);
     // 与归档同一条护栏：回合还在跑时删当前记录，晚到的 _archive 会把整份内容原样写回来，等于没删掉
     if (conv && conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     this.sessions.remove(scope.assetId, scope.protocol, req.id);
+    if (workspace) {
+      this.deletedWorkspaceIds.add('ws:' + req.id);
+      cancelSessionJobs(slot);
+      this.conversations.delete(slot);
+      this.overrides.delete(slot);
+      return { ok: true };
+    }
     const cleared = !!conv && req.id === conv.recordId;
     if (cleared) {
       // 删掉的就是当前对话：内存里一并丢掉，不然下一轮会把它当成新会话再写一份
@@ -773,17 +822,18 @@ class AiManager {
    * 空清单 = 回到「全部资产」，记录里的 targetAssets 字段一并删除。
    */
   updateSessionTargets(req) {
-    const conv = this._meta(req && req.sessionId, req && req.convId);
+    const conv = req?.sessionId === WORKSPACE_ID && /^ws:ais-/.test(req.convId || '')
+      ? this._workspaceSession(req, true) : this._meta(req?.sessionId, req?.convId);
     const seen = new Set();
     const listed = (Array.isArray(req && req.targetAssets) ? req.targetAssets : [])
       .filter((t) => t && typeof t.assetId === 'string' && /^a-[a-zA-Z0-9-]{1,64}$/.test(t.assetId)
         && !seen.has(t.assetId) && (seen.add(t.assetId), true))
       .slice(0, TARGET_CAP)
       .map((t) => ({ assetId: t.assetId, assetName: typeof t.assetName === 'string' ? t.assetName.slice(0, 120) : '' }));
-    conv.targetAssets = listed.length ? listed : null;
     if (conv.recordId) {
       this.sessions.setTargetAssets(conv.meta.assetId, conv.meta.protocol, conv.recordId, listed);
     }
+    conv.targetAssets = listed.length ? listed : null;
     return { ok: true };
   }
 
@@ -805,6 +855,9 @@ class AiManager {
    * 载入前无条件把内存里的对话写回文件，避免切走时丢掉刚产生的几轮。
    */
   openSession(req) {
+    if (req?.sessionId === WORKSPACE_ID && /^ws:ais-/.test(req.convId || '') && req.convId !== 'ws:' + req.id) {
+      throw aiError('AI_REQUEST', 'workspace conversation does not match record');
+    }
     const conv = this._meta(req && req.sessionId, req && req.convId);
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     // 只归档还没落过盘的进行中对话（_archive 内部对空记录自会跳过）。
@@ -822,6 +875,7 @@ class AiManager {
     // 载入的是已有记录：标题以落盘的那份为准，不再触发自动命名
     conv.titleAuto = false;
     conv.messages = this._contextFromRecord(rec);
+    conv.todos = conv.record.findLast((entry) => entry.role === 'todo')?.todos || [];
     conv.compressTurn = 0;
     const ratio = Number(rec.context && rec.context.ratio);
     conv.tokenRatio = ratio >= 0.4 && ratio <= 3 ? ratio : 1;
@@ -836,6 +890,15 @@ class AiManager {
     if (PERMISSIONS.includes(rec.permission)) ov.permission = rec.permission;
     const modelRef = this._normalizeRef(rec.modelRef);
     if (modelRef) ov.modelRef = modelRef;
+    if (conv.sessionId === WORKSPACE_ID && /^ws:ais-/.test(conv.convKey)) {
+      const defaults = this._workspaceDefaults();
+      ov.permissionRules = rec.permissionRules || defaults.permissionRules;
+      if (!rec.permissionRules || !ov.permission || (!ov.modelRef && defaults.modelRef)) {
+        ov.permission ||= defaults.permission;
+        ov.modelRef ||= defaults.modelRef;
+        this.sessions.setOverrides(conv.meta.assetId, conv.meta.protocol, rec.id, ov);
+      }
+    }
     if (ov.permission || ov.modelRef) this.overrides.set(slot, ov);
     else this.overrides.delete(slot);
     return { ok: true, session: rec, permissionOverride: ov.permission || '', modelOverride: ov.modelRef || null };
@@ -901,9 +964,10 @@ class AiManager {
     const sessionId = req && req.sessionId;
     const value = req && req.permission;
     if (!PERMISSIONS.includes(value)) throw aiError('AI_REQUEST', 'invalid permission');
+    if (sessionId === WORKSPACE_ID) this._workspaceSession(req, true);
     const ov = this._override(sessionId, req && req.convId);
-    ov.permission = value;
     this._persistOverride(sessionId, req && req.convId, { permission: value });
+    ov.permission = value;
     this.log && this.log.info('ai', 'ai permission changed', { sessionId, permission: value });
     return { ok: true };
   }
@@ -912,8 +976,9 @@ class AiManager {
   setModel(req) {
     const ref = this._normalizeRef(req && req.modelRef);
     if (!ref) throw aiError('AI_REQUEST', 'invalid model ref');
-    this._override(req && req.sessionId, req && req.convId).modelRef = ref;
+    if (req.sessionId === WORKSPACE_ID) this._workspaceSession(req, true);
     this._persistOverride(req && req.sessionId, req && req.convId, { modelRef: ref });
+    this._override(req && req.sessionId, req && req.convId).modelRef = ref;
     this.log && this.log.info('ai', 'ai model changed', { sessionId: req && req.sessionId, model: ref.modelId });
     return { ok: true };
   }
@@ -928,6 +993,7 @@ class AiManager {
       this.log && this.log.warn('ai', 'ai session override persist failed', {
         sessionId, recordId: conv.recordId, code: e.code, message: e.message,
       });
+      if (sessionId === WORKSPACE_ID) throw e;
     }
   }
 
@@ -1008,7 +1074,8 @@ class AiManager {
    */
   history(req) {
     const sessionId = req && req.sessionId;
-    const conv = this.conversations.get(this._convSlot(sessionId, req && req.convId));
+    const conv = sessionId === WORKSPACE_ID && req.open
+      ? this._workspaceSession(req) : this.conversations.get(this._convSlot(sessionId, req && req.convId));
     const ov = this.overrides.get(this._convSlot(sessionId, req && req.convId)) || {};
     const ref = this._normalizeRef(req && req.modelRef) || ov.modelRef || this.settings().defaultRef;
     let window = 0;
@@ -1026,6 +1093,8 @@ class AiManager {
       modelOverride: ov.modelRef || null,
       title: conv ? conv.title : '',
       recordId: conv ? conv.recordId : '',
+      draft: sessionId === WORKSPACE_ID && conv?.recordId
+        ? this.sessions.read(conv.meta.assetId, conv.meta.protocol, conv.recordId)?.draft || '' : '',
       record: conv ? conv.record : [],
       // 进行中轮次的实时节点快照：record 只含已完成的轮次，切回时用它补上当前正在流式的这一轮
       liveNodes: conv && Array.isArray(conv.liveNodes) ? conv.liveNodes : [],
@@ -1074,7 +1143,7 @@ class AiManager {
     pending.remember = wanted === 'always';
     pending.resolve({ effect: allow ? 'allow' : 'deny', ...(corrected ? { command: corrected } : {}) });
     // 「始终允许」：本次照常放行，再把工具建议的模式沉淀成规则；规则写不进去不影响本次执行
-    if (wanted === 'always') this._rememberRules(pending.info && pending.info.save);
+    if (wanted === 'always') this._rememberRules(pending.info && pending.info.save, conv);
     return { ok: true, decision: allow ? 'allow' : 'deny' };
   }
 
@@ -1083,10 +1152,20 @@ class AiManager {
    * 备份与换机搬迁会一并带走。写入前读原始 ai 对象再合并，不能拿 normalize 后的快照回写，
    * 否则未来新增字段会被悄悄丢掉。
    */
-  _rememberRules(rules) {
+  _rememberRules(rules, conv) {
     const list = Array.isArray(rules) ? rules : [];
-    if (!list.length || !this.store || typeof this.store.updateSettings !== 'function') return;
+    if (!list.length) return;
     try {
+      if (conv?.sessionId === WORKSPACE_ID) {
+        const ov = this._override(conv.sessionId, conv.convKey);
+        const permissionRules = appendRules(ov.permissionRules, list);
+        this._persistOverride(conv.sessionId, conv.convKey, { permissionRules });
+        ov.permissionRules = permissionRules;
+        if (conv.turnSettings) conv.turnSettings.permissionRules = permissionRules;
+        this.log && this.log.info('ai', 'ai workspace permission rules saved', { recordId: conv.recordId, total: permissionRules.length });
+        return;
+      }
+      if (!this.store || typeof this.store.updateSettings !== 'function') return;
       const raw = this.store.getSettings() || {};
       const ai = raw.ai && typeof raw.ai === 'object' ? raw.ai : {};
       const merged = appendRules(ai.permissionRules, list);
@@ -1716,8 +1795,11 @@ class AiManager {
     }
     const settings = this.settings();
     if (!settings.enabled) throw aiError('AI_DISABLED', 'AI 助手已在设置中关闭');
+    const savedWorkspace = sessionId === WORKSPACE_ID && /^ws:ais-/.test(req.convId || '')
+      ? this._workspaceSession(req, true) : null;
     const override = this.overrides.get(this._convSlot(sessionId, req && req.convId)) || {};
     if (override.permission) settings.permission = override.permission;
+    if (savedWorkspace) settings.permissionRules = override.permissionRules || [];
     // AI 工作台没有宿主 SSH 会话：target 为 null，hosts 只由渲染端选定的目标（后台通道）构成，
     // 一个都没选时本轮就是纯聊天——执行类工具会在 aiTools 里如实报错引导用户选资产。
     const workspace = sessionId === WORKSPACE_ID;
@@ -1737,12 +1819,15 @@ class AiManager {
       return hit && hit.asset ? String(hit.asset.name || '') : '';
     };
     const hosts = target ? [{ sessionId, host: hostLabel, assetName: assetNameOf(target), target }] : [];
+    const workspaceScope = savedWorkspace?.targetAssets;
     for (const sid of extraIds) {
       const t = this.ssh.execTarget(sid);
       if (!t) {
         this.log && this.log.warn('ai', 'ai target skipped: not ready', { sessionId, target: sid });
         continue;
       }
+      if (workspaceScope?.length && !workspaceScope.some((asset) => asset.assetId === t.assetId)) continue;
+      if (savedWorkspace && this.store.findAsset?.(t.assetId)?.asset?.aiAccess === 'deny') continue;
       hosts.push({ sessionId: sid, host: t.host, assetName: assetNameOf(t), target: t });
     }
     if (hosts.length > 1) {
@@ -1784,17 +1869,19 @@ class AiManager {
     // 切走再切回就被误还原成限定子集，之后每轮还按这个子集收窄，看起来就是
     // 「A 会话限定的资产跑到 B 会话/切回来不消失」。hostAssets 回退只服务于内嵌
     // 单机面板（它不发 targetAssets，hosts[0] 是宿主自己，slice(1) 剔除）。
-    if (workspace && req.scopeAll === true) {
-      conv.targetAssets = null;
-    } else {
+    if (!savedWorkspace) {
       const seenAssets = new Set();
-      conv.targetAssets = (listedAssets.length ? listedAssets : hostAssets)
+      conv.targetAssets = workspace && req.scopeAll === true ? null : (listedAssets.length ? listedAssets : hostAssets)
         .filter((t) => (seenAssets.has(t.assetId) ? false : (seenAssets.add(t.assetId), true)));
     }
     const ref = this._normalizeRef(req.modelRef);
-    if (ref) {
+    if (ref && (!savedWorkspace || !override.modelRef)) {
       override.modelRef = ref;
       this.overrides.set(this._convSlot(sessionId, req && req.convId), override);
+    }
+    if (savedWorkspace && override.modelRef && !settings.services.some((service) => service.id === override.modelRef.serviceId
+      && service.models.some((model) => model.id === override.modelRef.modelId))) {
+      throw aiError('AI_NO_MODEL', '会话使用的模型已不可用');
     }
     const model = resolveModel((this.store.getSettings() || {}).ai, override.modelRef || settings.defaultRef);
     const screen = settings.readScreen ? String(req.screen || '').split(/\r?\n/).slice(-120).join('\n').slice(0, 8000) : '';
@@ -1802,6 +1889,7 @@ class AiManager {
     // 插话接成的新一轮会预置 abort 交给这一轮复用，填住 setImmediate 前那一段停止盲区
     const abort = req.abort || new AbortController();
     conv.running = true;
+    conv.turnSettings = settings;
     conv.abort = abort;
     conv.turnId = 't' + (conv.turnSeq += 1);
     // 易变环境块：屏幕快照与当前目录跟着当轮用户消息走，system 前缀才能跨轮保持字节一致，
@@ -1846,7 +1934,7 @@ class AiManager {
       hostRows: hosts.map((h) => ({ host: h.host, assetName: h.assetName || '' })),
       // 默认「全部资产」范围：范围条没固化子集时渲染端标记 scopeAll，提示词里声明
       // 完整范围（含未就绪的机器），避免模型把「只有就绪通道」误解成用户手动收窄
-      scopeAll: workspace && req.scopeAll === true,
+      scopeAll: savedWorkspace ? !workspaceScope?.length : workspace && req.scopeAll === true,
       hostLabel,
       hostAssetName: target ? assetNameOf(target) : '',
       cwd: cwdText,
@@ -1857,9 +1945,11 @@ class AiManager {
     // 技能清单在每轮开始时读一次（目录 mtime 有缓存）：提示词只放 id/名称/描述三行
     const dataDir = this.store.dataDir();
     const skills = discoverSkills(dataDir);
+    const listedScope = savedWorkspace ? workspaceScope : conv.targetAssets;
     // 工具层依赖一次备好：子代理要复用它（只是换成只读子集），所以先落成对象再传进去
     const toolsCtx = {
       sessionId,
+      jobScope: this._convSlot(sessionId, conv.convKey),
       target,
       hosts,
       workspace,
@@ -1875,9 +1965,8 @@ class AiManager {
       loadSkill: (id) => loadSkill(dataDir, id),
       // 工作台特有：给模型看的资产清单（只读元数据）。已限定目标时只暴露这批资产，
       // 与执行边界保持一致——不允许借 list_assets 跨界看到或点名范围外的资产。
-      listAssets: workspace
-        ? () => this._sshAssetList(conv.targetAssets ? new Set(conv.targetAssets.map((t) => t.assetId)) : null)
-        : null,
+      listAssets: workspace ? () => this._sshAssetList(listedScope?.length
+        ? new Set(listedScope.map((t) => t.assetId)) : null) : null,
       requestApproval: (info) => this._requestApproval(conv, info),
       requestChoice: (info) => this._requestChoice(conv, info),
       readScreen: () => this._requestScreen(sessionId),
@@ -2207,6 +2296,7 @@ class AiManager {
       return { ok: false, code, message: error.message };
     } finally {
       conv.running = false;
+      conv.turnSettings = null;
       conv.abort = null;
       // 回合结束：进行中节点已全部落进 record，内存快照不再需要
       conv.liveNodes = [];
@@ -2242,7 +2332,17 @@ class AiManager {
         const carriedIds = leftover.flatMap((item) => (item.attachments || []).map((a) => a.id));
         const nextReq = { ...req, text: leftover.map((item) => item.text).join('\n'), attachmentIds: carriedIds, steer: true, id: '', abort: nextAbort };
         nextReq[INTERNAL_TURN] = true;
-        setImmediate(() => { this.turn(nextReq).catch(() => {}); });
+        setImmediate(() => {
+          this.turn(nextReq).catch((error) => {
+            if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) return;
+            conv.running = false;
+            conv.abort = null;
+            const code = error.code || 'AI_REQUEST';
+            this.log && this.log.error('ai', 'ai carried turn failed', { recordId: conv.recordId, code });
+            this.emitTurn(conv, { type: 'done', recordId: conv.recordId, error: { code, message: error.message } });
+            this.emitTurn(conv, { type: 'state', running: false });
+          });
+        });
       }
       this.emitTurn(conv, { type: 'state', running: carried });
     }
@@ -2355,6 +2455,7 @@ class AiManager {
   stopOwner(ownerId) {
     const ids = new Set([...this.conversations.keys(), ...this.overrides.keys()]);
     for (const sessionId of ids) {
+      if (typeof sessionId !== 'string' || sessionId === WORKSPACE_ID || sessionId.startsWith(WORKSPACE_ID + '|')) continue;
       const target = this.ssh.execTarget(sessionId);
       if (!target || target.ownerId === ownerId) this.stopSession(sessionId, 'owner-closed');
     }

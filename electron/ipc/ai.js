@@ -117,6 +117,7 @@ module.exports = function registerAiIpc(ctx) {
     ownAi(sender, req && req.sessionId);
     return aiAssistant.updateSessionTargets(req);
   }, true);
+  handle('ai:workspace-draft', (_sender, req) => aiAssistant.saveWorkspaceDraft(req), true);
   /** 导出会话为 Markdown：主进程起保存对话框并写文件，渲染端只拿到结果路径。 */
   handle('ai:session-export', async (sender, req) => {
     ownAi(sender, req && req.sessionId);

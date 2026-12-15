@@ -15,6 +15,7 @@
       cwd=""
       :read-screen="() => ''"
       :open="true"
+      :default-side-width="defaultSideWidth"
       workspace
       @running-change="() => {}"
     />
@@ -28,6 +29,9 @@ import { releaseAllWorkspaceTargets } from '../../store';
 export default {
   name: 'AiWorkspaceView',
   components: { AiAssistantPanel },
+  props: {
+    defaultSideWidth: { type: Number, required: true },
+  },
   beforeUnmount() {
     releaseAllWorkspaceTargets();
   },

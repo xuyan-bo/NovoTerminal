@@ -24,10 +24,8 @@
             <side-bar :style="sidebarStyle" />
           </div>
           <div
-            v-show="!treeHidden"
-            class="sidebar-resizer"
+            class="sidebar-resizer workspace-resizer"
             :class="{ active: resizing }"
-            :style="{ left: sidebarWidth + 'px' }"
             @mousedown="startResize"
           ></div>
           <section class="main">
@@ -49,6 +47,7 @@
           v-show="workspaceMode === 'ai'"
           class="mode-surface"
           :inert="workspaceMode !== 'ai'"
+          :default-side-width="defaultSideWidth"
         />
       </transition>
     </div>
@@ -149,9 +148,11 @@ export default {
     SessionWindow: defineAsyncComponent(() => import('./components/views/SessionWindow.vue')),
   },
   data() {
+    const defaultSideWidth = defaultSidebarWidth();
     return {
       aiOpened: store.workspaceMode === 'ai',
-      sidebarWidth: defaultSidebarWidth(),
+      defaultSideWidth,
+      sidebarWidth: defaultSideWidth,
       resizing: false,
       isSftpRoute: !!parseHashRoute('sftp'),
       groupQuery: parseHashRoute('window') || {},

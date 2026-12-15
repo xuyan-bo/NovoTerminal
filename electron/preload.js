@@ -196,6 +196,7 @@ const api = {
   aiSessionDelete: (req) => ipcRenderer.invoke('ai:session-delete', req),
   aiSessionPin: (req) => ipcRenderer.invoke('ai:session-pin', req),
   aiSessionTargets: (req) => ipcRenderer.invoke('ai:session-targets', req),
+  aiWorkspaceDraft: (req) => ipcRenderer.invoke('ai:workspace-draft', req),
   aiSessionExport: (req) => ipcRenderer.invoke('ai:session-export', req),
   aiSetPermission: (req) => ipcRenderer.invoke('ai:permission', req),
   aiHistory: (req) => ipcRenderer.invoke('ai:history', req),

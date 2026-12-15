@@ -144,6 +144,12 @@ export async function saveDashboard() {
   });
 }
 
+const workspaceTargetTransports = new Set();
+
+export function retainWorkspaceTargetTransport(assetId) {
+  workspaceTargetTransports.add(assetId);
+}
+
 /** 记录某条 AI 会话的多机目标范围：ids 为目标资产 id（不含宿主资产），面板保证已剔除。 */
 export function setAiTargets(tabId, ids) {
   const list = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id))];
@@ -153,7 +159,7 @@ export function setAiTargets(tabId, ids) {
 
 /** 某资产当前被多少条 AI 会话引用：引用归零才真正断开后台通道。 */
 export function aiTargetRefCount(assetId) {
-  let n = 0;
+  let n = workspaceTargetTransports.has(assetId) ? 1 : 0;
   for (const ids of Object.values(store.aiTargets)) {
     if (Array.isArray(ids) && ids.includes(assetId)) n += 1;
   }
@@ -193,8 +199,13 @@ export function releaseAiTargets(hostTabId) {
 
 /** AI 模式卸载时撤销全部会话隔离的目标范围。 */
 export function releaseAllWorkspaceTargets() {
+  const transports = [...workspaceTargetTransports];
+  workspaceTargetTransports.clear();
   for (const key of Object.keys(store.aiTargets)) {
-    if (key.startsWith('ws:') || key.startsWith('ws-live:')) releaseAiTargets(key);
+    if (key.startsWith('ws:')) releaseAiTargets(key);
+  }
+  for (const assetId of transports) {
+    if (aiTargetRefCount(assetId) === 0) dropAiSession(assetId);
   }
 }
 

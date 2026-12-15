@@ -1,8 +1,68 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { AiManager } = require('./aiManager');
+const { AiSessionStore } = require('./sessionStore');
+
+it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立恢复与删除', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-workspace-regression-'));
+  const a = { sessionId: 'ai-workspace', convId: 'ws:ais-first' };
+  const b = { sessionId: 'ai-workspace', convId: 'ws:ais-second' };
+  const c = { sessionId: 'ai-workspace', convId: 'ws:ais-third' };
+  const services = [{ id: 'svc-a', name: 'Mock', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'one' }, { id: 'two' }] }];
+  let ai = { enabled: true, services, permission: 'ask', defaultRef: { serviceId: 'svc-a', modelId: 'one' } };
+  const store = { dataDir: () => dir, getSettings: () => ({ ai }) };
+  const manager = () => new AiManager({ store, ssh: { execTarget: () => null }, sessions: new AiSessionStore({ store }) });
+  try {
+    const first = manager();
+    first.saveWorkspaceDraft({ ...a, draft: 'A 的未发送文字\n' });
+    first.saveWorkspaceDraft({ ...b, draft: 'B 的未发送文字' });
+    first.setPermission({ ...a, permission: 'auto' });
+    first.setModel({ ...a, modelRef: { serviceId: 'svc-a', modelId: 'two' } });
+    first.updateSessionTargets({ ...a, targetAssets: [{ assetId: 'a-01', assetName: 'Mock' }] });
+    const active = first.conversations.get('ai-workspace|' + a.convId);
+    first._rememberRules([{ action: 'command', resource: 'uptime', effect: 'allow' }], active);
+    active.record.push({ role: 'user', text: 'Question A' });
+    active.running = true;
+    first._archive(active);
+    const running = await first.listSessions(a);
+    expect(running.sessions.map(({ id }) => id).sort()).toEqual(['ais-first', 'ais-second']);
+    expect(running.runningConvs).toEqual({ [a.convId]: 'ais-first' });
+    expect(first.history({ ...a, open: true }).running).toBe(true);
+    first.stopOwner(999);
+    expect(first.history({ ...a, open: true }).running).toBe(true);
+
+    ai = { ...ai, permission: 'full', defaultRef: { serviceId: 'svc-a', modelId: 'two' } };
+    const restarted = manager();
+    expect(restarted.history({ ...a, open: true })).toMatchObject({
+      draft: 'A 的未发送文字\n', permissionOverride: 'auto', modelOverride: { modelId: 'two' },
+      targetAssets: [{ assetId: 'a-01' }], record: [{ role: 'user', text: 'Question A' }], running: false,
+    });
+    expect(restarted.history({ ...b, open: true })).toMatchObject({
+      draft: 'B 的未发送文字', permissionOverride: 'ask', modelOverride: { modelId: 'one' }, targetAssets: null, record: [],
+    });
+    expect(restarted.sessions.read('a-workspace', 'workspace', 'ais-first').permissionRules)
+      .toMatchObject([{ action: 'command', resource: 'uptime', effect: 'allow' }]);
+    expect(restarted.sessions.read('a-workspace', 'workspace', 'ais-second').permissionRules).toEqual([]);
+    restarted.saveWorkspaceDraft({ ...c, draft: '' });
+    expect(restarted.history({ ...c, open: true })).toMatchObject({
+      draft: '', permissionOverride: 'full', modelOverride: { modelId: 'two' }, targetAssets: null, record: [],
+    });
+    restarted.updateSessionTargets({ ...a, targetAssets: [] });
+    expect(manager().history({ ...a, open: true }).targetAssets).toBeNull();
+    restarted.saveWorkspaceDraft({ ...b, draft: '' });
+    expect(manager().history({ ...b, open: true }).draft).toBe('');
+    restarted.removeSession({ ...b, id: 'ais-second' });
+    expect(() => restarted.saveWorkspaceDraft({ ...b, draft: 'late' })).toThrow();
+    expect((await manager().listSessions(a)).sessions.map(({ id }) => id).sort()).toEqual(['ais-first', 'ais-third']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 /**
  * aiManager 入口层的 sessionId 校验回归：
@@ -414,10 +474,10 @@ describe('aiManager 会话侧动作（置顶 / 导出）', () => {
     saved.permission = undefined;
     saved.modelRef = undefined;
     const plain = mgr.openSession({ sessionId: 'ai-workspace', convId: 'ws:ais-x', id: 'ais-x' });
-    expect(plain.permissionOverride).toBe('');
+    expect(plain.permissionOverride).toBe('ask');
     expect(plain.modelOverride).toBeNull();
     expect(mgr.history({ sessionId: 'ai-workspace', convId: 'ws:ais-x' })).toMatchObject({
-      permissionOverride: '', modelOverride: null,
+      permissionOverride: 'ask', modelOverride: null,
     });
   });
 
