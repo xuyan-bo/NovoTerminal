@@ -12,14 +12,14 @@
         v-for="s in group.items"
         :key="s.id"
         class="hist-row"
-        :class="{ 'is-cur': !!s.isCur, 'is-edit': s.id === editingId, 'is-pinned': !!s.pinned }"
+        :class="{ 'is-cur': !!s.isCur, 'is-edit': s.id === editingId }"
         :title="compact ? (s.title || $t('ai.untitled')) : ''"
         @click="compact && s.id !== editingId && $emit('load', s)"
         @contextmenu.prevent="compact && !s.isLive && $emit('menu', s, $event)"
       >
         <el-icon
           class="hist-ico"
-          :class="{ 'is-running': s.running && !s.waiting && !s.failed, 'is-waiting': s.waiting, 'is-failed': !s.waiting && !s.running && s.failed }"
+          :class="{ 'is-running': s.running && !s.waiting, 'is-waiting': s.waiting, 'is-failed': !s.waiting && !s.running && s.failed }"
           :title="s.waiting ? $t('ai.waitingTip') : (s.running ? $t('ai.runningTip') : (!s.waiting && s.failed ? $t('ai.failedTip') : ''))"
         >
           <Loading v-if="s.running && !s.waiting" />
@@ -29,8 +29,8 @@
         </el-icon>
         <div class="hist-main">
           <div class="hist-line">
-            <el-icon v-if="s.pinned" class="hist-pin" :title="$t('ai.menuPin')"><Top /></el-icon>
             <span v-if="s.id !== editingId" class="hist-name">{{ s.title || $t('ai.untitled') }}</span>
+            <el-icon v-if="s.pinned && s.id !== editingId" class="hist-pin" :title="$t('ai.menuPin')"><Top /></el-icon>
             <template v-if="!compact && s.isCur">
               <span class="hist-chip is-cur">{{ $t('ai.histCurrent') }}</span>
             </template>
@@ -158,10 +158,9 @@ export default {
   width: 24px; height: 24px; flex: none; border-radius: var(--r-ctl); background: transparent; color: var(--text-3);
   display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale));
 }
-.hist-row.is-cur .hist-ico { background: transparent; color: var(--accent); }
+.hist-row.is-cur .hist-ico:not(.is-waiting):not(.is-failed) { color: var(--accent); }
 /* 运行中：图标本身转圈，配色跟随主色；选中行不再刷主色底，图标保持主色 */
 .hist-ico.is-running { color: var(--accent); }
-.hist-row.is-cur .hist-ico.is-running { color: var(--accent); }
 .hist-ico.is-running svg { animation: hist-spin 0.9s linear infinite; }
 /* 等用户回话：提醒色 + 铃铛，不转圈；上一轮失败：异常色，一眼能区分「在跑/等你/挂了」 */
 .hist-ico.is-waiting { color: var(--warning); }
@@ -172,7 +171,7 @@ export default {
 .hist-chip { font-size: calc(11px * var(--fs-scale)); padding: 1px 6px; border-radius: var(--r-pill); background: var(--bg-hover); color: var(--text-2); flex: none; }
 .hist-chip.is-cur { background: var(--accent); color: var(--on-solid); }
 .hist-chip.is-open { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
-.hist-pin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--warning); }
+.hist-pin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
 .hist-unread { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 @keyframes hist-spin { to { transform: rotate(360deg); } }
 .hist-edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
@@ -205,5 +204,4 @@ export default {
 .is-compact .hist-row.is-cur .hist-name { color: var(--text); }
 .is-compact .hist-right { flex: none; font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); }
 .is-compact .hist-empty { padding: 28px 0; }
-.is-compact .hist-row.is-pinned .hist-name { color: var(--warning); }
 </style>

@@ -8,11 +8,11 @@
       <div class="titlebar-mode" :class="{ 'is-ai': mode === 'ai' }" role="group" :aria-label="$t('nav.workMode')">
         <button type="button" :aria-pressed="mode === 'traditional'" :aria-label="$t('nav.terminalMode')"
           :title="$t('nav.terminalMode')" @click="$emit('change-mode', 'traditional')">
-          <el-icon><Monitor /></el-icon>
+          <svg-icon name="terminal" :size="16" />
         </button>
         <button type="button" :aria-pressed="mode === 'ai'" :aria-label="$t('nav.aiMode')"
           :title="$t('nav.aiMode')" @click="$emit('change-mode', 'ai')">
-          <el-icon><MagicStick /></el-icon>
+          <svg-icon name="sparkles" :size="16" />
         </button>
       </div>
     </div>

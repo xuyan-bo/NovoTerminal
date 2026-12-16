@@ -58,7 +58,6 @@
     <teleport v-if="workspace" defer to="#workspace-mode-context">
       <div class="ws-top">
         <span class="ws-top-title">{{ sessionTitleText }}</span>
-        <span v-if="running" class="ws-top-state mono">{{ $t('ai.wsRunning') }}</span>
       </div>
     </teleport>
     <div v-if="!workspace" class="panel-head">
@@ -545,11 +544,10 @@
     </div>
 
     <!-- 资产执行范围：工作台常驻（未选资产时是「全部资产」），内嵌面板选了额外资产才出现。
-         工作台只摆 chips、不写「资产范围 · N 台」这种计数描述，且只占一行——放不下的收进 +N，
+         范围条只摆 chips、不写计数描述，且只占一行——放不下的收进 +N，
          不折行也不用横向滚动条。目标通过输入框的「+」增删，状态点由 ssh:state 驱动 -->
     <div v-if="workspace || targetChips.length > 1" class="ai-targets">
       <div class="tg-row">
-        <div v-if="!workspace" class="tg-label">{{ scopeLabel }}</div>
         <div ref="chipWrap" class="tg-chips">
           <span
             v-for="t in scopeChips"
@@ -712,8 +710,10 @@
             :model-value="modelKey"
             :disabled="workspaceLoading"
             class="model-select"
+            :class="{ 'is-open': modelOpen }"
             :placeholder="$t('ai.model')"
             placement="top"
+            @visible-change="modelOpen = $event"
             @change="setModel"
           >
             <el-option-group v-for="g in modelGroups" :key="g.label" :label="g.label">
@@ -897,6 +897,8 @@ export default {
       /** 本会话选用的模型；同样只在会话内生效，随下一次请求递给主进程。 */
       sessionModel: null,
       modelKey: '',
+      /** 下拉展开状态：胶囊底色只在悬停或展开时出现，收起后不残留。 */
+      modelOpen: false,
       /** 圆环水位：窗口跟着本会话当前模型，用量是主进程真正要发给模型的那份估算。 */
       ctx: { ...EMPTY_CTX },
       permissions: AI_PERMISSIONS,
@@ -1022,10 +1024,6 @@ export default {
       if (!this.workspace || this.targetIds.length) return this.targetChips;
       return [{ assetId: '__all__', name: this.$t('ai.menuAllAssets'), cur: true, noTag: true }];
     },
-    /** 范围条左侧标签：只有内嵌面板用（工作台不写计数描述，只摆 chips） */
-    scopeLabel() {
-      return this.$t('ai.targetsLabel', { n: this.targetChips.length });
-    },
     /** 唯一还在等人的节点（审批或反问）。回放的记录早已带结论，不会命中这里。 */
     pending() {
       for (let i = this.items.length - 1; i >= 0; i--) {
@@ -1115,7 +1113,7 @@ export default {
         ...s,
         running: running.has(s.id),
         // 等用户回话的会话不转圈；上一轮失败的会话给异常图标
-        waiting: waiting.has(s.id),
+        waiting: s.id === this.recordId ? this.running && this.awaitingInput : waiting.has(s.id),
         failed: !!s.lastError,
         // 当前正在查看的不算未读
         unread: s.id !== this.recordId && !running.has(s.id)
@@ -1124,7 +1122,8 @@ export default {
       const recordKeys = new Set(recRows.map((r) => 'ws:' + r.id));
       const pending = Object.values(this.liveRows)
         .filter((r) => r && r.convKey && !recordKeys.has(r.convKey)
-          && (r.convKey !== this.convKey || !live));
+          && (r.convKey !== this.convKey || !live))
+        .map((r) => ({ ...r, waiting: r.running && waiting.has(r.id) }));
       const rows = (live && !recordKeys.has(live.convKey) ? [live] : []).concat(pending).concat(recRows);
       // 「当前会话」只认正在看的那一场：后台跑着、只是留在侧栏占位的 live 快照行不能被高亮，
       // 否则切到历史会话后新建的那条还挂着选中脊线，看起来像两个会话同时选中。
@@ -1347,7 +1346,7 @@ export default {
         }
         // 审批/反问的出现与解除要让侧栏图标跟着在「转圈」和「铃铛」之间切换：
         // 列表接口不会主动推送，靠下一个事件顺手刷一把，否则会一直停在旧图标上
-        if (['approval', 'approval-resolved', 'ask', 'ask-resolved'].includes(ev.type)) this.refreshHistory(true);
+        if (['approval', 'approval-resolved', 'ask', 'ask-resolved', 'input-answered'].includes(ev.type)) this.refreshHistory(true);
         // 工作台并行会话：其他会话（后台跑着的）事件不能灌进当前视图，只同步侧栏
         if (this.workspace && ev.convKey && ev.convKey !== this.convKey) {
           if (ev.type === 'record' || ev.type === 'title') {
@@ -1533,9 +1532,10 @@ export default {
           if (!String(n.text || '').trim()) continue;
           out.push({ key: nextKey(), nk: 'say', text: n.text || '', typing: !n.closed });
         } else if (n.nk === 'cmd') {
-          out.push({ key: nextKey(), nk: 'cmd', callId: '', name: n.name || '', command: n.command || '', channel: 'exec',
-            state: n.state || 'done', auto: false, output: n.output || '', exitCode: n.exitCode == null ? null : n.exitCode,
-            ms: null, hosts: n.hosts || null, open: false });
+          out.push({ key: nextKey(), nk: 'cmd', callId: n.callId || '', hostKey: n.hostKey || '', name: n.name || '',
+            command: n.command || '', channel: n.channel || 'exec', state: n.state || 'done', auto: !!n.auto,
+            output: n.output || '', exitCode: n.exitCode == null ? null : n.exitCode,
+            ms: n.ms ?? null, progress: n.progress, hosts: n.hosts || null, open: false });
         } else if (n.nk === 'zip') {
           out.push({ key: nextKey(), nk: 'zip', moved: n.moved, from: n.from, to: n.to });
         } else if (n.nk === 'todo') {
@@ -1932,7 +1932,8 @@ export default {
           node.exitCode = ev.exitCode == null ? node.exitCode : ev.exitCode;
           node.ms = ev.ms;
           node.output = ev.output || node.output;
-          this.busy(turn, this.$t('ai.liveNext'));
+          node.progress = undefined;
+          this.busy(turn, turn.nodes.some((item) => item.nk === 'cmd' && item.state === 'running') ? '' : this.$t('ai.liveNext'));
         }
         this.stick();
         return;
@@ -3127,6 +3128,9 @@ export default {
     /** 回合结束：把对应会话从「运行中」摘掉，侧栏图标即刻回到空闲态。 */
     markConvIdle(rid, ck) {
       if (!this.workspace || !rid) return;
+      if (this.waitingSessionIds.includes(rid)) {
+        this.waitingSessionIds = this.waitingSessionIds.filter((id) => id !== rid);
+      }
       if (this.runningSessionIds.includes(rid)) {
         this.runningSessionIds = this.runningSessionIds.filter((id) => id !== rid);
       }
@@ -3217,6 +3221,7 @@ export default {
       const convId = this.convKey;
       const wasNew = !this.recordId;
       this.drafts[convId] = { input: draft, attachments: this.attachments.slice() };
+      if (wasNew && !draft) return;
       try {
         unwrap(await api.aiWorkspaceDraft({ sessionId: this.sessionId, convId, draft }));
         if (wasNew) this.acceptWorkspaceRecord(convId);
@@ -3330,6 +3335,7 @@ export default {
       if (rec && rec.id) this.seenRecords = { ...this.seenRecords, [rec.id]: Number(rec.updatedAt) || 0 };
       // 会话级覆盖按这条会话自己恢复：清了再取默认会让权限条与下拉停在上一条会话的值上
       this.sessionPermission = (extra && extra.permissionOverride) || '';
+      if (this.workspace) this.restoreDraft(this.convKey, rec.draft);
       this.sessionModel = (extra && extra.modelOverride) || null;
       this.pickDefaultModel();
       this.items = rowsFromRecord(rec.messages);
@@ -3911,7 +3917,6 @@ export default {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ws-top-state { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
 .ws-side {
   flex: none;
   min-height: 0;
@@ -4673,10 +4678,9 @@ export default {
 .pin-more { color: var(--text-3); }
 .pin-wait { margin-left: auto; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
 
-/* 资产范围条：标签与 chips 同排，chips 最多两行，超出折叠成 +N */
+/* 资产范围条：chips 最多两行，超出折叠成 +N */
 .ai-targets { flex: 0 0 auto; padding: 7px 9px 8px; background: var(--bg-panel); border-top: 1px solid var(--border); }
 .tg-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.tg-label { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
 .tg-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; overflow: hidden; }
 /* 工作台：范围条属于输入区，去掉底框、与输入卡同宽；chips 只占一行，不出现滚动条。
    上下各留 12px：上方那 12px 是刻意的缓冲——对话滚到一半时内容会被日志区裁掉，
@@ -4844,21 +4848,41 @@ export default {
 .bar-caret { font-size: calc(11px * var(--fs-scale)); opacity: 0.7; }
 .bar-btn.perm-auto { color: var(--warning); }
 .bar-btn.perm-full { color: var(--danger); }
-.model-select { width: 188px; flex: 0 1 auto; min-width: 110px; }
-/* Element Plus 2.14 的 el-select 用 __wrapper 的 box-shadow 画框，内部不再有 el-input__inner。
-   字号与底栏其它文字同档（13px），比正文小半号但不再是小字标注的观感 */
+/* Element Plus 默认把选中文字绝对定位、根节点宽度 100%，直接 fit-content 会塌成只剩箭头；
+   把 placeholder 放回文档流、放宽根宽度限制后，宽度就自然跟着模型名走。
+   胶囊底色只在悬停或下拉展开时出现；收起且鼠标移开即恢复透明 */
+.model-select {
+  --el-select-width: auto;
+  width: fit-content;
+  font-size: calc(14px * var(--fs-scale));
+  flex: 0 0 auto;
+  max-width: min(260px, 55%);
+  margin-right: 0;
+}
 .model-select :deep(.el-select__wrapper) {
-  min-height: 26px;
-  padding: 2px 7px;
-  gap: 4px;
-  font-size: calc(13px * var(--fs-scale));
-  line-height: 20px;
-  background: none;
+  min-height: 2em;
+  padding: 0.15em 0.7em;
+  gap: 0.35em;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: inherit;
+  line-height: 1.45;
+  background: transparent;
   box-shadow: none;
   color: var(--text-2);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
 }
-.model-select :deep(.el-select__wrapper.is-hovering:not(.is-focused)) { box-shadow: none; }
-.model-select :deep(.el-select__caret) { font-size: calc(12px * var(--fs-scale)); }
+.model-select :deep(.el-select__selection) { flex: 0 1 auto; min-width: 0; }
+.model-select :deep(.el-select__placeholder) { position: static; width: auto; max-width: 100%; transform: none; }
+.model-select :deep(.el-select__wrapper.is-hovering),
+.model-select.is-open :deep(.el-select__wrapper) {
+  background: var(--bg-hover);
+  border-color: var(--border);
+  box-shadow: none;
+}
+.model-select :deep(.el-select__wrapper.is-focused) { box-shadow: none; }
+.model-select :deep(.el-select__caret) { font-size: 0.95em; }
 /* 输入卡下方不再挂常驻提示行 */
 /* 上下文环与发送键同一尺寸（28），右侧留出间隙：贴在一起会看成一个双色按钮 */
 .ctx-ring { flex: none; margin: 0 6px 0 8px; }

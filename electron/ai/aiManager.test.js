@@ -1,12 +1,67 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { compileFunction } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const { AiManager } = require('./aiManager');
 const { AiSessionStore } = require('./sessionStore');
+
+it('并行上传逐个结束，切回会话能看到最新状态，模型回包保持调用顺序', async () => {
+  const filename = require.resolve('./aiManager');
+  const localRequire = createRequire(filename);
+  const moduleUnderTest = { exports: {} };
+  const slow = Promise.withResolvers();
+  const finished = [];
+  const requests = [];
+  const calls = ['slow', 'fast'].map((id) => ({
+    id, name: 'upload_file', args: { local_path: id + '.rpm', remote_path: '/tmp/' + id + '.rpm' },
+  }));
+  const client = { streamChat: async ({ messages }) => {
+    requests.push(messages);
+    return requests.length === 1 ? { text: '', toolCalls: calls } : { text: 'Uploaded.', toolCalls: [] };
+  } };
+  const tools = { ...require('./aiTools'), createTools: (ctx) => ({
+    definitions: [],
+    async invoke(call, start) {
+      start();
+      ctx.reportProgress({ callId: call.id, done: 1, total: 1 });
+      if (call.id === 'slow') await slow.promise;
+      return { channel: 'file', exitCode: 0, text: call.id + ' uploaded' };
+    },
+  }) };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === './aiClient' ? client : id === './aiTools' ? tools : localRequire(id), moduleUnderTest,
+  );
+  const sessionId = 'ai-workspace';
+  const manager = new moduleUnderTest.exports.AiManager({
+    ssh: { execTarget: () => null },
+    store: { dataDir: () => path.join(process.cwd(), 'tmp'), getSettings: () => ({
+      ai: { enabled: true, services: [{ id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'm' }] }] },
+    }) },
+    send: (_, event) => {
+      if (event.type === 'tool' && event.state === 'done') finished.push(event.callId);
+    },
+  });
+  const turn = manager.turn({ sessionId, text: 'Upload both files', title: 'Fixture' });
+  try {
+    await vi.waitFor(() => expect(finished).toEqual(['fast']), { timeout: 500 });
+    const snapshot = manager.history({ sessionId });
+    expect(snapshot.liveNodes.filter(({ nk }) => nk === 'cmd')).toMatchObject([
+      { callId: 'slow', state: 'running', progress: { done: 1 } },
+      { callId: 'fast', state: 'done', output: 'fast uploaded' },
+    ]);
+    expect(requests).toHaveLength(1);
+  } finally {
+    slow.resolve();
+    await turn;
+  }
+  expect(requests[1].filter(({ role }) => role === 'tool').map(({ tool_call_id }) => tool_call_id)).toEqual(['slow', 'fast']);
+  expect(manager.history({ sessionId }).record.filter(({ role }) => role === 'step').map(({ output }) => output))
+    .toEqual(['slow uploaded', 'fast uploaded']);
+});
 
 it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立恢复与删除', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-workspace-regression-'));

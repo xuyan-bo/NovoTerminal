@@ -724,4 +724,4 @@ function normalizeContext(ctx) {
   };
 }
 
-module.exports = { AiSessionStore };
+module.exports = { AiSessionStore, normalizeTargetAssets };
