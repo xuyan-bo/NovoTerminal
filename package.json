@@ -55,6 +55,9 @@
   "build": {
     "appId": "com.novoterminal.app",
     "productName": "NovoTerminal",
+    "extraMetadata": {
+      "description": "NovoTerminal"
+    },
     "directories": {
       "output": "release"
     },

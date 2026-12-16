@@ -1,1 +1,28 @@
-<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg t="1791110376385" class="icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" p-id="48322" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="200"><path d="M929.6 389.12H94.4a24.576 24.576 0 0 0-24.576 24.576v442.24c0 27.072 22.016 49.088 49.152 49.088h786.176a49.088 49.088 0 0 0 49.088-49.152v-442.24a24.576 24.576 0 0 0-24.576-24.512zM368.512 640l-121.6 121.6a24.704 24.704 0 0 1-34.88-34.944l103.424-104.128-103.424-104.192a24.64 24.64 0 1 1 34.88-34.88l121.6 121.6a24.576 24.576 0 0 1 0 34.88z m241.728 142.208H462.848a24.576 24.576 0 1 1 0-49.152h147.392a24.576 24.576 0 0 1 0 49.152z m294.848-663.36H118.912a49.088 49.088 0 0 0-49.152 49.152v147.392c0 13.568 11.008 24.576 24.576 24.576h835.2a24.576 24.576 0 0 0 24.576-24.576V168a49.088 49.088 0 0 0-49.088-49.152zM204.928 266.24a36.864 36.864 0 1 1 0-73.728 36.864 36.864 0 0 1 0 73.728z m98.24 0a36.864 36.864 0 1 1 0-73.728 36.864 36.864 0 0 1 0 73.728z m98.24 0a36.864 36.864 0 1 1 0-73.728 36.864 36.864 0 0 1 0 73.728z" p-id="48323" fill="#409EFF"></path></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>NovoTerminal Spark</title>
+  <defs>
+    <linearGradient id="panel" x1="19" y1="7" x2="87" y2="122" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6CC5FF"/>
+      <stop offset=".52" stop-color="#409EFF"/>
+      <stop offset="1" stop-color="#3988EC"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="84" y1="12" x2="107" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#73D6FF"/>
+      <stop offset=".55" stop-color="#4AAFFF"/>
+      <stop offset="1" stop-color="#4287F6"/>
+    </linearGradient>
+    <linearGradient id="sun" x2=".35" y2="1">
+      <stop stop-color="#FFDA78"/>
+      <stop offset="1" stop-color="#FF9950"/>
+    </linearGradient>
+    <linearGradient id="mint" x2=".4" y2="1">
+      <stop stop-color="#69E6CF"/>
+      <stop offset="1" stop-color="#21BFAE"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#panel)" d="M40 7H76C83 7 84 14.5 77 16.5L70 18.5C58 22 58 37 70 40.5C83 44.3 83.2 44.5 86.5 57C90 70 104 70 107.5 58C110 50 118 52 118 60V87C118 110 107 121 84 121H40C16 121 5 110 5 86V42C5 18 16 7 40 7Z"/>
+  <path fill="url(#spark)" d="M95 7Q97 0 99 7C102.5 21 105 24 119 27.5Q126 29.5 119 31.5C105 35 102.5 38 99 52Q97 59 95 52C91.5 38 89 35 75 31.5Q68 29.5 75 27.5C89 24 91.5 21 95 7Z"/>
+  <path fill="url(#sun)" d="M114 5Q115 2 116 5C117.2 9.4 118 10.5 122.5 12Q125 13 122.5 14C118 15.5 117.2 16.6 116 21Q115 24 114 21C112.8 16.6 112 15.5 107.5 14Q105 13 107.5 12C112 10.5 112.8 9.4 114 5Z"/>
+  <path transform="translate(12.4 3.45) scale(.9)" fill="url(#mint)" d="M113 39Q114 36 115 39Q116 42.5 119.5 43.5Q122 44.5 119.5 45.5Q116 46.5 115 50Q114 53 113 50Q112 46.5 108.5 45.5Q106 44.5 108.5 43.5Q112 42.5 113 39Z"/>
+  <path fill="none" stroke="white" stroke-width="11.5" stroke-linecap="round" stroke-linejoin="round" d="M30 44 53 66 30 88M64 88H93"/>
+</svg>
