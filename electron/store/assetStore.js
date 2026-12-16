@@ -365,6 +365,7 @@ class AssetStore {
     this.backupFile = this.file + '.bak';
     this.data = defaultData();
     this.archiveBeforeOverwrite = false;
+    this.recoveredFromBackup = false;
     this.load();
   }
 
@@ -384,27 +385,46 @@ class AssetStore {
     const dir = defaultDataDir();
     fs.mkdirSync(dir, { recursive: true });
     const ptr = pointerFile();
+    if (path.dirname(this.file) === dir) {
+      fs.rmSync(ptr, { force: true });
+      return;
+    }
+    const tmp = ptr + '.tmp';
     try {
-      if (path.dirname(this.file) === dir) fs.rmSync(ptr, { force: true });
-      else fs.writeFileSync(ptr, path.dirname(this.file), 'utf8');
-    } catch (_) {}
+      fs.writeFileSync(tmp, path.dirname(this.file), 'utf8');
+      fs.renameSync(tmp, ptr);
+    } catch (error) {
+      try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+      throw error;
+    }
   }
 
   setCustomPath(dir) {
     if (!dir) return this.file;
     const target = path.join(dir, 'novoterminal.json');
     if (target === this.file) return this.file;
-    this.file = target;
-    this.backupFile = target + '.bak';
-    if (fs.existsSync(target)) {
-      // an existing database already lives here → switch to it
-      this.load();
-    } else {
-      // empty location → move the current data there instead of resetting
-      this.data.settings.dataPath = dir;
-      this.persist();
+    const { file, backupFile, recoveredFromBackup, archiveBeforeOverwrite, data } = this;
+    let created = false;
+    try {
+      this.file = target;
+      this.backupFile = target + '.bak';
+      if (fs.existsSync(target)) {
+        this.load();
+      } else {
+        this.recoveredFromBackup = false;
+        this.archiveBeforeOverwrite = false;
+        this.replaceData({ ...data, settings: { ...data.settings, dataPath: dir } });
+        created = true;
+      }
+      this.writePointer();
+    } catch (error) {
+      Object.assign(this, { file, backupFile, recoveredFromBackup, archiveBeforeOverwrite, data });
+      if (created) {
+        try { fs.unlinkSync(target); }
+        catch (cleanup) { this.logEvent('warn', 'unused store copy could not be removed', { code: cleanup.code }); }
+      }
+      throw error;
     }
-    this.writePointer();
     return this.file;
   }
 
@@ -436,6 +456,8 @@ class AssetStore {
   }
 
   load() {
+    this.recoveredFromBackup = false;
+    this.archiveBeforeOverwrite = false;
     try {
       if (!fs.existsSync(this.file)) {
         this.data = defaultData();
@@ -471,6 +493,7 @@ class AssetStore {
             : braw;
           this.data = this.mergeParsed(JSON.parse(bplain));
           recovered = true;
+          this.recoveredFromBackup = true;
         }
       } catch (_) {}
       if (!recovered) {
@@ -593,11 +616,16 @@ class AssetStore {
     try {
       fs.writeFileSync(tmp, CIPHER_PREFIX + enc.toString('base64'), 'utf8');
       // 两阶段写：主库要么是上一版完整密文、要么是这一版，不会留半截；备份因此永远是好的
-      if (fs.existsSync(this.file)) fs.copyFileSync(this.file, this.backupFile);
+      if (!this.recoveredFromBackup && fs.existsSync(this.file)) {
+        fs.copyFileSync(this.file, this.backupFile + '.tmp');
+        fs.renameSync(this.backupFile + '.tmp', this.backupFile);
+      }
       fs.renameSync(tmp, this.file);
+      this.recoveredFromBackup = false;
     } catch (e) {
       try {
         fs.rmSync(tmp, { force: true });
+        fs.rmSync(this.backupFile + '.tmp', { force: true });
       } catch (_) {}
       throw e;
     } finally {
@@ -1138,12 +1166,8 @@ class AssetStore {
       time: Date.now(),
     };
     // One entry per asset+method so SSH/RDP on the same host can both appear
-    this.data.recent = (this.data.recent || []).filter(
-      (r) => !(r.id === asset.id && r.method === item.method)
-    );
-    this.data.recent.unshift(item);
-    this.data.recent = this.data.recent.slice(0, this.recentCap());
-    this.persist();
+    const recent = (this.data.recent || []).filter((r) => !(r.id === asset.id && r.method === item.method));
+    this.replaceData({ ...this.data, recent: [item, ...recent].slice(0, this.recentCap()) });
     return this.snapshot();
   }
 
@@ -1175,19 +1199,51 @@ class AssetStore {
 
   /** 存储位置不在这里改：换路径必须走主进程的 switchDataPath，它同时搬日志与 AI 会话目录 */
   updateSettings(patch) {
-    this.data.settings = Object.assign({}, this.data.settings, patch);
-    this.persist();
+    this.replaceData({ ...this.data, settings: { ...this.data.settings, ...patch } });
     return this.snapshot().settings;
   }
 
-  importGroups(jsonText) {
+  replaceData(data) {
+    const previous = this.data;
+    this.data = data;
+    try {
+      this.persist();
+    } catch (error) {
+      this.data = previous;
+      throw error;
+    }
+  }
+
+  restoreData({ settings, assets, credentials }) {
+    const data = { ...this.data, settings: { ...this.data.settings, ...settings } };
+    if (assets !== null) {
+      data.groups = this.parseGroups(assets);
+    }
+    if (credentials !== null) {
+      data.credentials = this.parseCredentials(credentials);
+    }
+    const previous = this.data;
+    try {
+      this.data = data;
+      if (assets !== null) this.normalizeTree();
+    } finally {
+      this.data = previous;
+    }
+    this.replaceData(data);
+  }
+
+  parseGroups(jsonText) {
     const groups = JSON.parse(jsonText);
     if (!Array.isArray(groups) || groups.some((g) => !g || typeof g !== 'object' || !g.id)) {
       throw new Error(this.L('导入内容不是有效的分组列表', 'Not a valid group list'));
     }
-    this.data.groups = groups;
     // 导入内容是外部输入，与读库走同一条收敛，脏值不能绕过校验直接进运行时
-    this.data.groups.forEach((g) => normalizeAssets(g && g.nodes));
+    groups.forEach((g) => normalizeAssets(g && g.nodes));
+    return groups;
+  }
+
+  importGroups(jsonText) {
+    this.data.groups = this.parseGroups(jsonText);
     // 导出的扁平分组可能没有 pid，重新补默认值并修断链/成环
     this.normalizeTree();
     this.persist();
@@ -1199,14 +1255,17 @@ class AssetStore {
     return (this.data.credentials || []).map((c) => normalizeCredential(c, c));
   }
 
-  importCredentials(jsonText) {
+  parseCredentials(jsonText) {
     const parsed = JSON.parse(jsonText);
     if (!Array.isArray(parsed) || parsed.some((c) => !c || typeof c !== 'object' || !c.id)) {
       throw new Error(this.L('导入内容不是有效的凭证列表', 'Not a valid credential list'));
     }
     // 保留原 id：资产里的 credentialId 只有在不换主键的情况下才还指得上
-    this.data.credentials = parsed.map((c) => normalizeCredential(c, c));
-    this.persist();
+    return parsed.map((c) => normalizeCredential(c, c));
+  }
+
+  importCredentials(jsonText) {
+    this.replaceData({ ...this.data, credentials: this.parseCredentials(jsonText) });
     return this.snapshot();
   }
 }

@@ -506,33 +506,8 @@ export default {
       this.applyAppearance(this.form);
       if (this.$refs.form) this.$refs.form.validateField('lang', () => {});
     },
-    /** 备份的系统身份验证就在点这颗按钮时做完，弹窗内的导出/导入不再重复认证。 */
-    async openBackup(mode) {
-      if (!api.verifySystemAuth) {
-        this.$message.error(t('auth.needElectron'));
-        return;
-      }
-      try {
-        const r = unwrap(await api.verifySystemAuth(t(mode === 'import' ? 'auth.importReason' : 'auth.exportReason')));
-        if (!r || !r.ok) {
-          this.authFriendlyError(r);
-          return;
-        }
-      } catch (e) {
-        this.authFriendlyError(e);
-        return;
-      }
+    openBackup(mode) {
       store.backupDialog = mode;
-    },
-    /** 身份验证错误码优先翻成产品文案，没有对应译文时回退原始 message。 */
-    authFriendlyError(e) {
-      const code = (e && e.code) || '';
-      const msg = (e && e.message) || '';
-      let text;
-      if (/Canceled|UserCanceled/i.test(code) || /已取消|Canceled/i.test(msg)) text = t('auth.canceled');
-      else if (/NotConfigured/i.test(code) || /未配置身份验证|Hello/i.test(msg)) text = t('auth.notConfigured');
-      else text = msg || t('auth.failed');
-      this.$message.error(text);
     },
     /** 清掉本次留下的临时状态：重开弹窗时不该把上一次「点了但没保存」的东西带进来。 */
     resetTransient() {

@@ -287,7 +287,7 @@ export default {
     },
     foot: 'macOS 的用户认证组件已随安装包签名分发，无需本地编译工具链；Linux 系统认证依赖 polkit 认证代理；RDP 使用外部客户端时，需另行安装 mstsc（Windows 自带）或 FreeRDP。',
     stackLabel: '技术栈',
-    stack: ['Electron 33', 'Vue 3', 'Vite', 'xterm.js', 'ssh2', 'IronRDP (WASM)', 'noVNC'],
+    stack: ['Electron 45', 'Vue 3', 'Vite', 'xterm.js', 'ssh2', 'IronRDP (WASM)', 'noVNC'],
   },
   faq: {
     eyebrow: 'FAQ',

@@ -156,7 +156,7 @@ export default {
   methods: {
     async connect() {
       this.disconnectNow(true);
-      const version = ++this._connectVersion;
+      const version = this._connectVersion;
       this.status = 'connecting';
       this.statusDetail = '';
       this.desktopName = '';
@@ -172,6 +172,7 @@ export default {
         const auth = unwrap(
           await api.sessionAuth({ assetId: this.assetId, methodId: this.methodId, reask: this._reask })
         );
+        if (this._disposed || version !== this._connectVersion) return;
         const password = auth.password || '';
         // RA2ne/ARD/MSLogonII 这几类安全类型必须带用户名，标准 VNC 认证会忽略它
         const username = auth.username || '';
@@ -183,13 +184,11 @@ export default {
           })
         );
 
-        this.liveSessionId = r.sessionId;
-
-        // 关页签时握手还没回来：这条会话已经没有人接管，立刻释放，不能留下无人管理的代理。
         if (this._disposed || version !== this._connectVersion) {
-          this.disconnectNow(true);
+          await api.vncDisconnect(r.sessionId);
           return;
         }
+        this.liveSessionId = r.sessionId;
 
         this.offState = api.onVncState((ev) => {
           if (!ev || ev.sessionId !== this.liveSessionId) return;
@@ -297,6 +296,7 @@ export default {
 
         refresh().catch(() => {});
       } catch (e) {
+        if (this._disposed || version !== this._connectVersion) return;
         // 代理已建立或订阅已挂上时失败要就地释放，不能留到组件销毁才清
         this.disconnectNow(true);
         this.status = 'error';
@@ -475,6 +475,7 @@ export default {
     },
 
     disconnectNow(silent) {
+      this._connectVersion++;
       const sid = this.liveSessionId;
       this.liveSessionId = null;
       if (this.offState) {

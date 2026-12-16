@@ -16,6 +16,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const { normalizeRules } = require('./aiPermission');
+const { attachmentIds } = require('./aiAttachments');
 
 const ROOT_DIR = 'ai-sessions';
 const INDEX_FILE = 'index.list';
@@ -250,6 +251,8 @@ class AiSessionStore {
     if (Array.isArray(rules)) rec.permissionRules = normalizeRules(rules);
     const draft = typeof record.draft === 'string' ? record.draft : prev?.draft;
     if (typeof draft === 'string' && draft) rec.draft = draft;
+    const draftIds = attachmentIds(record.draftAttachmentIds ?? prev?.draftAttachmentIds);
+    if (draftIds.length) rec.draftAttachmentIds = draftIds;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // 先写临时文件再改名：中途崩溃不会留下半截 JSON
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
@@ -339,6 +342,11 @@ class AiSessionStore {
     if (typeof src.draft === 'string') {
       if (src.draft) rec.draft = src.draft;
       else delete rec.draft;
+    }
+    if (Array.isArray(src.draftAttachmentIds)) {
+      const ids = attachmentIds(src.draftAttachmentIds);
+      if (ids.length) rec.draftAttachmentIds = ids;
+      else delete rec.draftAttachmentIds;
     }
     if (Array.isArray(src.permissionRules)) rec.permissionRules = normalizeRules(src.permissionRules);
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');

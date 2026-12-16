@@ -236,7 +236,7 @@ export default {
     let transferred = 0;
     let childSpeed = 0;
     let hasRun = false;
-    let anyErr = false;
+    let anyErr = !!parent.error;
     let anyPause = false;
     let anyCancel = false;
     let doneCount = 0;
@@ -268,9 +268,9 @@ export default {
         if (!(c.status === 'done' || c.status === 'error' || c.status === 'canceled')) settledChildren = false;
       }
     });
-    const settled = fileCount > 0 && settledChildren;
+    const settled = scanDone && settledChildren;
     // While the scan is still running the totals are partial, so never report completion.
-    const complete = parent.isFolder && scanDone === false ? false : settled || !fileCount;
+    const complete = settled;
     // 文件夹速率取这段时间窗口内的总吞吐，不依赖子文件恰好落在主进程的采样点上——小文件几十毫秒
     // 就完成了，子行 speed 常为 0，只有按已完成字节增量算，父级才会稳定显示速率。
     const now = Date.now();
@@ -288,7 +288,7 @@ export default {
     parent.transferred = transferred;
     parent.fileCount = fileCount;
     parent.doneCount = doneCount;
-    parent.percent = size > 0 ? Math.min(100, Math.round((transferred / size) * 100)) : complete ? 100 : 0;
+    parent.percent = size > 0 ? Math.min(100, Math.round((transferred / size) * 100)) : complete && !anyErr ? 100 : 0;
     parent.sizeText = formatSize(size);
     parent.speedText = speed > 0 ? `${formatSize(speed)}/s` : '—';
     parent._agg = { speed, hasRun, anyErr, anyPause, anyCancel, settled };
@@ -308,7 +308,11 @@ export default {
       (row.children || []).forEach((c) => {
         if (c && (c.isDir || c.isFolder)) visit(c, false);
       });
-      if (row.isFolder || row.isDir) this.recalcFolder(row, isRoot ? scanDone : true, isRoot ? paused : false);
+      if (row.isFolder || row.isDir) {
+        const dirs = state?.dirs;
+        const scanned = isRoot ? scanDone : !dirs || !!row.error || dirs.get(row.taskId)?.done === true;
+        this.recalcFolder(row, scanned, isRoot && paused);
+      }
     };
     if (root) visit(root, true);
     // 整棵文件夹树跑完后按当前显示的目录原地刷新一次：不跳转，也不逐个文件刷新

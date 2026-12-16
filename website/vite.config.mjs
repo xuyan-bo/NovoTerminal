@@ -1,10 +1,11 @@
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
-import path from 'path';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // 官网是独立工程：root 指向本目录，产物为 website/dist，可直接静态托管。
 // 截图素材位于仓库根 screenshots/，开发期需要把文件访问范围放宽到仓库根。
-const websiteRoot = __dirname;
+const websiteRoot = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = path.resolve(websiteRoot, '..');
 
 export default defineConfig({

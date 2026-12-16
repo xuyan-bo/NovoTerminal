@@ -11,7 +11,7 @@ const { BrowserWindow, clipboard, dialog } = require('electron');
 module.exports = function registerSftpIpc(ctx) {
   const {
     handle, logger, store, sftpManager, editManager, sshRequestContext, resolveAuthForWindow,
-    deliverSftpSession, resolveSftpInitialPath, readWinClipboardFiles, send, liveState,
+    deliverSftpSession, resolveSftpInitialPath, readWinClipboardFiles, recordRecent, liveState,
     loadIndexWithRetry, mainWinSize, sizedTo, isDev, sftpWindow, sftpCloseGuard,
     sftpPendingSessions, SFTP_WIN, SSH_AUTH_RETRY,
   } = ctx;
@@ -34,8 +34,6 @@ module.exports = function registerSftpIpc(ctx) {
     const reuse = !!sftpWindow.panel && !sftpWindow.panel.isDestroyed();
     logger.info('sftp', 'sftp open requested', { assetId, host: hit.asset.host, reused: reuse, fromTerminal: !!req.sshSessionId });
     const meta = sftpManager.sessionMeta(hit.asset);
-    store.pushRecent(hit.asset, { id: 'sftp', port: meta.port });
-    send('store:changed', { reason: 'recent' });
     // 目录探测与建窗/加载并行；探测本身出任何问题都不能挡住面板打开
     const initialPath = resolveSftpInitialPath(sender, req, assetId).catch(() => null);
 
@@ -211,7 +209,13 @@ module.exports = function registerSftpIpc(ctx) {
     // 与 ssh:connect 同一套当场重问：握手被拒不让面板先吃一句报错再去点「重新连接」
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await sftpManager.openSession({ assetId: hit.asset.id, auth: used, ...sshRequestContext(sender) });
+        const result = await sftpManager.openSession({ assetId: hit.asset.id, auth: used, ...sshRequestContext(sender) });
+        if (sender.isDestroyed()) {
+          sftpManager.closeSession(result.connId);
+          throw Object.assign(new Error('SFTP connection canceled'), { code: 'SFTP_CANCELED' });
+        }
+        recordRecent(hit.asset, 'sftp', result.port);
+        return result;
       } catch (error) {
         const reaskable = error.code === 'SSH_AUTH_FAILED' || error.code === 'SSH_KEY_PARSE';
         if (!reaskable || attempt >= SSH_AUTH_RETRY || sender.isDestroyed()) throw error;

@@ -24,8 +24,8 @@
     "pack:linux": "npm run build:renderer && cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ electron-builder --linux --x64 --arm64",
     "lint": "eslint .",
     "test": "vitest run --no-file-parallelism",
-    "site:dev": "vite --config website/vite.config.js",
-    "site:build": "vite build --config website/vite.config.js"
+    "site:dev": "vite --config website/vite.config.mjs",
+    "site:build": "vite build --config website/vite.config.mjs"
   },
   "dependencies": {
     "iconv-lite": "0.7.3",

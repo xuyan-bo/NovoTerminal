@@ -6,7 +6,17 @@ import { readFileSync } from 'fs';
 const pkg = JSON.parse(readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8'));
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    {
+      name: 'boot-theme',
+      // 保持经典脚本在样式与应用加载前同步执行。
+      transformIndexHtml: {
+        order: 'post',
+        handler: (html) => html.replace('</title>', '</title>\n    <script src="./boot-theme.js"></script>'),
+      },
+    },
+  ],
   base: './',
   root: path.resolve(import.meta.dirname),
   publicDir: 'public',

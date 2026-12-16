@@ -650,14 +650,14 @@
         <textarea
           ref="boxEl"
           v-model="input"
-          @input="persistDraft($event.target.value)"
+          @input="scheduleDraft($event)"
           class="ai-box-input"
           rows="4"
           :style="boxInputStyle"
           :disabled="workspaceLoading"
           :placeholder="$t(running ? 'ai.placeholderBusy' : 'ai.placeholder')"
           @focus="boxFocused = true"
-          @blur="boxFocused = false"
+          @blur="boxFocused = false; flushDraft()"
           @keydown="onKeydown"
           @paste="onPaste"
         ></textarea>
@@ -1250,6 +1250,8 @@ export default {
     this._lastSent = {};
     this._workspaceConnections = new Map();
     this._workspaceTouched = false;
+    this._draftTimer = null;
+    this._flushDraft = () => this.flushDraft();
     // 正在发给主进程、还没被接手的提问：切走再切回时用它补视图，主进程落盘后作废
     // 按会话身份存放：并行会话可能同时卡在建连间隙里，单槽会让先发的那条提问再也补不回来
     this._pendingSends = {};
@@ -1289,6 +1291,7 @@ export default {
     // 工作台的会话列表常驻侧栏：进页面就得有数据，不依赖用户点开历史弹窗。
     // 没有进行中的现场时默认打开最近一次会话，而不是停在一张空白的新会话页。
     if (this.workspace) {
+      window.addEventListener('beforeunload', this._flushDraft);
       const keyAtMount = this.convKey;
       Promise.resolve(this.refreshHistory()).then(() => {
         // 拉列表期间用户已经新建会话/开始输入就别再插手：顶掉空会话后，
@@ -1304,13 +1307,15 @@ export default {
     }
   },
   beforeUnmount() {
+    window.removeEventListener('beforeunload', this._flushDraft);
+    this.flushDraft();
     this._disposed = true;
     if (this._railRaf) {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._railRaf);
       else clearTimeout(this._railRaf);
       this._railRaf = 0;
     }
-    this.clearAttachments();
+    if (!this.workspace) this.clearAttachments();
     this.setTicker(false);
     this.stopTypewriter();
     if (this._ro) {
@@ -1442,7 +1447,7 @@ export default {
         this.recordId = r.recordId || '';
         // 上一条会话的报错不该跟着切换过来
         this.error = null;
-        if (open && this.workspace) this.restoreDraft(ck, r.draft);
+        if (open && this.workspace) this.restoreDraft(ck, r.draft, r.draftAttachments);
         // 以 record 重建已完成的轮次（后台最新进展），再把主进程给的进行中节点补成一条现场 turn
         this.items = rowsFromRecord(r.record);
         const liveNodes = this.nodesFromLive(r.liveNodes);
@@ -2561,6 +2566,10 @@ export default {
     applyAttachments(r, ck) {
       let files = (r && r.files) || [];
       // 上传期间切走了会话：附件存进发起时那场的草稿，不能贴到当前视图的编辑区
+      if (this._disposed) {
+        this.dropAttachmentIds(files.map((a) => a.id));
+        return;
+      }
       if (this.workspace && ck != null && ck !== this.convKey) {
         if (!files.length) return;
         const d = this.drafts[ck] || { input: '', attachments: [] };
@@ -2570,6 +2579,7 @@ export default {
         this.dropAttachmentIds(files.slice(room).map((a) => a.id));
         if (files.length > room) this.$message.warning(t('ai.attLimit'));
         this.drafts[ck] = d;
+        this.persistDraft(d.input, ck);
         return;
       }
       const failed = (r && r.failed) || [];
@@ -2586,6 +2596,7 @@ export default {
       const room = Math.max(0, ATT_LIMIT - this.attachments.length);
       if (files.length > room) this.$message.warning(t('ai.attLimit'));
       this.attachments = this.attachments.concat(files.slice(0, room));
+      if (files.length && room) this.persistDraft(this.input);
       this.dropAttachmentIds(files.slice(room).map((a) => a.id));
       if (failed.length) this.$message.warning(t(ATT_ERROR_KEYS[failed[0].code] || 'ai.attReadFailed'));
     },
@@ -2594,6 +2605,7 @@ export default {
       const at = this.attachments.findIndex((a) => a.id === att.id);
       if (at < 0) return;
       this.attachments.splice(at, 1);
+      this.persistDraft(this.input);
       this.dropAttachmentIds([att.id]);
     },
 
@@ -3209,21 +3221,42 @@ export default {
         : hm;
     },
 
-    /** 切走前先把编辑区存进本会话的草稿：文字与附件都跟着会话走，切回来原样恢复。 */
     saveDraft(ck) {
-      if (!this.workspace || !ck) return;
+      if (!this.workspace || !ck || (this.workspaceLoading && !this.drafts[ck])) return;
       this.drafts[ck] = { input: this.input, attachments: this.attachments.slice() };
+      this.flushDraft();
     },
 
-    async persistDraft(draft) {
+    scheduleDraft(event) {
+      if (!this.workspace || event.target.composing || event.isComposing) return;
+      this._workspaceTouched = true;
+      clearTimeout(this._draftTimer);
+      const value = event.target.value;
+      this._draftTimer = setTimeout(() => this.flushDraft(), 350);
+      this._pendingDraft = value;
+    },
+
+    flushDraft() {
+      if (!this._draftTimer) return;
+      this.persistDraft(this._pendingDraft);
+    },
+
+    async persistDraft(draft, convId = this.convKey) {
       if (!this.workspace || !api.aiWorkspaceDraft) return;
       this._workspaceTouched = true;
-      const convId = this.convKey;
-      const wasNew = !this.recordId;
-      this.drafts[convId] = { input: draft, attachments: this.attachments.slice() };
-      if (wasNew && !draft) return;
+      const active = convId === this.convKey;
+      if (active) {
+        clearTimeout(this._draftTimer);
+        this._draftTimer = null;
+      }
+      const wasNew = active ? !this.recordId : !this.historyRows.some((row) => 'ws:' + row.id === convId);
+      const attachments = active ? this.attachments.slice() : this.drafts[convId]?.attachments || [];
+      this.drafts[convId] = { input: draft, attachments };
+      if (wasNew && !draft && !attachments.length) return;
       try {
-        unwrap(await api.aiWorkspaceDraft({ sessionId: this.sessionId, convId, draft }));
+        unwrap(await api.aiWorkspaceDraft({
+          sessionId: this.sessionId, convId, draft, draftAttachmentIds: attachments.map((file) => file.id),
+        }));
         if (wasNew) this.acceptWorkspaceRecord(convId);
       } catch (e) {
         this.reportSessionWriteError(convId, e);
@@ -3242,11 +3275,11 @@ export default {
     },
 
     /** 切回会话时恢复草稿；没有草稿就是干净的编辑区。附件只换引用，不删临时文件。 */
-    restoreDraft(ck, savedInput) {
+    restoreDraft(ck, savedInput, savedAttachments) {
       if (!this.workspace) return;
       const d = ck && this.drafts[ck];
       this.input = d ? String(d.input || '') : (savedInput || '');
-      this.attachments = d && Array.isArray(d.attachments) ? d.attachments.slice() : [];
+      this.attachments = (d?.attachments || savedAttachments || []).slice();
     },
 
     /** 切走当前会话前的现场保管：排队消息、进行中会话的侧栏快照都随会话身份存放。

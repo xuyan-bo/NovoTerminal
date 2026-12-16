@@ -287,7 +287,7 @@ export default {
     },
     foot: 'The macOS authentication helper is signed and shipped inside the installer, so no local toolchain is needed. Linux authentication requires a polkit authentication agent. To use an external RDP client, install mstsc (bundled with Windows) or FreeRDP separately.',
     stackLabel: 'Stack',
-    stack: ['Electron 33', 'Vue 3', 'Vite', 'xterm.js', 'ssh2', 'IronRDP (WASM)', 'noVNC'],
+    stack: ['Electron 45', 'Vue 3', 'Vite', 'xterm.js', 'ssh2', 'IronRDP (WASM)', 'noVNC'],
   },
   faq: {
     eyebrow: 'FAQ',

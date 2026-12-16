@@ -77,6 +77,45 @@ describe('凭证加密落盘', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it('失败的设置写入不会改变内存，后续正常写入也不会捎带失败设置', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    store.updateSettings({ lang: 'zh' });
+    encryptionAvailable = false;
+    expect(() => store.updateSettings({ lang: 'en' })).toThrow();
+    expect(store.getSettings().lang).toBe('zh');
+    encryptionAvailable = true;
+    store.updateSettings({ zoom: 120 });
+    expect(readStore(store.file).settings.lang).toBe('zh');
+  });
+
+  it('位置记录无法落盘时仍使用原库，并清理刚创建的副本', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    store.updateSettings({ lang: 'en' });
+    const oldFile = store.file;
+    fs.mkdirSync(path.join(store.dataDir(), 'location'));
+    const target = path.join(tmp, 'relocated');
+
+    expect(() => store.setCustomPath(target)).toThrow();
+    expect(store.file).toBe(oldFile);
+    expect(store.getSettings().lang).toBe('en');
+    expect(fs.existsSync(path.join(target, 'novoterminal.json'))).toBe(false);
+    expect(new AssetStore().file).toBe(oldFile);
+  });
+
+  it('从备份载入后首次保存保留原有可读备份', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    store.updateSettings({ lang: 'en' });
+    const backup = fs.readFileSync(store.backupFile, 'utf8');
+    fs.writeFileSync(store.file, 'unreadable');
+    const recovered = new AssetStore();
+    recovered.updateSettings({ lang: 'en' });
+    expect(fs.readFileSync(store.backupFile, 'utf8')).toBe(backup);
+    expect(readStore(store.file).settings.lang).toBe('en');
+  });
+
   it('口令写入磁盘后只以密文形态存在，解密能还原', async () => {
     const { AssetStore } = await loadStore();
     const store = new AssetStore();

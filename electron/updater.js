@@ -16,6 +16,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
+const { pipeline } = require('node:stream/promises');
 
 const PROGRESS_INTERVAL_MS = 250;
 const UPDATE_DIR = path.join(os.tmpdir(), 'novoterminal-update');
@@ -50,15 +51,18 @@ function emit(payload) {
 /** 从发行版资产里挑当前平台/架构的安装器；挑不到返回 null */
 function pickInstallerAsset(assets) {
   const list = Array.isArray(assets) ? assets : [];
-  const archHit = (name) =>
-    process.arch === 'arm64' ? /(arm64|aarch64)/i.test(name) : /(x64|amd64|x86_64)/i.test(name);
+  const archPatterns = {
+    arm64: /arm64|aarch64/i,
+    x64: /x64|amd64|x86_64/i,
+    ia32: /ia32|x86(?!_64)/i,
+  };
+  const archHit = (name) => archPatterns[process.arch]?.test(name);
   /** 先按模式取候选，再优先同架构；没有架构后缀的通用包排在后面 */
   const pick = (pattern) => {
     const hits = list.filter((a) => a && a.name && pattern.test(a.name));
     return (
       hits.find((a) => archHit(a.name)) ||
-      hits.find((a) => !/(arm64|aarch64|x64|amd64|x86_64|ia32)/i.test(a.name)) ||
-      hits[0] ||
+      hits.find((a) => !Object.values(archPatterns).some((pattern) => pattern.test(a.name))) ||
       null
     );
   };
@@ -70,37 +74,27 @@ function pickInstallerAsset(assets) {
 
 /** 带进度地下载一个文件；总长与 Content-Length 不符视为传输中断 */
 async function downloadFile(url, dest, onProgress) {
-  const res = await net.fetch(url, { signal: AbortSignal.timeout(30 * 60 * 1000) });
-  if (!res.ok || !res.body) {
-    throw new Error('download HTTP ' + res.status);
-  }
+  const signal = AbortSignal.timeout(30 * 60 * 1000);
+  const res = await net.fetch(url, { signal });
+  if (!res.ok || !res.body) throw new Error('download HTTP ' + res.status);
   const total = Number(res.headers.get('content-length')) || 0;
   let transferred = 0;
   let lastAt = 0;
-  const out = fs.createWriteStream(dest);
-  const reader = res.body.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      transferred += value.length;
-      if (!out.write(Buffer.from(value))) {
-        await new Promise((resolve) => out.once('drain', resolve));
-      }
+  await pipeline(res.body, async function* (source) {
+    for await (const chunk of source) {
+      transferred += chunk.length;
       const now = Date.now();
       if (now - lastAt >= PROGRESS_INTERVAL_MS) {
         lastAt = now;
-        onProgress(total ? (transferred / total) * 100 : 0, transferred, total);
+        onProgress(total ? Math.min(99, (transferred / total) * 100) : 0, transferred, total);
       }
+      yield chunk;
     }
-  } finally {
-    await new Promise((resolve) => out.end(resolve));
-  }
+  }, fs.createWriteStream(dest, { flags: 'wx' }), { signal });
   if (total && transferred !== total) {
     throw new Error(`incomplete download (${transferred}/${total})`);
   }
   onProgress(100, transferred, total);
-  return dest;
 }
 
 /**
@@ -113,11 +107,18 @@ async function downloadInstaller(asset) {
     throw Object.assign(new Error('no installer asset'), { code: 'UPDATE_UNAVAILABLE' });
   }
   await fsp.mkdir(UPDATE_DIR, { recursive: true });
-  const dest = path.join(UPDATE_DIR, path.basename(String(asset.name || 'novoterminal-installer')));
+  const downloadDir = await fsp.mkdtemp(path.join(UPDATE_DIR, 'release-'));
+  const dest = path.join(downloadDir, path.basename(String(asset.name || 'novoterminal-installer')));
   emit({ type: 'start', version: '', size: Number(asset.size) || 0 });
-  await downloadFile(asset.url, dest, (percent, transferred, total) => {
-    emit({ type: 'progress', percent, transferred, total, bytesPerSecond: 0 });
-  });
+  try {
+    await downloadFile(asset.url, dest, (percent, transferred, total) => {
+      emit({ type: 'progress', percent, transferred, total, bytesPerSecond: 0 });
+    });
+  } catch (error) {
+    logger && logger.error('update', 'installer download failed', { code: error.code, message: error.message });
+    await fsp.rm(downloadDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
   logger && logger.info('update', 'installer downloaded', { file: dest, source: asset.url });
 
   if (process.platform === 'darwin') {

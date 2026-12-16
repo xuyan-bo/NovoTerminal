@@ -8,6 +8,7 @@ import { compileFunction } from 'node:vm';
 const require = createRequire(import.meta.url);
 const { AiManager } = require('./aiManager');
 const { AiSessionStore } = require('./sessionStore');
+const { stageTexts } = require('./aiAttachments');
 
 it('并行上传逐个结束，切回会话能看到最新状态，模型回包保持调用顺序', async () => {
   const filename = require.resolve('./aiManager');
@@ -74,7 +75,8 @@ it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立
   const manager = () => new AiManager({ store, ssh: { execTarget: () => null }, sessions: new AiSessionStore({ store }) });
   try {
     const first = manager();
-    first.saveWorkspaceDraft({ ...a, draft: 'A 的未发送文字\n' });
+    const { files: [file] } = stageTexts([{ name: 'fixture.txt', text: 'draft attachment' }], dir);
+    first.saveWorkspaceDraft({ ...a, draft: 'A 的未发送文字\n', draftAttachmentIds: [file.id] });
     first.saveWorkspaceDraft({ ...b, draft: 'B 的未发送文字' });
     first.setPermission({ ...a, permission: 'auto' });
     first.setModel({ ...a, modelRef: { serviceId: 'svc-a', modelId: 'two' } });
@@ -96,6 +98,7 @@ it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立
     expect(restarted.history({ ...a, open: true })).toMatchObject({
       draft: 'A 的未发送文字\n', permissionOverride: 'auto', modelOverride: { modelId: 'two' },
       targetAssets: [{ assetId: 'a-01' }], record: [{ role: 'user', text: 'Question A' }], running: false,
+      draftAttachments: [{ id: file.id, name: 'fixture.txt', kind: 'text' }],
     });
     expect(restarted.history({ ...b, open: true })).toMatchObject({
       draft: 'B 的未发送文字', permissionOverride: 'ask', modelOverride: { modelId: 'one' }, targetAssets: null, record: [],
@@ -107,6 +110,10 @@ it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立
     expect(restarted.history({ ...c, open: true })).toMatchObject({
       draft: '', permissionOverride: 'full', modelOverride: { modelId: 'two' }, targetAssets: null, record: [],
     });
+    restarted.saveWorkspaceDraft({ ...a, draft: '', draftAttachmentIds: [] });
+    expect(manager().history({ ...a, open: true }).draftAttachments).toEqual([]);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'ai-uploads', file.id + '.json'), 'utf8'));
+    expect(meta).not.toHaveProperty('draftOwner');
     restarted.updateSessionTargets({ ...a, targetAssets: [] });
     expect(manager().history({ ...a, open: true }).targetAssets).toBeNull();
     restarted.saveWorkspaceDraft({ ...b, draft: '' });

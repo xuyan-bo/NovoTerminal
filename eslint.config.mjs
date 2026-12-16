@@ -9,6 +9,7 @@ export default [
     ignores: [
       'node_modules/**',
       'dist/**',
+      'tmp/**',
       'release/**',
       'website/dist/**',
       'build/**',

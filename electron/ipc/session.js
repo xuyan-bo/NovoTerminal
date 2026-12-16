@@ -12,7 +12,7 @@ module.exports = function registerSessionIpc(ctx) {
   const {
     handle, logger, store, sessions, sshSessions, telnetSessions, vncSessions, rdpSessions,
     sshMonitor, sshPrompts, authRequests, sshRequestContext, resolveAuthForWindow, ownSsh,
-    isMainWindow, liveState, send, sendToHost, sendGroup, sendHostTabState, groupSnapshot, groupOf,
+    isMainWindow, liveState, recordRecent, sendToHost, sendGroup, sendHostTabState, groupSnapshot, groupOf,
     sessionHostWindow, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort, restoreDockTargets,
     overBar, hostWindows, mainWinSize, sizedTo, mapRdpDisplay, resolveAdvanced, protocolKey,
     SSH_AUTH_RETRY, SESSION_WIN, isDev, detachedGroups, detachedTabs, tabGroup, tabbarRects,
@@ -101,8 +101,7 @@ module.exports = function registerSessionIpc(ctx) {
         telnetSessions.disconnect(telnetResult.sessionId);
         throw Object.assign(new Error('Telnet connection canceled'), { code: 'TELNET_CANCELED' });
       }
-      store.pushRecent(hit.asset, { id: 'telnet', port: telnetPort });
-      send('store:changed', { reason: 'recent' });
+      recordRecent(hit.asset, 'telnet', telnetPort);
       return telnetResult;
     }
     const method = hit.asset.methods && hit.asset.methods.ssh;
@@ -147,8 +146,7 @@ module.exports = function registerSessionIpc(ctx) {
       sshSessions.disconnect(result.sessionId);
       throw Object.assign(new Error('SSH connection canceled'), { code: 'SSH_CANCELED' });
     }
-    store.pushRecent(hit.asset, { id: 'ssh', port });
-    send('store:changed', { reason: 'recent' });
+    recordRecent(hit.asset, 'ssh', port);
     return result;
   }, true);
   /**
@@ -295,17 +293,11 @@ module.exports = function registerSessionIpc(ctx) {
       advanced: method.advanced,
       ownerId: sender.id,
     });
-    // 与 ssh:connect 一致：失败的握手不留「最近连接」
-    store.pushRecent(hit.asset, {
-      id: 'vnc',
-      port: method.port || 5900,
-    });
-    send('store:changed', { reason: 'recent' });
     return result;
   }, true);
   handle('vnc:disconnect', (sender, sid) => vncSessions.disconnect(sid, sender.id), true);
   // noVNC 的 RFB connect 事件才算认证通过，主进程据此写「已连接」；代理的 ready 只代表通道建立
-  handle('vnc:handshake', (sender, sid) => vncSessions.noteHandshake(sid, sender.id), true);
+  handle('vnc:handshake', (sender, sid) => displayHandshake(sender, sid, 'vnc', vncSessions), true);
 
   // ---- RDP embedded sessions (IronRDP-WASM via RDCleanPath proxy) ----
   handle('rdp:connect', async (sender, req) => {
@@ -324,13 +316,20 @@ module.exports = function registerSessionIpc(ctx) {
       advanced: method.advanced,
       ownerId: sender.id,
     });
-    store.pushRecent(hit.asset, {
-      id: 'rdp',
-      port: method.port || 3389,
-    });
-    send('store:changed', { reason: 'recent' });
     return result;
   }, true);
+  handle('rdp:handshake', (sender, sid) => displayHandshake(sender, sid, 'rdp', rdpSessions), true);
+
+  function displayHandshake(sender, sid, protocol, manager) {
+    const session = manager.sessions.get(sid);
+    if (!session || session.ownerId !== sender.id) return { ok: false };
+    if (session.reported) return { ok: true };
+    const result = manager.noteHandshake(sid, sender.id);
+    const asset = result.ok && store.findAsset(session.assetId)?.asset;
+    if (asset) recordRecent(asset, protocol, session.port);
+    return result;
+  }
+
   handle('rdp:disconnect', (sender, sid) => rdpSessions.disconnect(sid, sender.id), true);
 
   // ---- Detached session windows ----

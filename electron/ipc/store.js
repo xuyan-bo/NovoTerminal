@@ -180,10 +180,23 @@ module.exports = function registerStoreIpc(ctx) {
     return isMainWindow(sender) ? { ...s } : withoutAiKeys(s);
   }, true);
 
-  handle('backup:export', async (payload) => {
+  async function authorizeBackup(sender, importing) {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    const reason = importing
+      ? store.L('导入 NovoTerminal 备份（将覆盖当前数据）', 'Import NovoTerminal backup (replaces current data)')
+      : store.L('导出 NovoTerminal 备份（包含敏感信息）', 'Export NovoTerminal backup (includes sensitive information)');
+    const auth = await verifySystemAuth(reason, mainWindowHwnd(), {
+      force: true, lang: store.getSettings().lang, log: logger,
+    });
+    if (sender.isDestroyed() || !isMainWindow(sender)) throw untrustedSenderError();
+    if (!auth.ok) throw Object.assign(new Error(auth.message), { code: auth.code || 'AUTH_FAILED' });
+  }
+
+  handle('backup:export', async (sender, payload) => {
     const en = store.getSettings().lang === 'en';
     const include = payload && Array.isArray(payload.include) ? payload.include : [];
     const password = checkBackupPassword(payload && payload.password);
+    await authorizeBackup(sender, false);
     let buffer;
     try {
       buffer = packBackup({ store, include, password, appVersion: app.getVersion() });
@@ -207,13 +220,11 @@ module.exports = function registerStoreIpc(ctx) {
     }
     logger.info('backup', 'backup exported', { include, bytes: buffer.length, file: path.basename(r.filePath) });
     return { ok: true, path: r.filePath, bytes: buffer.length };
-  });
+  }, true);
 
-  // 身份验证在「导入备份」按钮那一步做完（见 SettingsDialog.openBackup），这里不再重复认证。
   handle('backup:import', async (sender, payload) => {
-    // 导入会整库覆盖本机数据，只认主窗口：备份对话框只可能出现在那里
-    if (!isMainWindow(sender)) throw untrustedSenderError();
     const password = checkBackupPassword(payload && payload.password);
+    await authorizeBackup(sender, true);
     let parsed;
     try {
       parsed = unpackBackup({ data: payload && payload.data, password });

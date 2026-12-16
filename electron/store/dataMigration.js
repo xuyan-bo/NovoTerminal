@@ -201,10 +201,12 @@ async function moveLogs(srcDir, dstDir, window, errors) {
  * 只在数据真的换了目录时调用；目标目录原本已有数据文件时由调用方决定是否调用。
  */
 async function migrateSideData({ fromDir, toDir, logFiles = 4, log } = {}) {
-  const result = { aiSessions: null, logs: null, errors: [] };
+  const result = { aiSessions: null, attachments: null, backgrounds: null, logs: null, errors: [] };
   if (!fromDir || !toDir) return result;
   if (path.resolve(fromDir) === path.resolve(toDir)) return result;
   result.aiSessions = await moveTree(path.join(fromDir, AI_DIR), path.join(toDir, AI_DIR), result.errors);
+  result.attachments = await moveTree(path.join(fromDir, 'ai-uploads'), path.join(toDir, 'ai-uploads'), result.errors);
+  result.backgrounds = await moveTree(path.join(fromDir, 'backgrounds'), path.join(toDir, 'backgrounds'), result.errors);
   result.logs = await moveLogs(path.join(fromDir, LOG_DIR), path.join(toDir, LOG_DIR), Math.max(1, logFiles), result.errors);
   if (log) {
     log.info('settings', 'side data migrated', {
@@ -213,6 +215,8 @@ async function migrateSideData({ fromDir, toDir, logFiles = 4, log } = {}) {
       aiFiles: result.aiSessions.files,
       aiBytes: result.aiSessions.bytes,
       aiSkipped: result.aiSessions.skipped,
+      attachments: result.attachments.files,
+      backgrounds: result.backgrounds.files,
       logFiles: result.logs.files,
       logBytes: result.logs.bytes,
       logDropped: result.logs.dropped,

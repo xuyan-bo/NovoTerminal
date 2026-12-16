@@ -245,6 +245,7 @@ export default {
             row.status = 'error';
             row.error = e.message || String(e);
             row.errorCode = e.code || '';
+            this.markDirScanned(s, root.taskId, row);
             this.scheduleRecalc(s, root);
             continue;
           }
@@ -342,6 +343,7 @@ export default {
             row.status = 'error';
             row.error = e.message || String(e);
             row.errorCode = e.code || '';
+            this.markDirScanned(s, root.taskId, row);
             this.scheduleRecalc(s, root);
             continue;
           }

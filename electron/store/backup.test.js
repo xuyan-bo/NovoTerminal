@@ -112,4 +112,38 @@ describe('备份包加解密封装', () => {
     expect(fs.existsSync(outside)).toBe(false);
     expect(fs.existsSync(path.join(tmp, 'outside.txt'))).toBe(false);
   });
+
+  it('恢复写入失败时回滚已经替换的 AI 文件，并保留原数据', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = makeStore(assetStore.AssetStore);
+    const dir = path.join(store.dataDir(), 'ai-sessions', 'a-test--ssh');
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, 'old.json');
+    fs.writeFileSync(target, 'old');
+    const originalPersist = store.persist;
+    store.persist = () => { throw Object.assign(new Error('simulated write failure'), { code: 'EIO' }); };
+
+    expect(() => backup.restoreBackup({ store, entries: [
+      { name: 'settings.json', data: Buffer.from('{"lang":"zh"}') },
+      { name: 'ai-sessions/a-test--ssh/old.json', data: Buffer.from('new') },
+      { name: 'ai-sessions/a-test--ssh/new.json', data: Buffer.from('new') },
+    ] })).toThrow('simulated write failure');
+
+    store.persist = originalPersist;
+    expect(fs.readFileSync(target, 'utf8')).toBe('old');
+    expect(fs.existsSync(path.join(dir, 'new.json'))).toBe(false);
+    expect(store.getSettings().lang).toBe('en');
+    expect(new assetStore.AssetStore().getSettings().lang).toBe('en');
+  });
+
+  it('AI 文件无法暂存时保留备份导入前的设置', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = makeStore(assetStore.AssetStore);
+    fs.writeFileSync(path.join(store.dataDir(), 'ai-sessions'), 'file instead of directory');
+    expect(() => backup.restoreBackup({ store, entries: [
+      { name: 'settings.json', data: Buffer.from('{"lang":"zh"}') },
+      { name: 'ai-sessions/a-test--ssh/one.json', data: Buffer.from('{}') },
+    ] })).toThrow();
+    expect(new assetStore.AssetStore().getSettings().lang).toBe('en');
+  });
 });

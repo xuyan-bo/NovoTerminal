@@ -14,6 +14,7 @@ import {
   fileIcon,
 } from './utils';
 import { t } from '../../i18n';
+import taskMethods from './taskMethods';
 
 describe('formatSize', () => {
   it('按量级切换单位', () => {
@@ -286,5 +287,27 @@ describe('transferErrorText', () => {
 
   it('没有任何错误信息时用通用失败文案', () => {
     expect(transferErrorText({})).toBe(t('sftp.transferFailed'));
+  });
+});
+
+describe('文件夹任务状态', () => {
+  it('扫描失败保留错误并汇总到父任务', () => {
+    const error = { isDir: true, children: [], error: 'listing failed' };
+    const root = { isFolder: true, children: [error] };
+    taskMethods.recalcFolder(error, true, false);
+    taskMethods.recalcFolder(root, true, false);
+    expect(error.status).toBe('error');
+    expect(root.status).toBe('error');
+  });
+
+  it('空目录和已完成的文件一起结束', () => {
+    const empty = { isDir: true, children: [] };
+    const root = { isFolder: true, children: [empty, { status: 'done', size: 5, transferred: 5 }] };
+    taskMethods.recalcFolder(empty, false, false);
+    taskMethods.recalcFolder(root, false, false);
+    expect(root.status).toBe('running');
+    taskMethods.recalcFolder(empty, true, false);
+    taskMethods.recalcFolder(root, true, false);
+    expect(root).toMatchObject({ status: 'done', percent: 100 });
   });
 });

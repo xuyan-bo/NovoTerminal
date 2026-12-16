@@ -295,7 +295,7 @@ export default {
     async connect() {
       this.disconnectNow(true);
       this._closing = false;
-      const version = ++this._connectVersion;
+      const version = this._connectVersion;
       this.status = 'connecting';
       this.statusDetail = '';
 
@@ -309,19 +309,18 @@ export default {
       try {
         r = unwrap(await api.rdpConnect({ assetId: this.assetId, methodId: this.methodId }));
       } catch (e) {
+        if (this._disposed || version !== this._connectVersion) return;
         this.status = 'error';
         this.statusDetail = this.authErrorText(e);
         this.retryAuth();
         return;
       }
 
-      this.liveSessionId = r.sessionId;
-
-      // 关页签时握手还没回来：这条代理已无人接管，立刻释放。
       if (this._disposed || version !== this._connectVersion) {
-        this.disconnectNow(true);
+        await api.rdpDisconnect(r.sessionId).catch(() => {});
         return;
       }
+      this.liveSessionId = r.sessionId;
 
       this.offState = api.onRdpState((ev) => {
         if (!ev || ev.sessionId !== this.liveSessionId) return;
@@ -360,6 +359,7 @@ export default {
         const auth = unwrap(
           await api.sessionAuth({ assetId: this.assetId, methodId: this.methodId, reask: this._reask })
         );
+        if (this._disposed || version !== this._connectVersion) return;
         const logon = splitUserDomain(auth.username || '');
         const password = auth.password || '';
         const nla = advanced.nla !== false;
@@ -368,10 +368,7 @@ export default {
 
         await init();
 
-        if (this._disposed || version !== this._connectVersion) {
-          this.disconnectNow(true);
-          return;
-        }
+        if (this._disposed || version !== this._connectVersion) return;
 
         const parsed = parseResolution(advanced.resolution);
         // 「跟随系统」按本机屏幕尺寸请求桌面；两种取值都只在连接时定一次，之后靠 CSS 缩放适配容器
@@ -398,14 +395,18 @@ export default {
           canvas.style.cursor = style || 'default';
         });
         builder.canvasResizedCallback(() => {
-          if (!this.$refs.canvas) return;
+          if (version !== this._connectVersion || !this.$refs.canvas) return;
           this.showCanvas = true;
           this.$nextTick(() => this._applyScale());
         });
 
         if (clipboard) {
-          builder.remoteClipboardChangedCallback((cbData) => this._onRemoteClipboard(cbData));
-          builder.forceClipboardUpdateCallback(() => this._syncLocalToRemote());
+          builder.remoteClipboardChangedCallback((cbData) => {
+            if (version === this._connectVersion) return this._onRemoteClipboard(cbData);
+          });
+          builder.forceClipboardUpdateCallback(() => {
+            if (version === this._connectVersion) return this._syncLocalToRemote();
+          });
         }
 
         const session = await builder.connect();
@@ -413,7 +414,6 @@ export default {
           try {
             session.shutdown();
           } catch (_) {}
-          this.disconnectNow(true);
           return;
         }
         // WASM 会话不能进响应式：代理后 this.session 与 setupInput 拿到的原始对象不再全等，
@@ -424,6 +424,7 @@ export default {
         canvas.height = ds.height;
         this.showCanvas = true;
         this.status = 'connected';
+        api.rdpHandshake?.(r.sessionId).catch(() => {});
         this.statusDetail = '';
         this._reask = false;
         this._authTries = 0;
@@ -459,6 +460,7 @@ export default {
 
         refresh().catch(() => {});
       } catch (e) {
+        if (this._disposed || version !== this._connectVersion) return;
         console.error('[rdp] connect error:', e);
         // 代理已建立或订阅已挂上时失败要就地释放，不能留到组件销毁才清
         this.disconnectNow(true);
@@ -732,6 +734,7 @@ export default {
     },
 
     disconnectNow(silent) {
+      this._connectVersion++;
       this._closing = true;
       const sid = this.liveSessionId;
       this.liveSessionId = null;

@@ -191,6 +191,7 @@ export default {
       let text;
       if (code === 'BACKUP_PASSWORD') text = t('backup.errPassword');
       else if (code === 'BACKUP_PASSWORD_LEN') text = t('backup.errPwdShort', { n: MIN_PASSWORD });
+      else if (code === 'BACKUP_ROLLBACK') text = t('backup.errRollback');
       else if (code === 'BACKUP_BAD_FORMAT') text = t('backup.errFormat');
       else if (code === 'BACKUP_EMPTY') text = t('backup.errNoCategory');
       else if (/Canceled|UserCanceled/i.test(code) || /已取消|Canceled/i.test(msg)) text = t('auth.canceled');

@@ -111,7 +111,7 @@ export default {
       failed: false,
       source: SITE.gitee.enabled && LINKS.gitee ? 'gitee' : 'github',
       current: detectPlatform(),
-      arch: detectArch(),
+      arch: '',
     };
   },
   computed: {
@@ -145,6 +145,7 @@ export default {
   },
   created() {
     this.fetchReleases();
+    detectArch().then((arch) => { this.arch = arch; });
   },
   methods: {
     async fetchReleases() {

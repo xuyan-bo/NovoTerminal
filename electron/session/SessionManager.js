@@ -10,8 +10,9 @@ function own(map, key) {
 }
 
 class SessionManager {
-  constructor({ store, send, log }) {
+  constructor({ store, send, log, recordRecent }) {
     this.store = store;
+    this.recordRecent = recordRecent;
     this.send = send || (() => {});
     this.log = log;
     const onRdpEvent = (ev) => {
@@ -175,11 +176,7 @@ class SessionManager {
 
       const hit = this.store.findAsset(req.assetId);
       if (hit && protocol === 'rdp') {
-        this.store.pushRecent(hit.asset, {
-          id: (req.method && req.method.id) || 'rdp',
-          port: (req.method && req.method.port) || 3389,
-        });
-        this.send('store:changed', { reason: 'recent' });
+        this.recordRecent(hit.asset, 'rdp', (req.method && req.method.port) || 3389);
       }
 
       // 适配器返回的 args 里含 /p: 口令，不能跟着 IPC 进渲染进程；界面只看连接状态事件

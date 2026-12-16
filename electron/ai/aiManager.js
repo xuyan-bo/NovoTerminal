@@ -11,7 +11,7 @@
 
 const crypto = require('crypto');
 const { streamChat, completeOnce } = require('./aiClient');
-const { readMany: readAttachments } = require('./aiAttachments');
+const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('./aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('./aiSettings');
 const { createTools, cancelSessionJobs, commandBrief } = require('./aiTools');
 const { discover: discoverSkills, load: loadSkill } = require('./aiSkills');
@@ -431,8 +431,34 @@ class AiManager {
     if (typeof req?.draft !== 'string') throw aiError('AI_REQUEST', 'invalid workspace draft');
     const conv = this._workspaceSession(req, true);
     const { assetId, protocol } = conv.meta;
-    this.sessions.setOverrides(assetId, protocol, conv.recordId, { draft: req.draft });
+    const previous = conv.draftAttachmentIds || [];
+    const ids = Array.isArray(req.draftAttachmentIds) ? attachmentIds(req.draftAttachmentIds) : previous;
+    const added = ids.filter((id) => !previous.includes(id));
+    const dataDir = this.store.dataDir?.();
+    const retained = [];
+    try {
+      for (const id of added) {
+        retainDraftAttachment(id, conv.recordId, true, dataDir);
+        retained.push(id);
+      }
+      this.sessions.setOverrides(assetId, protocol, conv.recordId, { draft: req.draft, draftAttachmentIds: ids });
+    } catch (error) {
+      this.releaseDraftAttachments(retained, conv.recordId);
+      throw error;
+    }
+    conv.draftAttachmentIds = ids;
+    this.releaseDraftAttachments(previous.filter((id) => !ids.includes(id)), conv.recordId);
     return { ok: true, recordId: conv.recordId };
+  }
+
+  releaseDraftAttachments(ids, owner) {
+    for (const id of ids) {
+      try {
+        retainDraftAttachment(id, owner, false, this.store.dataDir());
+      } catch (error) {
+        this.log?.warn('ai', 'draft attachment retention cleanup failed', { id, code: error.code });
+      }
+    }
   }
 
   _record(conv, entry) {
@@ -799,7 +825,9 @@ class AiManager {
     const conv = this.conversations.get(slot);
     // 与归档同一条护栏：回合还在跑时删当前记录，晚到的 _archive 会把整份内容原样写回来，等于没删掉
     if (conv && conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
+    const draftIds = workspace ? attachmentIds(this.sessions.read(scope.assetId, scope.protocol, req.id)?.draftAttachmentIds) : [];
     this.sessions.remove(scope.assetId, scope.protocol, req.id);
+    this.releaseDraftAttachments(draftIds, req.id);
     if (workspace) {
       this.deletedWorkspaceIds.add('ws:' + req.id);
       cancelSessionJobs(slot);
@@ -881,6 +909,7 @@ class AiManager {
     if (!rec) throw aiError('AI_SESSION_GONE', '会话记录不存在');
     this._ensureUserMeta(rec.messages);
     conv.record = rec.messages.slice();
+    conv.draftAttachmentIds = attachmentIds(rec.draftAttachmentIds);
     conv.recordId = rec.id;
     conv.title = rec.title;
     // 引用的目标资产一并恢复：后续归档继续带着写，面板加载后据此重连
@@ -1100,6 +1129,8 @@ class AiManager {
     const ctx = conv && conv.context;
     const used = ctx ? ctx.used : 0;
     if (conv) this._ensureUserMeta(conv.record);
+    const draft = sessionId === WORKSPACE_ID && conv?.recordId
+      ? this.sessions.read(conv.meta.assetId, conv.meta.protocol, conv.recordId) : null;
     return {
       ok: true,
       running: !!(conv && conv.running),
@@ -1108,8 +1139,8 @@ class AiManager {
       modelOverride: ov.modelRef || null,
       title: conv ? conv.title : '',
       recordId: conv ? conv.recordId : '',
-      draft: sessionId === WORKSPACE_ID && conv?.recordId
-        ? this.sessions.read(conv.meta.assetId, conv.meta.protocol, conv.recordId)?.draft || '' : '',
+      draft: draft?.draft || '',
+      draftAttachments: draft?.draftAttachmentIds?.length ? draftAttachments(draft.draftAttachmentIds, this.store.dataDir()) : [],
       record: conv ? conv.record : [],
       // 进行中轮次的实时节点快照：record 只含已完成的轮次，切回时用它补上当前正在流式的这一轮
       liveNodes: conv && Array.isArray(conv.liveNodes) ? conv.liveNodes : [],

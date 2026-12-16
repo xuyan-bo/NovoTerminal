@@ -17,16 +17,24 @@ const PLATFORM_SCORE = {
 
 export function detectPlatform() {
   const ua = (navigator.userAgent || '').toLowerCase();
+  if (/android|iphone|ipad|ipod/.test(ua)) return '';
   if (ua.includes('windows')) return 'win';
   if (ua.includes('mac os') || ua.includes('macintosh')) return 'mac';
   if (ua.includes('linux') || ua.includes('x11')) return 'linux';
   return '';
 }
 
-export function detectArch() {
+export async function detectArch() {
+  try {
+    const hints = await navigator.userAgentData?.getHighEntropyValues(['architecture', 'bitness']);
+    if (hints?.architecture === 'arm' && hints.bitness === '64') return 'arm64';
+    if (hints?.architecture === 'x86' && hints.bitness === '64') return 'x64';
+    if (hints?.architecture === 'x86' && hints.bitness === '32') return 'x86';
+  } catch (_) {}
   const ua = (navigator.userAgent || '').toLowerCase();
-  if (ua.includes('arm64') || ua.includes('aarch64') || ua.includes('arm')) return 'arm64';
-  return 'x64';
+  if (/arm64|aarch64/.test(ua)) return 'arm64';
+  if (/win64|wow64|x86_64|amd64|x64/.test(ua)) return 'x64';
+  return '';
 }
 
 function pickExtension(name) {
@@ -61,6 +69,7 @@ export function classifyAsset(name) {
 
 function scoreAsset(asset, platform, arch) {
   if (asset.platform !== platform) return -1;
+  if (asset.arch !== arch && asset.arch !== 'any' && asset.arch !== 'universal') return -1;
   const base = (PLATFORM_SCORE[platform] || {})[asset.ext] || 0;
   if (!base) return -1;
   let bonus = 0;

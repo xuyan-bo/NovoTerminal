@@ -223,6 +223,7 @@ const api = {
 
   // RDP embedded sessions (IronRDP-WASM via RDCleanPath WebSocket proxy)
   rdpConnect: (req) => ipcRenderer.invoke('rdp:connect', req),
+  rdpHandshake: (sessionId) => ipcRenderer.invoke('rdp:handshake', sessionId),
   rdpDisconnect: (sessionId) => ipcRenderer.invoke('rdp:disconnect', sessionId),
   onRdpState: (cb) => {
     const handler = (_e, payload) => cb(payload);

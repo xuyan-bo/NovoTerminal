@@ -1279,6 +1279,17 @@ function getMainWindow() {
  * 编排能力」作为 ctx 交给它们：state 是会被替换的实例（窗口、管理器），helper 是主进程
  * 内已有的窗口/外观/会话编排函数。模块自身需要的第三方与工具模块直接 require，不经 ctx。
  */
+function recordRecent(asset, id, port) {
+  try {
+    store.pushRecent(asset, { id, port });
+    send('store:changed', { reason: 'recent' });
+  } catch (error) {
+    logger.warn(id, 'recent connection could not be saved', {
+      assetId: asset.id, port, code: error.code,
+    });
+  }
+}
+
 function registerIpc() {
   const ctx = {
     handle,
@@ -1338,6 +1349,7 @@ function registerIpc() {
     // 设置与校验
     withoutAiKeys,
     isMainWindow,
+    recordRecent,
     isProgramPath,
     isPrivateKeyFileText,
     isInternalUrl,
@@ -1428,7 +1440,7 @@ app.whenReady().then(() => {
     totalBytes: clampedLogTotalMb(store.getSettings().logTotalMb) * MB,
     onNew: (entry) => send('log:new', entry),
   });
-  sessions = new SessionManager({ store, send, log: logger });
+  sessions = new SessionManager({ store, send, log: logger, recordRecent });
   sshSessions = new SshSessionManager({
     log: logger,
     // Owner-targeted events fire while that window is already being torn down: closeSshOwner runs

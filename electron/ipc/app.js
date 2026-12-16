@@ -145,8 +145,9 @@ module.exports = function registerAppIpc(ctx) {
       throw Object.assign(new Error('this build has no in-app update'), { code: 'UPDATE_UNAVAILABLE' });
     }
     const best = await resolveLatestRelease();
-    if (!best) {
-      throw Object.assign(new Error('no release found'), { code: 'UPDATE_UNAVAILABLE' });
+    const current = parseVersion(app.getVersion());
+    if (!best || !current || !isNewerVersion(best.version, current)) {
+      throw Object.assign(new Error('no newer release found'), { code: 'UPDATE_UNAVAILABLE' });
     }
     let asset = updater.pickInstallerAsset(best.assets);
     // 命中的源缺当前平台资产（例如镜像还没同步全）时，换另一个源再试一次
@@ -154,7 +155,7 @@ module.exports = function registerAppIpc(ctx) {
       const other = best.source === 'gitee'
         ? await fetchGithubRelease().catch(() => null)
         : await fetchGiteeRelease().catch(() => null);
-      asset = other ? updater.pickInstallerAsset(other.assets) : null;
+      asset = other && !isNewerVersion(best.version, other.version) ? updater.pickInstallerAsset(other.assets) : null;
       if (asset) logger.info('update', 'installer taken from the other source', { source: other.source });
     }
     if (!asset) {
