@@ -507,13 +507,12 @@ export default {
   transition: height 0.18s cubic-bezier(0.22, 0.61, 0.36, 1);
 }
 
-/* 卡片靠底色一档提亮分层，不再画外描边；只有浮起时才投影 */
 .hd-card {
   position: absolute;
   background: var(--bg-panel);
   border: none;
   border-radius: var(--r-panel);
-  box-shadow: var(--shadow-1);
+  box-shadow: inset 0 0 0 1px var(--border);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -521,21 +520,21 @@ export default {
   transition: box-shadow var(--dur-2) var(--ease);
 }
 
-.hd-card:hover {
-  box-shadow: var(--shadow-2);
+.hd-card:focus-within {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 /* 编辑态才给位置做过渡：非编辑时窗口缩放不该让卡片追着跑 */
 .hd-grid.editing .hd-card {
-  border-style: dashed;
-  border-color: var(--accent);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
   transition: left 0.16s cubic-bezier(0.22, 0.61, 0.36, 1), top 0.16s cubic-bezier(0.22, 0.61, 0.36, 1),
     width 0.16s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.16s cubic-bezier(0.22, 0.61, 0.36, 1),
     box-shadow var(--dur-2) var(--ease);
 }
 
 .hd-card.is-held {
-  box-shadow: var(--shadow-3);
+  box-shadow: var(--shadow-3), inset 0 0 0 1px var(--accent);
 }
 
 /* 落点占位：拖动时卡片跟手，真正的位置由这块虚线框表示 */
@@ -562,7 +561,8 @@ export default {
   gap: 8px;
   height: 44px;
   padding: 0 16px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 42%, transparent);
   flex: 0 0 auto;
 }
 
@@ -597,8 +597,8 @@ export default {
   transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
-.hd-gear:hover {
-  color: var(--accent);
+.hd-gear:is(:hover, :focus-visible) {
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
   background: var(--accent-soft);
 }
 
@@ -617,7 +617,7 @@ export default {
   transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
-.del-btn:hover {
+.del-btn:is(:hover, :focus-visible) {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
@@ -628,7 +628,7 @@ export default {
 }
 
 .card-ico {
-  color: var(--text-3);
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
   font-size: calc(14px * var(--fs-scale));
   flex-shrink: 0;
 }

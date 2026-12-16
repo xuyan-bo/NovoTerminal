@@ -80,7 +80,6 @@ export function buildCustomPreset(hex) {
 /**
  * 主题色候选：按明暗各给一套推荐色，与背景预设同构（名称同 BG_PRESETS 不走 i18n 表）。
  * 深色背景上要够亮才看得清，浅色背景上要够深才压得住，所以两套不是同一批色值。
- * 每套 9 个，加上末尾的自定义入口正好排满两行。
  */
 export const ACCENT_PRESETS = [
   { hex: '#3fb950', zh: '青绿', en: 'Green', mode: 'dark' },
@@ -101,7 +100,6 @@ export const ACCENT_PRESETS = [
   { hex: '#db2777', zh: '玫红', en: 'Rose', mode: 'light' },
   { hex: '#dc2626', zh: '朱红', en: 'Red', mode: 'light' },
   { hex: '#8a6a3f', zh: '沙棕', en: 'Sand', mode: 'light' },
-  { hex: '#6b7280', zh: '石墨', en: 'Graphite', mode: 'light' },
 ];
 
 /** 自定义主题色的初值：不在推荐表里，选中后能与内置色明确区分 */

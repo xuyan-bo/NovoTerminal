@@ -1388,7 +1388,7 @@ const DEFINITIONS = [
     type: 'function',
     function: {
       name: 'list_assets',
-      description: '列出本会话可见的资产（id、名称、主机、端口、SSH 可达状态 sshState）。sshState 取值：ready=SSH 通道已就绪可直接下发命令；connecting=连接中；failed=最近一次连接失败；unknown=尚未探测过，本轮范围没含它且执行时不可达会被跳过；none=未配置 SSH 访问方式。用户已限定目标时，本清单只含限定的资产——这就是本会话的全部执行范围，不得对清单外的机器执行或声称其在范围内；只有用户明确要求扩大范围时才引导用户点输入框旁的「+」追加资产。资产设置里「AI访问=不允许」的资产不会出现在清单中。用户可以用资产名指代目标机器。',
+      description: '列出本会话可见的资产（id、名称、主机、端口、SSH 可达状态 sshState）。sshState 取值：ready=SSH 通道已就绪可直接下发命令；connecting=连接中；failed=最近一次连接失败；unknown=尚未探测过，本轮范围没含它且执行时不可达会被跳过；none=未配置 SSH 访问方式。用户已限定目标时，本清单只含限定的资产——这就是本会话的全部执行范围，不得对清单外的机器执行或声称其在范围内；只有用户明确要求扩大范围时才引导用户点输入框旁的「+」追加资产。清单只包含「AI 控制」设为「是」的资产。用户可以用资产名指代目标机器。',
       parameters: { type: 'object', properties: {} },
     },
   },

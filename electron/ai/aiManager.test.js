@@ -9,6 +9,107 @@ const require = createRequire(import.meta.url);
 const { AiManager } = require('./aiManager');
 const { AiSessionStore } = require('./sessionStore');
 const { stageTexts } = require('./aiAttachments');
+const { budget, splitForDigest, trimToFit } = require('./aiContext');
+const { normalize } = require('./aiSettings');
+
+describe('AI 上下文压缩', () => {
+  it('默认窗口与前端一致，保留已配置的窗口和已知模型的预设', async () => {
+    const { AI_CONTEXT_DEFAULT_K, AI_CONTEXT_PRESETS } = await import('../../src/constants.js');
+    const models = [
+      { id: 'unknown' }, { id: 'other-unknown', contextTokens: null },
+      { id: 'gpt-4o' }, { id: 'unknown-configured', contextTokens: 320000 },
+      ...AI_CONTEXT_PRESETS.map(([id]) => ({ id: id + '-fixture' })),
+    ];
+    const normalized = normalize({ services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1', models }] });
+    expect(AI_CONTEXT_DEFAULT_K).toBe(256);
+    expect(budget({}).window).toBe(256000);
+    expect(normalized.services[0].models.map((m) => m.contextTokens)).toEqual([
+      256000, 256000, 128000, 320000, ...AI_CONTEXT_PRESETS.map(([, k]) => k * 1000),
+    ]);
+  });
+
+  it('摘要原文达到上限时保留尚未覆盖的消息，并跳过系统提示词', () => {
+    const system = { role: 'system', content: 'SYSTEM_ONLY' };
+    const history = Array.from({ length: 38 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: 'message-' + i + ' ' + 'x'.repeat(1400),
+    }));
+    const question = { role: 'user', content: 'CURRENT_QUESTION' };
+    const split = splitForDigest([system, ...history, question], 0, 1);
+    expect(split.ok).toBe(true);
+    expect(split.prefix).toEqual([system]);
+    expect(split.source).not.toContain(system.content);
+    expect(split.source).not.toContain(question.content);
+    expect(split.source.length).toBeLessThanOrEqual(24000);
+    expect(split.tail[0]).toBe(history[split.head.length]);
+    expect(split.head.length).toBeLessThan(history.length);
+    expect(split.source).toContain('message-' + (split.head.length - 1) + ' ');
+  });
+
+  it('裁剪保留系统提示词、当前问题和最近一组完整工具调用', () => {
+    const system = { role: 'system', content: 'SYSTEM_ONLY' };
+    const question = { role: 'user', content: 'CURRENT_QUESTION' };
+    const toolRound = (id) => [
+      { role: 'assistant', content: '', tool_calls: [{ id, function: { name: 'lookup', arguments: '{}' } }] },
+      { role: 'tool', content: 'x'.repeat(4000), tool_call_id: id },
+    ];
+    const newest = toolRound('new');
+    const trimmed = trimToFit([
+      system, { role: 'user', content: 'OLD_QUESTION' }, question, ...toolRound('old'), ...newest,
+    ], 1100, 1);
+    expect(trimmed.messages).toEqual([system, question, ...newest]);
+  });
+
+  it.each(['stop', 'length', 'error'])('正式请求原样携带系统提示词（压缩结果 %s）', async (finishReason) => {
+    const filename = require.resolve('./aiManager');
+    const localRequire = createRequire(filename);
+    const mod = { exports: {} };
+    const client = {
+      completeOnce: vi.fn(async () => {
+        if (finishReason === 'error') throw new Error('fixture unavailable');
+        return { text: 'Condensed history', finishReason };
+      }),
+      streamChat: vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' })),
+    };
+    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+      (id) => id === './aiClient' ? client : localRequire(id), mod,
+    );
+    const mgr = new mod.exports.AiManager({
+      ssh: { execTarget: () => null },
+      store: {
+        dataDir: () => path.join(process.cwd(), 'tmp'),
+        getSettings: () => ({
+          ai: { enabled: true, services: [{
+            id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1',
+            models: [{ id: 'fixture', contextTokens: 64000 }],
+          }] },
+        }),
+      },
+    });
+    const systemPrompt = vi.spyOn(mgr, 'systemPrompt');
+    const sessionId = 'ai-workspace';
+    const conv = mgr._meta(sessionId);
+    conv.messages = mgr._contextFromRecord({ context: { messages: [
+      { role: 'system', content: '[前情摘要]Legacy digest' },
+      ...Array.from({ length: 26 }, (_, i) => ({
+        role: i % 2 ? 'assistant' : 'user', content: 'history' + i + ' ' + 'x'.repeat(12000),
+      })),
+    ] } });
+    expect(conv.messages[0].role).toBe('assistant');
+
+    await mgr.turn({ sessionId, text: 'CURRENT_QUESTION', title: 'Fixture' });
+
+    expect(client.completeOnce).toHaveBeenCalledTimes(1);
+    expect(client.streamChat).toHaveBeenCalledTimes(1);
+    const messages = client.streamChat.mock.calls[0][0].messages;
+    expect(messages.filter((m) => m.role === 'system')).toEqual([
+      { role: 'system', content: systemPrompt.mock.results[0].value },
+    ]);
+    expect(messages.at(-1)).toEqual({ role: 'user', content: 'CURRENT_QUESTION' });
+    expect(client.completeOnce.mock.calls[0][0].messages[1].content).not.toContain('CURRENT_QUESTION');
+    const digest = finishReason === 'stop' ? '[前情摘要]Condensed history' : '[前情摘要]Legacy digest';
+    expect(messages).toContainEqual({ role: 'assistant', content: digest });
+  });
+});
 
 it('并行上传逐个结束，切回会话能看到最新状态，模型回包保持调用顺序', async () => {
   const filename = require.resolve('./aiManager');
@@ -158,8 +259,9 @@ const expectCode = (fn, code, msgPart) => {
 
 describe('工作台资产清单限定范围（不允许跨界）', () => {
   const groups = [{ nodes: [
-    { id: 'a-1', name: 'web-1', host: '10.0.0.1', methods: { ssh: { port: 22 } } },
-    { id: 'a-2', name: 'db-1', host: '10.0.0.2', methods: { ssh: { port: 22 } } },
+    { id: 'a-1', name: 'web-1', host: '10.0.0.1', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+    { id: 'a-2', name: 'db-1', host: '10.0.0.2', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+    { id: 'a-3', name: 'disabled', host: '10.0.0.3', aiAccess: 'deny', methods: { ssh: { port: 22 } } },
   ] }];
 
   function listMgr() {
@@ -176,7 +278,7 @@ describe('工作台资产清单限定范围（不允许跨界）', () => {
     });
   }
 
-  it('未限定时返回全部资产', () => {
+  it('未限定时返回全部已开启 AI 控制的资产', () => {
     expect(listMgr()._sshAssetList().map((r) => r.id)).toEqual(['a-1', 'a-2']);
   });
 
@@ -321,6 +423,30 @@ describe('aiManager 目标范围落盘（工作台 scopeAll 绝不固化）', ()
       targets: ['ssh-a', 'ssh-b'], targetAssets: [],
     });
     expect(conv.targetAssets).toBe(null);
+  });
+
+  it.each([false, true])('工作台仅执行已开启 AI 控制的 SSH 目标（scopeAll=%s）', async (scopeAll) => {
+    const mgr = makeMgr();
+    const assets = [
+      { id: 'a-1', aiAccess: 'allow' },
+      { id: 'a-2', aiAccess: 'allow' },
+      { id: 'a-3', aiAccess: 'deny' },
+      { id: 'a-4' },
+    ];
+    mgr.store.findAsset = (id) => {
+      const asset = assets.find((row) => row.id === id);
+      return asset ? { asset: { ...asset, methods: { ssh: { port: 22 } } } } : null;
+    };
+    mgr.ssh.execTarget = (id) => ({ assetId: id.slice(4), host: id });
+    mgr.log = { info: vi.fn() };
+    const targets = assets.map(({ id }) => 'ssh-' + id);
+    const targetAssets = scopeAll ? [] : assets.map(({ id }) => ({ assetId: id }));
+    await expect(mgr.turn({
+      sessionId: 'ai-workspace', text: 'hi', scopeAll, targets, targetAssets,
+    })).rejects.toMatchObject({ code: 'AI_NO_SERVICE' });
+    expect(mgr.log.info).toHaveBeenCalledWith('ai', 'ai multi-target turn', expect.objectContaining({
+      targets: ['ssh-a-1', 'ssh-a-2'],
+    }));
   });
 
   it('工作台限定子集：按渲染端随请求带来的资产清单落盘', async () => {
@@ -593,9 +719,10 @@ describe('aiManager 会话侧动作（置顶 / 导出）', () => {
     const mgr = makeMgr();
     mgr.store.getGroups = () => [{
       id: 'g-1', name: '开发', nodes: [
-        { id: 'a-1', name: 'DK本地开发机', host: '10.0.0.5', methods: { ssh: { port: 22 } } },
+        { id: 'a-1', name: 'DK本地开发机', host: '10.0.0.5', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
         { id: 'a-2', name: '禁用机', host: '10.0.0.6', aiAccess: 'deny', methods: { ssh: { port: 22 } } },
-        { id: 'a-3', name: '无SSH', host: '10.0.0.7', methods: {} },
+        { id: 'a-3', name: '无SSH', host: '10.0.0.7', aiAccess: 'allow', methods: {} },
+        { id: 'a-4', name: '未设置', host: '10.0.0.8', methods: { ssh: { port: 22 } } },
       ],
     }];
     const rows = mgr._sshAssetList();
@@ -608,8 +735,8 @@ describe('aiManager 会话侧动作（置顶 / 导出）', () => {
     const mgr = makeMgr();
     mgr.store.getGroups = () => [{
       id: 'g-1', name: '开发', nodes: [
-        { id: 'a-1', name: 'web-1', host: '10.0.0.1', methods: { ssh: { port: 22 } } },
-        { id: 'a-2', name: '模拟服务器11', host: '192.22.3.9', methods: { ssh: { port: 22 } } },
+        { id: 'a-1', name: 'web-1', host: '10.0.0.1', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+        { id: 'a-2', name: '模拟服务器11', host: '192.22.3.9', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
       ],
     }];
     const zh = mgr._scopeAllText(false, ['10.0.0.1']);

@@ -209,13 +209,12 @@ export function releaseAllWorkspaceTargets() {
   }
 }
 
-/** 配了 SSH 访问方式的资产。AI 工作台用：资产设置里「AI 工作台访问 = 不允许」的不在此列，
- *  默认「全部资产」范围、范围聚合与目标解析都以这份清单为准。 */
+/** AI 工作台的执行范围只含开启 AI 控制的 SSH 资产。 */
 export function sshAssets() {
   const out = [];
   for (const g of store.snapshot.groups || []) {
     for (const n of g.nodes || []) {
-      if (n.methods && n.methods.ssh && n.aiAccess !== 'deny') {
+      if (n.methods && n.methods.ssh && n.aiAccess === 'allow') {
         out.push({
           id: n.id,
           name: n.name || n.host || n.id,

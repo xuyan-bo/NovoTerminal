@@ -613,13 +613,13 @@ export const AI_LIMITS = {
   contextK: [64, 1024],
 };
 
-export const AI_CONTEXT_DEFAULT_K = 128;
+export const AI_CONTEXT_DEFAULT_K = 256;
 
 /**
  * 主流模型的窗口初值（k token），只用于新增、拉取和旧记录缺字段时的预填：
  * 一旦保存就写成明确数字，界面显示的量即生效的量。
  * 这份表必须与 `electron/ai/aiSettings.js` 的 `CONTEXT_PRESETS` 一致——那边用它补旧记录缺的
- * contextTokens，两处不同步就会出现「界面显示 1000k、引擎按 128k 预算」。改一处必须改两处。
+ * contextTokens，改一处必须改两处。
  */
 export const AI_CONTEXT_PRESETS = [
   ['gpt-4.1', 1000],

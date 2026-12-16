@@ -52,9 +52,9 @@ describe('外观预设表', () => {
     }
   });
 
-  it('主题色候选同样按明暗各 9 个', () => {
+  it('主题色候选深色 9 个、浅色 8 个', () => {
     expect(ACCENT_PRESETS.filter((a) => a.mode === 'dark')).toHaveLength(9);
-    expect(ACCENT_PRESETS.filter((a) => a.mode === 'light')).toHaveLength(9);
+    expect(ACCENT_PRESETS.filter((a) => a.mode === 'light')).toHaveLength(8);
     for (const a of ACCENT_PRESETS) expect(a.hex, a.zh).toMatch(HEX6);
   });
 

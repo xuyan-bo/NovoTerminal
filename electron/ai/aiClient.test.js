@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import http from 'node:http';
 
 const require = createRequire(import.meta.url);
-const { streamChat } = require('./aiClient');
+const { streamChat, completeOnce } = require('./aiClient');
 
 let server;
 let port;
@@ -38,12 +38,29 @@ beforeEach(async () => {
         res.end(JSON.stringify({ error: { message: `Unrecognized request argument supplied: ${hit}`, type: 'invalid_request_error' } }));
         return;
       }
+      if (body.stream === false) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: 'digest' }, finish_reason: 'stop' }] }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.end(completion());
     });
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   port = server.address().port;
+});
+
+it('单次补全可切换输出字段并移除被拒的 temperature，消息保持原样', async () => {
+  rejectFields = ['max_tokens', 'temperature'];
+  const messages = [{ role: 'system', content: 'summary rules' }, { role: 'user', content: 'history' }];
+  const result = await completeOnce({
+    baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'k', model: 'm', messages, maxTokens: 1024, temperature: 0,
+  });
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toMatchObject({ messages, max_completion_tokens: 1024, stream: false });
+  expect(requests[2]).not.toHaveProperty('temperature');
+  expect(result).toMatchObject({ text: 'digest', finishReason: 'stop' });
 });
 
 afterEach(async () => {

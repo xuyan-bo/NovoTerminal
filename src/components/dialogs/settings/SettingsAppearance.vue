@@ -48,11 +48,22 @@
   <el-form-item :label="$t('settings.accent')">
     <div class="swatch-grid">
       <button
+        type="button"
+        class="swatch-cell"
+        :class="{ on: !accentColor }"
+        :aria-pressed="!accentColor"
+        @click="$emit('accent-change', '')"
+      >
+        <span class="swatch" :style="{ background: defaultAccent }"></span>
+        <span class="swatch-name">{{ $t('settings.accentDefault') }}</span>
+      </button>
+      <button
         v-for="c in visibleAccents"
         :key="c.hex"
         type="button"
         class="swatch-cell"
         :class="{ on: (accentColor || '').toLowerCase() === c.hex }"
+        :aria-pressed="(accentColor || '').toLowerCase() === c.hex"
         :title="presetName(c)"
         @click="$emit('accent-change', c.hex)"
       >
@@ -217,7 +228,7 @@
 <script>
 import { api, unwrap, store, connectionErrorMessage } from '../../../store';
 import { t } from '../../../i18n';
-import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset } from '../../../lib/appearance';
+import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset, findBgPreset } from '../../../lib/appearance';
 import {
   UI_FONTS,
   TERMINAL_THEMES,
@@ -302,6 +313,11 @@ export default {
     /** 自定义底色的完整色阶：面板/悬浮层/描边都由这一个色算出来，色块与预设一样显示深浅两半 */
     customBgSwatch() {
       return buildCustomPreset(this.bgCustom || '#151b23');
+    },
+    defaultAccent() {
+      return this.currentPresetId === 'custom'
+        ? this.customBgSwatch.accent
+        : findBgPreset(this.currentPresetId)?.accent;
     },
   },
   watch: {
@@ -424,7 +440,6 @@ export default {
 /* ---------- 个性化：背景预设 / 主题色共用同一套色块网格 ---------- */
 .swatch-grid {
   display: grid;
-  /* 固定 5 列：每套 9 个预设 + 自定义正好排满两行，第二行末尾是自定义色块 */
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   width: 100%;

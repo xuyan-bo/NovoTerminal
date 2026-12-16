@@ -157,6 +157,9 @@ module.exports = function registerSessionIpc(ctx) {
   handle('ai:target-connect', async (sender, assetId) => {
     const hit = store.findAsset(String(assetId || ''));
     if (!hit) throw Object.assign(new Error('asset not found'), { code: 'SSH_ASSET' });
+    if (hit.asset.aiAccess !== 'allow') {
+      throw Object.assign(new Error('AI control is disabled for this asset'), { code: 'AI_CONTROL_DISABLED' });
+    }
     const method = hit.asset.methods && hit.asset.methods.ssh;
     if (!method) throw Object.assign(new Error('method not found'), { code: 'SSH_METHOD' });
     const port = method.port || 22;

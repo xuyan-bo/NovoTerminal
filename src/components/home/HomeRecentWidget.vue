@@ -145,14 +145,15 @@ export default {
   gap: 8px;
   padding: 5px 6px;
   border-radius: var(--r-ctl);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 25%, transparent);
   min-width: 0;
   transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
 
-.recent-item:hover {
+.recent-item:is(:hover, :focus-within) {
   background: var(--bg-hover);
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-color: var(--border-strong);
 }
 
 .os-icon {
@@ -184,7 +185,7 @@ export default {
 
 .ri-sub {
   font-size: calc(11px * var(--fs-scale));
-  color: var(--text-3);
+  color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -216,8 +217,8 @@ export default {
     background var(--dur-1) var(--ease);
 }
 
-.recent-connect-btn:not(:disabled):hover {
-  color: var(--accent);
+.recent-connect-btn:not(:disabled):is(:hover, :focus-visible) {
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent-soft);
 }
@@ -229,10 +230,18 @@ export default {
   opacity: 0.5;
 }
 
-.recent-delete-btn:hover {
+.recent-delete-btn:is(:hover, :focus-visible) {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
   background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recent-item,
+  .recent-connect-btn,
+  .recent-delete-btn {
+    transition: none;
+  }
 }
 
 .recent-connect-btn :deep(svg),

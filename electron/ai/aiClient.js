@@ -197,15 +197,24 @@ function parseArgs(raw) {
 async function completeOnce(opts) {
   const { baseUrl, apiKey, model, messages, maxTokens, temperature, signal } = opts;
   const client = clientFor(baseUrl, apiKey);
-  try {
-    const res = await client.chat.completions.create(
-      { model, messages, temperature: temperature == null ? 0 : temperature, max_tokens: maxTokens, stream: false },
-      { signal }
-    );
-    const msg = res && res.choices && res.choices[0] ? res.choices[0].message : null;
-    return { text: String((msg && msg.content) || ''), usage: (res && res.usage) || null };
-  } catch (error) {
-    throw toAiError(error);
+  const body = { model, messages, temperature: temperature ?? 0, max_tokens: maxTokens, stream: false };
+  for (;;) {
+    try {
+      const res = await client.chat.completions.create(body, { signal });
+      const choice = res?.choices?.[0];
+      return { text: textOf(choice?.message), finishReason: choice?.finish_reason || '', usage: res?.usage || null };
+    } catch (error) {
+      const status = Number(error?.status);
+      const message = String(error?.message || '');
+      if (signal?.aborted || (status !== 400 && status !== 422)) throw toAiError(error);
+      if (body.max_tokens != null && /\bmax_tokens\b/i.test(message) && /unsupported|unrecognized|not supported|unknown|use max_completion_tokens/i.test(message)) {
+        degrade(body, 2);
+      } else if (body.temperature != null && /\btemperature\b/i.test(message) && /unsupported|unrecognized|not supported|unknown|default/i.test(message)) {
+        delete body.temperature;
+      } else {
+        throw toAiError(error);
+      }
+    }
   }
 }
 

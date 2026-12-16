@@ -31,7 +31,7 @@ const SEARCH_PROVIDERS = ['tavily', 'brave', 'bocha', 'exa', 'bailian'];
  */
 const CONTEXT_MIN = 64 * 1000;
 const CONTEXT_MAX = 1024 * 1000;
-const CONTEXT_DEFAULT = 128 * 1000;
+const CONTEXT_DEFAULT = 256 * 1000;
 
 /** 显式输出上限的收敛范围；0 表示不配置，由 aiManager 按窗口自行推导。 */
 const OUTPUT_MAX = 1024 * 1000;
@@ -39,7 +39,7 @@ const OUTPUT_MAX = 1024 * 1000;
 /**
  * 主流模型的窗口初值（k token），与 `src/constants.js` 的 `AI_CONTEXT_PRESETS` 必须一致：
  * 设置页用它预填新行，这里用它补旧记录缺的 contextTokens。两处不同步就会出现
- * 「界面显示 1000k、引擎按 128k 预算」这种两套口径的 bug。改一处必须改两处。
+ * 界面显示和引擎预算不一致。改一处必须改两处。
  */
 const CONTEXT_PRESETS = [
   ['gpt-4.1', 1000],
@@ -75,7 +75,7 @@ const clampTemp = (value, fallback) => {
   return Number.isFinite(n) ? Math.min(0.5, Math.max(0, n)) : fallback;
 };
 
-/** 按模型 ID 前缀猜窗口（k token），命中不了用 128k 的保守默认。 */
+/** 按模型 ID 前缀猜窗口（k token），未命中用通用默认值。 */
 function presetContextK(modelId) {
   const key = String(modelId || '').toLowerCase();
   const hit = CONTEXT_PRESETS.find(([prefix]) => key.startsWith(prefix));
@@ -96,7 +96,9 @@ function normalizeModel(raw) {
   const src = raw || {};
   const id = str(src.id, 120);
   if (!id) return null;
-  const contextTokens = int(src.contextTokens, CONTEXT_MIN, CONTEXT_MAX, presetContextK(id) * 1000);
+  const context = Number(src.contextTokens);
+  const contextTokens = int(context > 0 ? context : undefined,
+    CONTEXT_MIN, CONTEXT_MAX, presetContextK(id) * 1000);
   const outputTokens = int(src.outputTokens, 0, OUTPUT_MAX, 0);
   // 旧记录缺 supportImages 按支持收：历史行为就是所有模型都能传图，收敛不能悄悄把入口关掉
   const supportImages = bool(src.supportImages, true);

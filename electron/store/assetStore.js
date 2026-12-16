@@ -171,8 +171,7 @@ function normalizeAssets(nodes) {
     node.icon = ASSET_ICONS.includes(node.icon) ? node.icon : 'generic';
     node.auth = normalizeMainAuth(node.auth);
     node.methods = normalizeAssetMethods(node.methods);
-    // AI 工作台访问：脏值一律回落「允许」，只有显式 'deny' 才禁止
-    node.aiAccess = node.aiAccess === 'deny' ? 'deny' : 'allow';
+    node.aiAccess = node.aiAccess === 'allow' ? 'allow' : 'deny';
   });
 }
 
@@ -898,7 +897,7 @@ class AssetStore {
       note: payload.note || '',
       ping: payload.ping || '—',
       pclass: payload.pclass || 'ok',
-      aiAccess: payload.aiAccess === 'deny' ? 'deny' : 'allow',
+      aiAccess: payload.aiAccess === 'allow' ? 'allow' : 'deny',
       methods: normalizeAssetMethods(payload.methods),
     };
     g.nodes.push(asset);
@@ -924,7 +923,7 @@ class AssetStore {
       tags: payload.tags != null ? payload.tags : asset.tags,
       note: payload.note != null ? payload.note : asset.note,
       methods: payload.methods != null ? normalizeAssetMethods(payload.methods) : asset.methods,
-      aiAccess: payload.aiAccess != null ? (payload.aiAccess === 'deny' ? 'deny' : 'allow') : asset.aiAccess,
+      aiAccess: payload.aiAccess != null ? (payload.aiAccess === 'allow' ? 'allow' : 'deny') : asset.aiAccess,
     });
     if (payload.auth != null) asset.auth = normalizeMainAuth(payload.auth);
     if (targetGid && targetGid !== group.id) {

@@ -336,7 +336,7 @@
       <span class="mdlg-ctx-label">{{ $t('settings.ai.ctxIn') }}</span>
       <el-select v-model="modelDlg.contextK" class="mdlg-select">
         <el-option :label="$t('settings.ai.ctxDefault')" :value="0" />
-        <el-option v-for="k in CTX_IN_PRESETS" :key="k" :label="k + 'k'" :value="k" />
+        <el-option v-for="k in contextOptions" :key="k" :label="k + 'k'" :value="k" />
       </el-select>
     </div>
     <div class="mdlg-ctx-row">
@@ -421,13 +421,13 @@ function presetContextK(id) {
 /** 存的始终是 token，界面按 k 输入：把任何来源都收敛成一个可显示的 k 值。 */
 function contextK(tokens, id) {
   const n = Math.round(Number(tokens));
-  return n > 0 ? clampK(Math.round(n / K_UNIT)) : presetContextK(id);
+  return n > 0 ? clampK(n / K_UNIT) : presetContextK(id);
 }
 
 /** 输入框里的 k 值 → token：越界夹住，清空视为未填并按模型 ID 的预置兜底。 */
 function toTokens(k, id) {
-  const n = Math.round(Number(k));
-  return (n > 0 ? clampK(n) : presetContextK(id)) * K_UNIT;
+  const n = Number(k);
+  return Math.round((n > 0 ? clampK(n) : presetContextK(id)) * K_UNIT);
 }
 
 /** 落盘/读入的输出值已经是 token：只做范围收敛，不能当 k 再乘一次。 */
@@ -441,12 +441,6 @@ function clampOutputTokens(tokens) {
 function outputK(tokens) {
   const k = Math.round(Number(tokens) / K_UNIT);
   return AI_CTX_OUT_PRESETS.includes(k) ? k : 0;
-}
-
-/** 模型窗口当前档位（k）：命中输入预设才显示具体档，否则显示默认值（0）。 */
-function contextPresetK(tokens, id) {
-  const k = contextK(tokens, id);
-  return AI_CTX_IN_PRESETS.includes(k) ? k : 0;
 }
 
 /** 手输新增那行的草稿：模型 ID 唯一必填，其余字段都用默认值，进编辑弹框再改。 */
@@ -469,7 +463,7 @@ function cleanModel(m) {
   return {
     id: m.id,
     alias: m.alias || m.id,
-    contextTokens: contextK(m.contextTokens, m.id) * K_UNIT,
+    contextTokens: toTokens(contextK(m.contextTokens, m.id), m.id),
     outputTokens: clampOutputTokens(m.outputTokens),
     supportImages: m.supportImages !== false,
     reasoning: {
@@ -544,6 +538,14 @@ export default {
     };
   },
   computed: {
+    contextOptions() {
+      const dlg = this.modelDlg;
+      const svc = this.ai.services.find((s) => s.id === dlg.svcId);
+      const model = svc?.models.find((m) => m.id === dlg.modelId);
+      if (!model) return AI_CTX_IN_PRESETS;
+      const configured = contextK(model.contextTokens, model.id);
+      return [...new Set([...AI_CTX_IN_PRESETS, configured])].sort((a, b) => a - b);
+    },
     /** 弹窗里的模型行，按用户输入的关键词过滤模型 ID。 */
     filteredPickRows() {
       const kw = String(this.picker.filter || '').trim().toLowerCase();
@@ -566,7 +568,6 @@ export default {
   created() {
     // 模板里引用的静态界限值：普通实例字段，不需要 Vue 观测
     this.AI_LIMITS = AI_LIMITS;
-    this.CTX_IN_PRESETS = AI_CTX_IN_PRESETS;
     this.CTX_OUT_PRESETS = AI_CTX_OUT_PRESETS;
     this.AI_SEARCH_PROVIDERS = AI_SEARCH_PROVIDERS;
     this.AI_SEARCH_LIMITS = AI_SEARCH_LIMITS;
@@ -784,7 +785,7 @@ export default {
         svcId: svc.id,
         modelId: model.id,
         alias: model.alias || model.id,
-        contextK: contextPresetK(model.contextTokens, model.id),
+        contextK: contextK(model.contextTokens, model.id),
         outputK: outputK(model.outputTokens),
         supportImages: model.supportImages !== false,
         reasoning: {

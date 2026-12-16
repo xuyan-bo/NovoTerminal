@@ -143,8 +143,7 @@ export default {
     carouselSec: { type: Number, default: 20 },
     /** treeOnly：跳过外层列表，直接弹资产树勾选；确认即把勾选的资产 id 通过 save 交出 */
     treeOnly: { type: Boolean, default: false },
-    /** filterAiDenied：过滤掉「AI 工作台访问 = 不允许」的资产（只有 AI 工作台的目标选择用它） */
-    filterAiDenied: { type: Boolean, default: false },
+    requireAiControl: { type: Boolean, default: false },
   },
   emits: ['update:visible', 'save'],
   data() {
@@ -175,7 +174,7 @@ export default {
           .map((g) => {
             const folders = build(g.id);
             const assets = (g.nodes || [])
-              .filter((n) => n.methods && n.methods.ssh && (!this.filterAiDenied || n.aiAccess !== 'deny'))
+              .filter((n) => n.methods && n.methods.ssh && (!this.requireAiControl || n.aiAccess === 'allow'))
               .map((n) => ({
                 key: n.id,
                 kind: 'asset',
@@ -183,8 +182,8 @@ export default {
                 host: n.host || '',
                 icon: n.icon || 'generic',
                 color: g.color || '#409eff',
-                // 已选资产在树里禁用，避免重复勾选
-                disabled: this.selectedIds.has(n.id),
+                // 首页列表的添加弹窗只追加资产；直接选择范围时允许取消预勾。
+                disabled: !this.treeOnly && this.selectedIds.has(n.id),
               }));
             const children = folders.concat(assets);
             return children.length

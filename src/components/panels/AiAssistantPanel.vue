@@ -102,11 +102,11 @@
         <div v-if="!items.length" class="ai-empty">
           <p class="ai-empty-title">{{ $t('ai.welcomeTitle') }}</p>
           <ul class="ai-empty-caps">
-            <li>{{ $t('ai.capInspect') }}</li>
+            <li>{{ $t(workspace ? 'ai.capInspect' : 'ai.capTerminalInspect') }}</li>
             <li>{{ $t('ai.capTroubleshoot') }}</li>
             <li>{{ $t('ai.capDeploy') }}</li>
-            <li>{{ $t('ai.capLog') }}</li>
-            <li>{{ $t('ai.capChange') }}</li>
+            <li>{{ $t(workspace ? 'ai.capLog' : 'ai.capTerminalLog') }}</li>
+            <li>{{ $t(workspace ? 'ai.capChange' : 'ai.capTerminalChange') }}</li>
           </ul>
           <p v-if="workspace && !targetChips.length" class="ai-empty-warn">
             {{ $t('ai.workspaceNoAssets') }}
@@ -461,13 +461,13 @@
       </template>
     </el-dialog>
 
-    <!-- 多机目标：复用首页监控的资产选择器（直开树形），SSH 过滤 + 分组树；选中即建连，状态由 chips 的状态点呈现 -->
     <HomeAssetPickerDialog
+      v-if="workspace"
       :visible="targetDlg.visible"
       :title="$t('ai.menuPickAssets')"
-      :selected="targetAssetIds"
+      :selected="targetIds"
       tree-only
-      filter-ai-denied
+      require-ai-control
       @update:visible="targetDlg.visible = $event"
       @save="onTargetsSaved"
     />
@@ -1008,15 +1008,6 @@ export default {
         const asset = hit && hit.asset;
         return { assetId, assetName: (asset && (asset.name || asset.host)) || '' };
       });
-    },
-    /** 选择器要的当前目标资产 id：去重后给弹窗做已选禁用与列表预勾。
-     *  宿主自己的资产必须永远在内——aiTargets 首次保存前是空的，若只从这里推导，
-     *  弹窗首开不知道当前会话对应哪个资产，当前资产既不预勾也不禁用，点它再确认又没有可见变化。 */
-    targetAssetIds() {
-      const hostId = this.tabId || this.sessionId;
-      const host = store.tabs.find((tb) => tb.id === hostId);
-      const ids = host && host.assetId ? [host.assetId, ...this.targetIds] : [...this.targetIds];
-      return [...new Set(ids)];
     },
     /** 工作台的资产范围条渲染行：常驻展示。未选具体资产时是默认的「全部资产」选项——
      *  状态点取全部后台通道的聚合态；用户点「+」选定资产后即限定为所选，全部资产项随之取消。 */
@@ -2322,13 +2313,10 @@ export default {
       this.targetDlg.visible = true;
     },
 
-    /**
-     * 选择器保存：ids 是新勾选的资产 id（当前目标在树里禁用，靠 chips 移除），与现有目标合并后统一解析。
-     */
     async onTargetsSaved({ ids }) {
-      if (this.workspace && this._targetDialogConv !== this.convKey) return;
-      const want = [...new Set([...this.targetAssetIds, ...(Array.isArray(ids) ? ids : [])])];
-      const pending = this.resolveTargetAssets(want);
+      if (this._targetDialogConv !== this.convKey) return;
+      const list = Array.isArray(ids) ? ids : [];
+      const pending = this.resolveTargetAssets([...new Set(list)]);
       this.persistTargets();
       await pending;
     },

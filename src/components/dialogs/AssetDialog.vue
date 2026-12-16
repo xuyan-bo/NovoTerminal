@@ -49,7 +49,7 @@
           @change="onFolderChange"
         />
       </el-form-item>
-      <el-form-item :label="$t('asset.aiAccess')">
+      <el-form-item :label="$t('asset.aiAccess')" prop="aiAccess">
         <el-radio-group v-model="form.aiAccess">
           <el-radio value="allow">{{ $t('asset.aiAllow') }}</el-radio>
           <el-radio value="deny">{{ $t('asset.aiDeny') }}</el-radio>
@@ -212,7 +212,7 @@ export default {
         path: [],
         host: '',
         note: '',
-        aiAccess: 'allow',
+        aiAccess: '',
         auth: emptyMainAuth(),
       },
       cascaderProps: {
@@ -252,6 +252,16 @@ export default {
             validator(rule, value, cb) {
               if (!Array.isArray(value) || !value.length) cb(new Error(t('msg.groupSelect')));
               else cb();
+            },
+            trigger: 'change',
+          },
+        ],
+        aiAccess: [
+          {
+            required: true,
+            validator(rule, value, cb) {
+              if (value === 'allow' || value === 'deny') cb();
+              else cb(new Error(t('asset.aiAccessRequired')));
             },
             trigger: 'change',
           },
@@ -516,7 +526,7 @@ export default {
           path: folderIdPath(this.groups, hit.group.id),
           host: a.host,
           note: a.note || '',
-          aiAccess: a.aiAccess === 'deny' ? 'deny' : 'allow',
+          aiAccess: a.aiAccess === 'allow' ? 'allow' : 'deny',
           // auth 必须跟着这次整体赋值一起进 form，避免表单草稿与打开时的快照脱节
           auth: {
             mode: auth.mode || 'none',
@@ -541,7 +551,7 @@ export default {
           path: fallbackGid ? folderIdPath(this.groups, fallbackGid) : [],
           host: '',
           note: '',
-          aiAccess: 'allow',
+          aiAccess: '',
           auth: emptyMainAuth(),
         };
         this.draft = {};

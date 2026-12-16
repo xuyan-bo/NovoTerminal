@@ -19,8 +19,8 @@ const { appendRules } = require('./aiPermission');
 const { normalizeTargetAssets } = require('./sessionStore');
 const {
   DIGEST_OUT_TOKENS, DIGEST_GAIN_RATIO, DIGEST_PROMPT,
-  budget, estimateTokens, messagesTokens,
-  trimToFit, splitForDigest, digestMessage, digestSource,
+  budget, messagesTokens,
+  trimToFit, splitForDigest, digestMessage, restoreDigestRole,
 } = require('./aiContext');
 
 const SCREEN_TIMEOUT_MS = 3000;
@@ -952,7 +952,7 @@ class AiManager {
    */
   _contextFromRecord(rec) {
     const saved = rec.context && Array.isArray(rec.context.messages) ? rec.context.messages : null;
-    return saved && saved.length ? saved.slice() : this._restoreMessages(rec.messages);
+    return saved && saved.length ? saved.map(restoreDigestRole) : this._restoreMessages(rec.messages);
   }
 
   /** 展示记录 → OpenAI 消息序列；命令卡片还原成 assistant.tool_calls + tool 回包成对出现。 */
@@ -1534,14 +1534,13 @@ class AiManager {
   }
 
   /**
-   * 工作台的资产清单（list_assets 工具数据源）：返回全部资产（含未配 SSH 的），
+   * 工作台的资产清单（list_assets 工具数据源）：返回已开启 AI 控制的资产（含未配 SSH 的），
    * 每台带名称与 SSH 可达状态。可达性取自两处现成的真实状态，不做同步探测——
    * SSH 会话管理器里的活连接（AI 后台通道与终端页签共用）视为可达；首页监控的
    * 逐资产探测结果次之；两者都没有的标 unknown，执行时不可达会被主进程跳过。
-   * 资产设置里「AI 工作台访问 = 不允许」的资产不出现在清单里（用户可在资产编辑弹窗控制）。
    */
   /**
-   * 默认「全部资产」范围的提示词段：范围=资产库全部 SSH 资产，hosts 只是通道就绪的
+   * 默认「全部资产」范围的提示词段：范围=开启 AI 控制的 SSH 资产，hosts 只是通道就绪的
    * 那部分。必须把「未就绪的机器也在范围内」讲清楚，否则模型会把范围误解成用户手动
    * 收窄的子集，拒绝谈论连不上（未就绪）的机器。
    */
@@ -1551,11 +1550,11 @@ class AiManager {
     const notReady = all.filter((r) => !readySet.has(r.host) && !readySet.has(r.name));
     const notReadyNames = notReady.slice(0, 20).map((r) => r.name).join(en ? ', ' : '、');
     return en
-      ? 'Execution scope: ALL SSH assets in the library (' + all.length + ' total). Only ' + readyHosts.length
+      ? 'Execution scope: all SSH assets with AI control enabled (' + all.length + ' total). Only ' + readyHosts.length
         + ' of them have a ready SSH channel right now (' + readyHosts.join(', ') + '); run_command and file tools can only reach those. The rest'
         + (notReadyNames ? ' (' + notReadyNames + ')' : '')
         + ' are still IN scope — their channel just failed or has not been probed. Never claim they are "out of scope"; when the user asks about them, say the channel is not ready (retry happens on the next message) or suggest checking network/SSH config.'
-      : '当前执行范围：资产库全部 SSH 资产（共 ' + all.length + ' 台）。其中只有 ' + readyHosts.length
+      : '当前执行范围：已开启 AI 控制的全部 SSH 资产（共 ' + all.length + ' 台）。其中只有 ' + readyHosts.length
         + ' 台的后台 SSH 通道已就绪（' + readyHosts.join('、') + '），run_command 与文件工具只能直接作用于这几台；'
         + '其余' + (notReadyNames ? '（' + notReadyNames + '）' : '')
         + '同样在范围内，只是通道尚未建立（连接失败或未探测）。绝不要说它们「不在执行范围」——用户问到时应如实说明通道未就绪（下次发消息会自动重试连接），或建议检查网络与 SSH 配置。';
@@ -1580,8 +1579,7 @@ class AiManager {
           // g.nodes 下全部是资产（分组是树上的一层，不在这份列表里）；落盘节点没有 kind 字段，
           // 「kind === 'asset'」只是渲染端视图树的概念，拿它过滤会把整份清单筛成空
           if (!n || !n.id) continue;
-          // 「不允许」的资产对 AI 不可见，也不进执行范围
-          if (n.aiAccess === 'deny') continue;
+          if (n.aiAccess !== 'allow') continue;
           // 会话已限定目标时，清单只给这批资产：AI 查到的和能操作的是同一批，不允许跨界
           if (allowed && !allowed.has(String(n.id))) continue;
           const hasSsh = !!(n.methods && n.methods.ssh);
@@ -1642,8 +1640,8 @@ class AiManager {
               : '当前执行范围已锁定为 ' + hosts.length + ' 台主机（' + hosts.join('、') + '）。run_command 与文件工具只作用于这些主机；绝不允许对清单外的机器执行，即使从别处知道它的名字。')
             : (ctx.scopeAll
               ? (en
-                ? 'Execution scope: ALL assets in the library, but no SSH channel is ready right now (all failed to connect or are unprobed). run_command and file tools cannot run yet; tell the user to check network/SSH config and retry, and never claim assets are out of scope.'
-                : '当前执行范围：资产库全部 SSH 资产，但目前没有一台通道就绪（都连接失败或未探测），run_command 与文件工具暂时不可用；建议用户检查网络与 SSH 配置后重试，不要声称资产不在范围内。')
+                ? 'Execution scope: all SSH assets with AI control enabled. No SSH channel is ready right now. run_command and file tools cannot run yet; ask the user to check AI control, network and SSH settings.'
+                : '当前执行范围：已开启 AI 控制的全部 SSH 资产。目前没有通道就绪，run_command 与文件工具暂时不可用；建议用户检查 AI 控制、网络与 SSH 配置。')
               : (en
                 ? 'Execution scope: the asset library has no SSH assets, so run_command and file tools are unavailable. You can only chat and analyze; suggest the user add SSH assets in the asset library first.'
                 : '当前执行范围：资产库里没有可用的 SSH 资产，run_command 与文件工具都不可用，只能对话与分析；建议先在资产库添加 SSH 资产。'))
@@ -1762,7 +1760,7 @@ class AiManager {
 
   /**
    * 每轮请求前的治理：过水位先压缩，压完仍超额度就成对裁剪，然后把水位报给面板圆环。
-   * 压缩失败不拦路——裁剪总能发得出去，代价只是少点记忆。
+   * 压缩失败后仍可裁剪旧消息，当前问题和完整工具调用保留。
    */
   async _governContext(conv, scope) {
     const ratio = conv.tokenRatio;
@@ -1771,6 +1769,7 @@ class AiManager {
       await this._compressContext(conv, { ...scope, state });
       state = this._budget(conv, scope);
     }
+    if (conv.abort?.signal.aborted) return state;
     if (state.parts.messages > state.room) {
       const trimmed = trimToFit(conv.messages, state.room, ratio);
       if (trimmed.dropped) {
@@ -1790,33 +1789,38 @@ class AiManager {
   async _compressContext(conv, { model, state }) {
     const split = splitForDigest(conv.messages, state.targetRoom, conv.tokenRatio);
     if (!split.ok) return false;
+    conv.compressTurn = conv.turnSeq;
     const moved = split.head.length;
-    const from = state.parts.messages - messagesTokens(split.tail, conv.tokenRatio);
+    const from = messagesTokens(split.head, conv.tokenRatio);
     let text = '';
     try {
       const res = await completeOnce({
         baseUrl: model.baseUrl,
         apiKey: model.apiKey,
         model: model.model,
-        messages: [{ role: 'system', content: DIGEST_PROMPT }, { role: 'user', content: digestSource(split.head) }],
+        messages: [{ role: 'system', content: DIGEST_PROMPT }, { role: 'user', content: split.source }],
         maxTokens: DIGEST_OUT_TOKENS,
         temperature: 0,
         signal: conv.abort ? conv.abort.signal : undefined,
       });
+      if (res.finishReason === 'length' || res.finishReason === 'content_filter') {
+        this.log && this.log.warn('ai', 'ai context digest incomplete', { sessionId: conv.sessionId, reason: res.finishReason });
+        return false;
+      }
       text = String(res.text || '').trim().slice(0, 8000);
     } catch (error) {
+      if (conv.abort?.signal.aborted) return false;
       this.log && this.log.warn('ai', 'ai context compress failed, will trim instead', { sessionId: conv.sessionId, code: error.code, message: error.message });
       return false;
     }
-    if (!text) return false;
+    if (!text || conv.abort?.signal.aborted) return false;
     const digest = digestMessage(text);
-    const to = estimateTokens(digest.content);
+    const to = messagesTokens([digest], conv.tokenRatio);
     if (to > from * DIGEST_GAIN_RATIO) {
       this.log && this.log.info('ai', 'ai context compress skipped: no net gain', { sessionId: conv.sessionId, from, to });
       return false;
     }
-    conv.messages = [digest, ...split.tail];
-    conv.compressTurn = conv.turnSeq;
+    conv.messages = [...split.prefix, digest, ...split.tail];
     this._record(conv, { role: 'compress', moved, from, to });
     this.emitTurn(conv, { type: 'compress', moved, from, to });
     this.log && this.log.info('ai', 'ai context compressed', { sessionId: conv.sessionId, host: model.serviceName, moved, from, to });
@@ -1872,14 +1876,20 @@ class AiManager {
     const hosts = target ? [{ sessionId, host: hostLabel, assetName: assetNameOf(target), target }] : [];
     const listedAssets = normalizeTargetAssets(req.targetAssets)?.filter((asset) => asset.assetId !== target?.assetId) || [];
     const workspaceScope = savedWorkspace?.targetAssets || (workspace && listedAssets.length ? listedAssets : null);
+    const canControl = (assetId) => {
+      const asset = this.store.findAsset?.(assetId)?.asset;
+      return asset?.aiAccess === 'allow' && Boolean(asset.methods?.ssh);
+    };
+    // 已限定的资产全部被撤销权限时，空范围仍是限定范围。
+    const allowedWorkspaceScope = workspaceScope?.filter((asset) => canControl(asset.assetId)) ?? null;
     for (const sid of extraIds) {
       const t = this.ssh.execTarget(sid);
       if (!t) {
         this.log && this.log.warn('ai', 'ai target skipped: not ready', { sessionId, target: sid });
         continue;
       }
-      if (workspaceScope && !workspaceScope.some((asset) => asset.assetId === t.assetId)) continue;
-      if (savedWorkspace && this.store.findAsset?.(t.assetId)?.asset?.aiAccess === 'deny') continue;
+      if (workspace && !canControl(t.assetId)) continue;
+      if (allowedWorkspaceScope && !allowedWorkspaceScope.some((asset) => asset.assetId === t.assetId)) continue;
       hosts.push({ sessionId: sid, host: t.host, assetName: assetNameOf(t), target: t });
     }
     if (hosts.length > 1) {
@@ -1981,7 +1991,7 @@ class AiManager {
       // 默认「全部资产」范围：范围条没固化子集时渲染端标记 scopeAll，提示词里声明
       // 完整范围（含未就绪的机器），避免模型把「只有就绪通道」误解成用户手动收窄
       scopeAll: workspace && !workspaceScope && (Boolean(savedWorkspace) || req.scopeAll === true),
-      selectedAssets: workspace ? workspaceScope : null,
+      selectedAssets: allowedWorkspaceScope,
       hostLabel,
       hostAssetName: target ? assetNameOf(target) : '',
       cwd: cwdText,
@@ -1992,7 +2002,7 @@ class AiManager {
     // 技能清单在每轮开始时读一次（目录 mtime 有缓存）：提示词只放 id/名称/描述三行
     const dataDir = this.store.dataDir();
     const skills = discoverSkills(dataDir);
-    const listedScope = workspace ? workspaceScope : conv.targetAssets;
+    const listedScope = workspace ? allowedWorkspaceScope : conv.targetAssets;
     // 工具层依赖一次备好：子代理要复用它（只是换成只读子集），所以先落成对象再传进去
     const toolsCtx = {
       sessionId,
@@ -2081,6 +2091,9 @@ class AiManager {
         scope = { model, settings, system, tools: tools.definitions, maxTokens: this._outputCap(conv, model) };
         // 治理必须在组装之前：压缩会改 conv.messages，水位要按真正发出去的那一份算
         const state = await this._governContext(conv, scope);
+        if (abort.signal.aborted) break;
+        if (state.used > state.window) throw aiError('AI_CONTEXT_LIMIT', 'input exceeds the configured context window after trimming');
+        // 系统提示词始终独立于历史，压缩与裁剪都只替换 conv.messages。
         const messages = [{ role: 'system', content: system }, ...conv.messages];
         let thinkStart = 0;
         let thinkEnd = 0;
@@ -2144,7 +2157,9 @@ class AiManager {
           roundOut = Number(result.usage.completion_tokens) || 0;
           tokenOut += roundOut;
           // 没有真 tokenizer，就用服务端报回的用量把估算系数拉准；用量太小的响应不参与校准
-          if (inTok > 200 && state.used > 0) conv.tokenRatio = Math.min(3, Math.max(0.4, inTok / state.used));
+          if (inTok > 200 && state.used > 0) {
+            conv.tokenRatio = Math.min(3, Math.max(0.4, conv.tokenRatio * inTok / state.used));
+          }
         }
         if (reasonOpen) {
           const ms = Math.max(0, thinkEnd - thinkStart);
