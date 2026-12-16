@@ -200,7 +200,7 @@ export default {
   'settings.bgPreset': 'Background color',
   'settings.bgCustom': 'Custom',
   'settings.accent': 'Accent color',
-  'settings.accentDefault': 'Original',
+  'settings.accentDefault': 'Radiant Blue',
   'settings.bgImage': 'Background image',
   'settings.bgImageUpload': 'Upload image',
   'settings.bgImageReplace': 'Replace image',

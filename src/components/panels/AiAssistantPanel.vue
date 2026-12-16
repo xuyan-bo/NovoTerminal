@@ -1,11 +1,13 @@
 <template>
   <div class="ai-panel" :class="{ 'is-workspace': workspace }">
-    <!-- 工作台左侧栏：新增会话 + 会话列表，与终端内嵌壳的区分就在这一列；列表实现与历史弹窗共用 -->
+    <!-- 工作台左侧栏：会话搜索 + 新建 + 会话列表，与终端内嵌壳的区分就在这一列；列表实现与历史弹窗共用 -->
     <aside v-if="workspace" class="ws-side" :style="{ width: sideWidth + 'px' }">
-      <button type="button" class="ws-new" :disabled="archiveBusy" @click="newSession">
-        <el-icon :class="{ 'is-loading': archiveBusy }"><Loading v-if="archiveBusy" /><Plus v-else /></el-icon>
-        <span>{{ $t('ai.wsNewSession') }}</span>
-      </button>
+      <div class="ws-tools">
+        <el-input v-model="historyKeyword" :placeholder="$t('ai.histSearch')" prefix-icon="Search" clearable class="ws-search" />
+        <button type="button" class="ws-add" :title="$t('ai.wsNewSession')" :disabled="archiveBusy" @click="newSession">
+          <el-icon :class="{ 'is-loading': archiveBusy }"><Loading v-if="archiveBusy" /><Plus v-else /></el-icon>
+        </button>
+      </div>
       <ai-session-list
         class="ws-list"
         compact
@@ -13,7 +15,7 @@
         :loading="historyLoading"
         :editing-id="editingId"
         :editing-title="editingTitle"
-        :empty-text="$t('ai.histEmpty')"
+        :empty-text="$t(historyRows.length ? 'ai.histNoMatch' : 'ai.histEmpty')"
         @load="loadSession"
         @rename="startRename"
         @save-rename="saveRename"
@@ -937,6 +939,9 @@ export default {
       liveRows: {},
       /** 按会话身份保管的输入草稿（文字 + 待发附件）：切走再切回能接着写，不会串到别的会话 */
       drafts: {},
+      /** 最近一份「尚未发送、只有草稿」的会话身份：点「+」优先回到它，而不是新建空白。
+       *  发送时（输入框清空 / record 事件）即清掉；只认工作台，内嵌面板没有草稿工作区概念。 */
+      draftSlotKey: '',
       /** 按会话身份保管的排队消息：切走/切回时不串会话、不丢消息 */
       queuedByConv: {},
       // 会话右键菜单：x/y 为定位于视口的坐标，row 为目标行（不含 live 行）
@@ -1998,6 +2003,8 @@ export default {
         // 提前认领会让它走成「已落盘直接开新的」分支，所以只在工作台生效。
         if (!ev.recordId || !this.workspace) return;
         this.recordId = ev.recordId;
+        // 这一场已经发出首条消息、正式成为会话：清掉草稿槽，下次「+」才新建而非回到它
+        if (this.draftSlotKey === this.convKey) this.draftSlotKey = '';
         this.markConvRunning();
         this.refreshHistory(true);
         return;
@@ -2993,8 +3000,17 @@ export default {
     async newSession() {
       if (this.archiveBusy) return;
       if (this.workspace) {
+        // 有未发送的草稿时，「+」不新建空白，而是回到那份草稿——
+        // 否则用户切走再点新建，刚填的内容就再也找不到了（草稿会话本身不在侧栏占位）。
+        const slot = this.draftSlotKey;
+        const d = slot && this.drafts[slot];
+        if (slot && d && (String(d.input || '').trim() || (d.attachments || []).length)) {
+          this.loadSession({ isLive: true, convKey: slot, title: '', running: false });
+          return;
+        }
         this.parkCurrent();
         this.clearLocal(true);
+        this.draftSlotKey = '';
         await this.persistDraft('');
         return;
       }
@@ -3104,8 +3120,15 @@ export default {
           }
         }
         this.seenRecords = nextSeen;
-        this.historyRows = r.sessions || [];
         const incomingIds = Array.isArray(r.runningIds) ? r.runningIds : [];
+        // 工作台里「只有草稿、还没发送」的会话在主进程已落盘成空记录（为了让草稿跨重启可恢复），
+        // 但它不是一条真正的会话，不能在侧栏占位。发送第一条消息后 messages/steps 才有值，自然出现。
+        // 正在跑的会话即使还没落消息也要保留，否则 record 事件刚认领时它会闪一下消失。
+        const rawSessions = r.sessions || [];
+        const runningSet = new Set(incomingIds);
+        this.historyRows = this.workspace
+          ? rawSessions.filter((s) => (s.messages || 0) > 0 || (s.steps || 0) > 0 || runningSet.has(s.id))
+          : rawSessions;
         // 刚发出提问、主进程还没标 running 的那一小段，列表回包是空集：
         // 取并集，避免图标闪回空闲、切回时又找不到真实运行槽位
         const pendingConvs = Object.fromEntries(Object.entries(this.runningConvs)
@@ -3240,21 +3263,34 @@ export default {
       const wasNew = active ? !this.recordId : !this.historyRows.some((row) => 'ws:' + row.id === convId);
       const attachments = active ? this.attachments.slice() : this.drafts[convId]?.attachments || [];
       this.drafts[convId] = { input: draft, attachments };
-      if (wasNew && !draft && !attachments.length) return;
+      const hasContent = !!String(draft || '').trim() || attachments.length > 0;
+      // 记录一份「尚未发送但有内容」的草稿槽，供点「+」时回到这里。
+      // 是否算草稿只看有没有输入，不看 recordId——配置范围/模型会提前认领 recordId，
+      // 但那不等于这条会话已经发送过消息。
+      if (active) {
+        if (hasContent) this.draftSlotKey = convId;
+        else if (this.draftSlotKey === convId) this.draftSlotKey = '';
+      } else if (hasContent && !this.draftSlotKey) {
+        this.draftSlotKey = convId;
+      }
+      // 空草稿不落盘：没有内容就没有可恢复的东西，也不该在主进程留下空记录
+      if (!hasContent && wasNew) return;
       try {
         unwrap(await api.aiWorkspaceDraft({
           sessionId: this.sessionId, convId, draft, draftAttachmentIds: attachments.map((file) => file.id),
         }));
-        if (wasNew) this.acceptWorkspaceRecord(convId);
+        // 草稿照常落盘以便跨重启恢复，但不在这里认领正式记录、不刷新历史列表：
+        // 「打字就冒出一条会话」正是旧逻辑里认领 + 刷新造成的。只有发送后才成为真正的会话。
       } catch (e) {
         this.reportSessionWriteError(convId, e);
       }
     },
 
+    /** 选范围/权限/模型等操作会让主进程建好空记录，这里认领它的 id。
+     *  不再主动刷新历史列表：认领不等于发送，纯草稿会话不该因此出现在侧栏；
+     *  真正发送后由 record 事件刷新，那时它才有消息可展示。 */
     acceptWorkspaceRecord(convId) {
-      if (this._disposed) return;
-      if (this.convKey === convId) this.recordId = convId.slice(3);
-      if (!this.historyRows.some((row) => 'ws:' + row.id === convId)) this.refreshHistory(true);
+      if (!this._disposed && this.convKey === convId && !this.recordId) this.recordId = convId.slice(3);
     },
 
     reportSessionWriteError(convId, e) {
@@ -3945,7 +3981,7 @@ export default {
   flex-direction: column;
   gap: 6px;
   padding: 10px 8px 8px;
-  background: var(--bg-app);
+  background: color-mix(in srgb, var(--bg-panel) 80%, var(--bg-elevated));
   border-right: 1px solid var(--border);
 }
 /* 会话右键菜单：与行内卡片同语言的小浮层，主题变量全套跟随 */
@@ -3982,25 +4018,39 @@ export default {
 .sess-menu-item.is-danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .sess-menu-sep { height: 1px; margin: 4px 6px; background: color-mix(in srgb, var(--border) 85%, transparent); }
 
-.ws-new {
+.ws-tools {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 6px;
-  height: 30px;
-  border: 1px solid var(--border-strong);
+}
+.ws-search { flex: 1; min-width: 0; --el-input-height: 28px; }
+.ws-search :deep(.el-input__wrapper) {
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.ws-search :deep(.el-input__wrapper.is-focus) { box-shadow: inset 0 0 0 1px var(--accent); }
+.ws-add {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
   border-radius: var(--r-ctl);
-  /* 侧栏已退回画布色，新建键抬一档到内容面，靠描边而不是主色抢注意力 */
-  background: var(--bg-panel);
-  color: var(--text);
+  background: var(--bg-sunken);
+  color: var(--accent);
   cursor: pointer;
-  font-size: calc(12px * var(--fs-scale));
+  font-size: calc(14px * var(--fs-scale));
   transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
     background var(--dur-1) var(--ease);
 }
-.ws-new:hover { background: var(--bg-hover); }
-.ws-new:disabled { opacity: 0.6; cursor: default; }
+.ws-add:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.ws-add:disabled { opacity: 0.6; cursor: default; }
 .ws-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 2px 6px; }
 .panel-head {
   flex: 0 0 auto;

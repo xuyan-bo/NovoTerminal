@@ -7,12 +7,15 @@
   <div v-loading="loading" class="ai-sess-list" :class="{ 'is-compact': compact }">
     <div v-if="!groups.length && !loading" class="hist-empty">{{ emptyText }}</div>
     <template v-for="group in groups" :key="group.key">
-      <div class="hist-group">{{ group.label }}</div>
+      <div class="hist-group" :class="{ 'is-pin': group.key === 'Pinned' }">
+        <el-icon v-if="group.key === 'Pinned'" class="hist-group-pin"><Top /></el-icon>
+        {{ group.label }}
+      </div>
       <div
         v-for="s in group.items"
         :key="s.id"
         class="hist-row"
-        :class="{ 'is-cur': !!s.isCur, 'is-edit': s.id === editingId }"
+        :class="{ 'is-cur': !!s.isCur, 'is-edit': s.id === editingId, 'is-pinned': !!s.pinned }"
         :title="compact ? (s.title || $t('ai.untitled')) : ''"
         @click="compact && s.id !== editingId && $emit('load', s)"
         @contextmenu.prevent="compact && !s.isLive && $emit('menu', s, $event)"
@@ -25,12 +28,12 @@
           <Loading v-if="s.running && !s.waiting" />
           <Bell v-else-if="s.waiting" />
           <CircleCloseFilled v-else-if="s.failed" />
+          <Top v-else-if="s.pinned" class="hist-pin-solid" />
           <ChatLineRound v-else />
         </el-icon>
         <div class="hist-main">
           <div class="hist-line">
             <span v-if="s.id !== editingId" class="hist-name">{{ s.title || $t('ai.untitled') }}</span>
-            <el-icon v-if="s.pinned && s.id !== editingId" class="hist-pin" :title="$t('ai.menuPin')"><Top /></el-icon>
             <template v-if="!compact && s.isCur">
               <span class="hist-chip is-cur">{{ $t('ai.histCurrent') }}</span>
             </template>
@@ -52,15 +55,15 @@
               </button>
             </span>
           </div>
-          <div class="hist-meta mono">
-            <span>{{ fmtTime(s.updatedAt) }}</span>
+          <div class="hist-meta">
+            <span class="hist-time">{{ fmtTime(s.updatedAt) }}</span>
             <span v-if="!compact">{{ $t('ai.histMsgs', { n: s.messages }) }}</span>
             <span v-if="!compact && s.steps">{{ $t('ai.histSteps', { n: s.steps }) }}</span>
             <span v-if="!compact" class="hist-preview">{{ s.preview }}</span>
           </div>
         </div>
         <!-- 侧栏窄幅：时间收到行尾，与标题同一行 -->
-        <span v-if="compact && s.id !== editingId" class="hist-right mono">{{ fmtTime(s.updatedAt) }}</span>
+        <span v-if="compact && s.id !== editingId" class="hist-right">{{ fmtTime(s.updatedAt) }}</span>
         <span v-if="s.unread && !s.isLive && !s.running" class="hist-unread" :title="$t('ai.unreadTip')"></span>
         <div v-if="!compact" class="hist-acts">
           <el-button type="primary" plain @click="$emit('load', s)">
@@ -143,8 +146,10 @@ export default {
 <style scoped>
 /* 行级样式从历史弹窗搬进来：弹窗与侧栏共用同一套视觉 */
 .hist-empty { padding: 44px 0; text-align: center; font-size: calc(12px * var(--fs-scale)); color: var(--text-3); }
-/* 分组标签走等宽小字，只做位置提示，不做装饰 */
-.hist-group { padding: 13px 8px 5px; font-family: var(--font-mono); font-size: calc(11px * var(--fs-scale)); letter-spacing: 0.08em; color: var(--text-3); }
+/* 分组标签走系统小字，只做位置提示，不做装饰；置顶组带主色图钉 */
+.hist-group { padding: 13px 8px 5px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
+.hist-group.is-pin { display: flex; align-items: center; gap: 4px; color: var(--accent); }
+.hist-group-pin { font-size: calc(11px * var(--fs-scale)); }
 /* 会话行去框：常态透明，悬停浅底，选中用左 2px 主色脊线 */
 .hist-row {
   display: flex; align-items: center; gap: 10px; padding: 7px 8px;
@@ -153,7 +158,11 @@ export default {
   transition: background var(--dur-1) var(--ease);
 }
 .hist-row:hover { background: var(--bg-hover); }
-.hist-row.is-cur { background: var(--bg-hover); box-shadow: inset 2px 0 0 var(--accent); }
+/* 置顶行常驻极淡主色底 + 主色实心图钉；选中态在下面覆盖，两者叠加时以选中为准 */
+.hist-row.is-pinned { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.hist-row.is-pinned .hist-ico { color: var(--accent); }
+.hist-pin-solid { fill: var(--accent); stroke: var(--accent); }
+.hist-row.is-cur { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .hist-ico {
   width: 24px; height: 24px; flex: none; border-radius: var(--r-ctl); background: transparent; color: var(--text-3);
   display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--fs-scale));
@@ -171,7 +180,6 @@ export default {
 .hist-chip { font-size: calc(11px * var(--fs-scale)); padding: 1px 6px; border-radius: var(--r-pill); background: var(--bg-hover); color: var(--text-2); flex: none; }
 .hist-chip.is-cur { background: var(--accent); color: var(--on-solid); }
 .hist-chip.is-open { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
-.hist-pin { flex: none; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
 .hist-unread { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 @keyframes hist-spin { to { transform: rotate(360deg); } }
 .hist-edit { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
@@ -183,6 +191,7 @@ export default {
 .hist-yes:hover { background: var(--accent); border-color: var(--accent); color: var(--on-solid); }
 .hist-no:hover { background: var(--bg-hover); border-color: var(--text-3); color: var(--danger); }
 .hist-meta { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
+.hist-time, .hist-right { font-variant-numeric: tabular-nums; }
 .hist-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hist-acts { flex: none; display: flex; align-items: center; gap: 6px; opacity: 0; transition: opacity 0.12s ease; }
 .hist-row:hover .hist-acts,

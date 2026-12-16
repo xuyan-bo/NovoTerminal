@@ -47,7 +47,7 @@
           v-show="workspaceMode === 'ai'"
           class="mode-surface"
           :inert="workspaceMode !== 'ai'"
-          :default-side-width="defaultSideWidth"
+          :default-side-width="sidebarWidth"
         />
       </transition>
     </div>

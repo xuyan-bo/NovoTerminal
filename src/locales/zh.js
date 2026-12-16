@@ -200,7 +200,7 @@ export default {
   'settings.bgPreset': '背景色',
   'settings.bgCustom': '自定义',
   'settings.accent': '主题色',
-  'settings.accentDefault': '本色',
+  'settings.accentDefault': '曜蓝',
   'settings.bgImage': '背景图片',
   'settings.bgImageUpload': '上传图片',
   'settings.bgImageReplace': '更换图片',
