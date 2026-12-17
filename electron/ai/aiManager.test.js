@@ -12,6 +12,81 @@ const { stageTexts } = require('./aiAttachments');
 const { budget, splitForDigest, trimToFit } = require('./aiContext');
 const { normalize } = require('./aiSettings');
 
+it('同一回合回传完整文件调用，归档只保留操作结果', async () => {
+  const filename = require.resolve('./aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const body = 'FIXTURE_PAYLOAD\n';
+  const streamChat = vi.fn()
+    .mockResolvedValueOnce({
+      toolCalls: [{ id: 'write-1', name: 'write_file', args: { file_path: '/tmp/note', content: body } }],
+      finishReason: 'tool_calls',
+    })
+    .mockResolvedValueOnce({ text: 'Done', toolCalls: [], finishReason: 'stop' });
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
+    if (id === './aiClient') return { streamChat };
+    if (id === './aiTools') return {
+      ...localRequire(id),
+      createTools: () => ({ definitions: [], invoke: async () => ({ text: 'written', exitCode: 0 }) }),
+    };
+    return localRequire(id);
+  }, mod);
+  const write = vi.fn(() => ({ id: 'fixture', title: 'test' }));
+  const mgr = new mod.exports.AiManager({
+    ssh: { execTarget: () => null },
+    sessions: { write },
+    store: {
+      dataDir: () => os.tmpdir(),
+      getSettings: () => ({ ai: { enabled: true, services: [{
+        id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'fixture' }],
+      }] } }),
+    },
+  });
+  expect(await mgr.turn({ sessionId: 'ai-workspace', text: 'Write the fixture', title: 'test' })).toEqual({ ok: true });
+  const replay = streamChat.mock.calls[1][0].messages.find((m) => m.tool_calls);
+  expect(JSON.parse(replay.tool_calls[0].function.arguments)).toEqual({ file_path: '/tmp/note', content: body });
+  expect(JSON.stringify(write.mock.calls)).not.toContain('FIXTURE_PAYLOAD');
+  const archived = write.mock.calls.at(-1)[0].context.messages;
+  expect(archived.some((m) => m.tool_calls)).toBe(false);
+  expect(archived).toContainEqual({ role: 'assistant', content: 'write_file 历史结果：written' });
+});
+
+it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行后续项（同路径 %s）', async (samePath) => {
+  const filename = require.resolve('./aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const calls = ['/tmp/a', '/tmp/existing', samePath ? '/tmp/existing' : '/tmp/b'].map((file, index) => ({
+    id: 'write-' + index, name: 'write_file', args: { file_path: file, content: 'fixture' },
+  }));
+  const streamChat = vi.fn()
+    .mockResolvedValueOnce({ toolCalls: calls, finishReason: 'tool_calls' })
+    .mockResolvedValueOnce({ text: 'Done', toolCalls: [], finishReason: 'stop' });
+  const invoke = vi.fn(async (call) => call.id === 'write-1'
+    ? { text: '需要版本', code: 'AI_FILE_VERSION', failed: true }
+    : { text: 'written', exitCode: 0 });
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
+    if (id === './aiClient') return { streamChat };
+    if (id === './aiTools') return { ...localRequire(id), createTools: () => ({ definitions: [], invoke }) };
+    return localRequire(id);
+  }, mod);
+  const write = vi.fn(() => ({ id: 'fixture', title: 'test' }));
+  const mgr = new mod.exports.AiManager({
+    ssh: { execTarget: () => null },
+    sessions: { write },
+    store: {
+      dataDir: () => os.tmpdir(),
+      getSettings: () => ({ ai: { enabled: true, services: [{
+        id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'fixture' }],
+      }] } }),
+    },
+  });
+  await expect(mgr.turn({ sessionId: 'ai-workspace', text: 'Run the fixture', title: 'test' })).resolves.toEqual({ ok: true });
+  expect(invoke.mock.calls.map(([call]) => call.id)).toEqual(samePath ? ['write-0', 'write-1'] : ['write-0', 'write-1', 'write-2']);
+  const steps = write.mock.calls.at(-1)[0].messages.filter((item) => item.role === 'step');
+  expect(steps.map((item) => item.state)).toEqual(['done', 'failed', samePath ? 'stopped' : 'done']);
+  if (samePath) expect(steps[2].output).toContain('未执行');
+});
+
 describe('AI 上下文压缩', () => {
   it('默认窗口与前端一致，保留已配置的窗口和已知模型的预设', async () => {
     const { AI_CONTEXT_DEFAULT_K, AI_CONTEXT_PRESETS } = await import('../../src/constants.js');

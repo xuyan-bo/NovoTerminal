@@ -1969,6 +1969,9 @@ function createTools(ctx) {
   /** 文件工具的公共前置：校验路径、探测所在主机平台，非纯 POSIX shell 直接给出如实的不可用说明。 */
   async function fileGuard(file, host) {
     if (typeof file !== 'string' || !file.trim()) throw aiToolError('AI_ARGS', 'path required');
+    if (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(file)) {
+      return { channel: 'file', failed: true, text: '检测到 Windows 路径。读取本机文件请用 read_local_file，查看本机目录请用不带 host 的 list_dir。' };
+    }
     if (!FILE_PATH_RE.test(file)) {
       return { channel: 'file', failed: true, text: '路径包含引号或特殊字符，文件工具不支持，请改用 run_command。' };
     }
@@ -2276,7 +2279,7 @@ function createTools(ctx) {
       ? regularFile + ' && current=$(digest "$dst") && test "$current" = ' + sq(snapshot.digest)
       : 'test ! -e "$dst" && test ! -L "$dst"';
     const preserve = existing
-      ? 'case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) cp -p "$dst" "$tmp";; *) cp --preserve=mode,ownership,xattr "$dst" "$tmp";; esac || exit 42; '
+      ? 'case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) cp -p "$dst" "$tmp";; *) cp --preserve=mode,ownership,xattr "$dst" "$tmp";; esac || exit 46; '
       : '';
     const separator = existing && mode === 'append'
       ? 'last=$(tail -c 1 "$tmp" | od -An -tu1 | tr -d " "); if test -n "$last" && test "$last" != 10; then printf "\\n" >> "$tmp" || exit 42; fi; '
@@ -2284,32 +2287,39 @@ function createTools(ctx) {
     const publish = existing ? 'mv -fT "$tmp" "$dst"' : 'ln -T "$tmp" "$dst"';
     // 新建用无覆盖发布，已有文件在原子替换前复核当前版本。
     const line = digestFn + 'dst=' + sq(file) + '; '
-      + (mkdirParent && !existing ? 'mkdir -p ' + sq(parent) + ' || exit 42; ' : '')
-      + check + ' || exit 43; tmp=$(mktemp ' + sq(path.posix.join(parent, '.novo-tmp.XXXXXXXX')) + ') || exit 42; '
+      + (mkdirParent && !existing ? 'mkdir -p ' + sq(parent) + ' || exit 45; ' : '')
+      + check + ' || exit 43; tmp=$(mktemp ' + sq(path.posix.join(parent, '.novo-tmp.XXXXXXXX')) + ') || exit 48; '
       + 'trap \'rm -f "$tmp"\' EXIT; trap \'exit 44\' HUP INT TERM; '
       + preserve + separator
       + 'printf %s \'' + buf.toString('base64') + '\' | base64 -d ' + (mode === 'append' ? '>>' : '>') + ' "$tmp" || exit 42; '
-      + 'next=$(digest "$tmp") || exit 42; '
-      + (mode !== 'append' ? 'test "$next" = ' + sq(sha256(buf)) + ' || exit 42; ' : '')
+      + 'next=$(digest "$tmp") || exit 47; '
+      + (mode !== 'append' ? 'test "$next" = ' + sq(sha256(buf)) + ' || exit 47; ' : '')
       + check + ' || exit 43; ' + publish + ' || exit 43; '
       + 'published=$(digest "$dst") || exit 44; test "$published" = "$next" || exit 44; printf "\\n@@COMMITTED:%s\\n" "$published"';
     const out = await runExec(line, host);
     const match = /(?:^|\n)@@COMMITTED:([0-9a-f]{64})\s*$/.exec(out.stdout);
+    const stage = {
+      42: '写入暂存文件',
+      45: '创建父目录',
+      46: '复制原文件属性',
+      47: '校验暂存内容',
+      48: '创建暂存文件',
+    }[out.code];
     log?.info('ai', 'ai file commit finished', {
-      sessionId: host.sessionId, host: host.host, path: file, mode, exitCode: out.code, verified: out.code === 0 && !!match,
+      callId: callScope.getStore()?.callId, sessionId: host.sessionId, host: host.host, path: file, mode,
+      stage, exitCode: out.code, verified: out.code === 0 && !!match,
     });
     if (out.code === 0 && match) return match[1];
     if (out.code === 43) throw aiToolError('AI_FILE_CONFLICT', '目标已变化或无法替换，请先重新读取同一资产上的文件。');
-    if (out.code === 42) throw aiToolError('AI_FILE_STAGE', '暂存失败，文件没有发布。请检查目录权限、空间和主机工具。');
+    if (stage) throw aiToolError('AI_FILE_STAGE', stage + '失败，文件没有发布。'
+      + (out.code === 48 && !existing && !mkdirParent ? '请检查父目录、权限和空间。如需创建父目录，可指定 mkdir_parent。' : '请检查目录权限、空间和主机工具。'));
     throw aiToolError('AI_FILE_UNVERIFIED', '文件写入结果未知。');
   }
 
-  async function modifyFile(rawPath, opts, host, name, onStart) {
+  async function modifyFile(rawPath, opts, host, mode, changes, name, onStart) {
     const file = typeof rawPath === 'string' ? rawPath.trim() : rawPath;
     const blocked = await fileGuard(file, host);
     if (blocked) return blocked;
-    const mode = name === 'write_file' ? 'write' : String(opts.mode || '').trim().toLowerCase();
-    if (!['write', 'append', 'replace'].includes(mode)) throw aiToolError('AI_ARGS', 'invalid edit mode');
     const assetId = host.target?.assetId;
     let committing = false;
     try {
@@ -2346,26 +2356,18 @@ function createTools(ctx) {
         if (source.includes(0) || !source.equals(encodeText(original, host))) {
           throw aiToolError('AI_FILE_ENCODING', '无法无损解码这个文本文件。');
         }
-        const changes = Array.isArray(opts.replacements) ? opts.replacements : [opts];
-        if (!changes.length || changes.length > 20) throw aiToolError('AI_ARGS', 'replacements must contain 1–20 changes');
         let next = original;
-        for (const change of changes) {
-          const needle = change?.old_string;
-          const replacement = typeof change?.new_string === 'string' ? change.new_string : '';
-          if (typeof needle !== 'string' || !needle.length) throw aiToolError('AI_ARGS', 'old_string required');
+        for (const { old_string: needle, new_string: replacement, replace_all: replaceAll } of changes) {
           const parts = next.split(needle);
           if (parts.length === 1) throw aiToolError('AI_FILE_MATCH', 'old_string 在当前文件中找不到，请重新读取原文。');
-          if (parts.length > 2 && change.replace_all !== true) {
+          if (parts.length > 2 && replaceAll !== true) {
             throw aiToolError('AI_FILE_MATCH', 'old_string 命中多处，请补充上下文或明确使用 replace_all。');
           }
-          if (replacement.includes('[redacted]')) throw aiToolError('AI_FILE_REDACTED', '替换内容带有脱敏占位符。');
           next = parts.join(replacement);
         }
         if (next === original) return { channel: 'file', exitCode: 0, text: '内容一致，无需写入。' };
         buf = encodeText(next, host);
       } else {
-        if (typeof opts.content !== 'string' || (mode === 'append' && !opts.content)) throw aiToolError('AI_ARGS', 'content required');
-        if (opts.content.includes('[redacted]')) throw aiToolError('AI_FILE_REDACTED', '内容带有脱敏占位符，请用局部替换保留原有凭据。');
         buf = encodeText(opts.content, host);
       }
       if (buf.length > FILE_MAX_BYTES) throw aiToolError('AI_FILE_SIZE', '写入内容超过 ' + FILE_MAX_BYTES + ' 字节。');
@@ -2377,11 +2379,11 @@ function createTools(ctx) {
       const digest = await commitFile(file, host, snapshot, buf, mode, opts.mkdir_parent === true);
       return { channel: 'file', exitCode: 0, text: action + '已提交并校验：' + file + '（file_version=' + fileVersion(host, file, digest) + '）。' };
     } catch (error) {
-      log?.warn('ai', 'ai file modification failed', { sessionId: host.sessionId, host: host.host, path: file, mode, code: error.code, committing });
+      log?.warn('ai', 'ai file modification failed', { callId: callScope.getStore()?.callId, sessionId: host.sessionId, host: host.host, path: file, mode, code: error.code, committing });
       const canceled = error.code === 'SSH_EXEC_CANCELED';
       const unknown = committing && !['AI_FILE_STAGE', 'AI_FILE_CONFLICT'].includes(error.code);
       return {
-        channel: 'file', failed: !canceled, canceled, unknown,
+        channel: 'file', failed: !canceled, canceled, unknown, code: error.code,
         text: unknown ? '写入结果未知。请先回读同一资产上的文件，再决定是否重试。'
           : canceled ? '已停止，文件没有写入。' : error.message,
       };
@@ -2897,6 +2899,15 @@ function createTools(ctx) {
     };
     return callScope.run(scope, async () => {
       try {
+        if (call.argumentError) {
+          const reason = {
+            empty: '没有收到参数',
+            not_object: '参数必须是 JSON 对象',
+            ambiguous_fragment: '无法确定流式参数分片属于哪次调用',
+            invalid_json: '参数 JSON 无效或不完整',
+          }[call.argumentError];
+          return invalidToolArgs(call, 'AI_TOOL_ARGUMENTS', reason + '。请重新提交一次完整调用。');
+        }
         const result = await invokeTool(call, onStart);
         const rows = result.rows ? ops.normalizeRows(result.rows, redactToolOutput) : undefined;
         return { ...result, ...(rows ? { rows } : {}), text: rows ? redactToolOutput(result.text).slice(0, 12000) : redactToolOutput(result.text) };
@@ -2904,6 +2915,16 @@ function createTools(ctx) {
         for (const lease of scope.leases) lease.release();
       }
     });
+  }
+
+  function invalidToolArgs(call, code, message, field) {
+    const args = call.args || {};
+    log?.warn('ai', 'ai tool arguments rejected', {
+      callId: callScope.getStore()?.callId, name: call.name, code, field, reason: call.argumentError,
+      argKeys: Object.keys(args).slice(0, 20),
+      contentType: typeof args.content, contentLength: typeof args.content === 'string' ? args.content.length : undefined,
+    });
+    return { channel: 'error', failed: true, code, field, text: code + '：' + message };
   }
 
   function opsTargets(requested) {
@@ -3134,13 +3155,16 @@ function createTools(ctx) {
     }
     if (call.name === 'read_file' || call.name === 'grep' || call.name === 'write_file' || call.name === 'edit_file') {
       if (!hosts.length) return noHostOutcome('file');
-      if (hosts.length > 1 && !String(args.host ?? '').trim()) {
-        return { channel: 'file', failed: true, text: '多主机文件操作必须指定唯一的 host。可用资产：' + hostListText() + '。' };
+      if ((args.host != null && typeof args.host !== 'string') || (hosts.length > 1 && !args.host?.trim())) {
+        return invalidToolArgs(call, 'AI_ARGS', '请用 host 指定唯一的目标资产。可用资产：' + hostListText() + '。', 'host');
       }
       const host = pickHost(args.host);
       if (!host) {
         return { channel: 'file', failed: true, text: 'host 不在本轮目标范围内（可用主机：' + hostListText() + '）。' };
       }
+      const requiredText = call.name === 'grep' ? ['pattern', 'path'] : ['file_path'];
+      const missingText = requiredText.find((field) => typeof args[field] !== 'string' || !args[field].trim());
+      if (missingText) return invalidToolArgs(call, 'AI_ARGS', '请提供非空的 ' + missingText + '。', missingText);
       if (call.name === 'read_file') {
         return tagHosts(await readFile(args.file_path, { startLine: args.start_line, lines: args.lines, host }), host);
       }
@@ -3154,8 +3178,36 @@ function createTools(ctx) {
           host,
         }), host);
       }
+      const mode = call.name === 'write_file' ? 'write' : String(args.mode || '').trim().toLowerCase();
+      if (!['write', 'append', 'replace'].includes(mode) || (call.name === 'edit_file' && mode === 'write')) {
+        return invalidToolArgs(call, 'AI_ARGS', 'mode 必须是 append 或 replace。', 'mode');
+      }
+      let changes;
+      if (mode === 'replace') {
+        changes = args.replacements === undefined ? [args] : args.replacements;
+        if (!Array.isArray(changes) || !changes.length || changes.length > 20) {
+          return invalidToolArgs(call, 'AI_ARGS', 'replacements 必须包含 1–20 项替换。', 'replacements');
+        }
+        for (const change of changes) {
+          if (typeof change?.old_string !== 'string' || !change.old_string.length) {
+            return invalidToolArgs(call, 'AI_ARGS', '请提供从当前文件逐字复制的 old_string。', 'old_string');
+          }
+          if (typeof change.new_string !== 'string') {
+            return invalidToolArgs(call, 'AI_ARGS', '请提供字符串 new_string。删除原文时请显式传入空字符串。', 'new_string');
+          }
+        }
+      } else if (typeof args.content !== 'string' || (mode === 'append' && !args.content)) {
+        const message = mode === 'append' ? '请通过 content 提供非空的追加内容。' : '请通过 content 提供要写入的字符串。';
+        return invalidToolArgs(call, 'AI_ARGS', message, 'content');
+      }
+      const hasPlaceholder = mode === 'replace'
+        ? changes.some((change) => change.new_string.includes('[redacted]'))
+        : args.content.includes('[redacted]');
+      if (hasPlaceholder) {
+        return invalidToolArgs(call, 'AI_FILE_REDACTED', '待写入文本含有 [redacted] 脱敏占位符。请根据原始需求重新生成该文本；修改现有文件时，只替换需要改动的原文。', mode === 'replace' ? 'new_string' : 'content');
+      }
       return tagHosts(await serializeFileWrite(host, args.file_path, signal,
-        () => modifyFile(args.file_path, args, host, call.name, onStart)), host);
+        () => modifyFile(args.file_path, args, host, mode, changes, call.name, onStart)), host);
     }
     if (call.name === 'wait') return waitJob(args);
     if (call.name === 'cancel') return cancelJob(args);
@@ -3274,7 +3326,7 @@ function createTools(ctx) {
           },
         };
       }
-      if (name !== 'read_file' && name !== 'write_file' && name !== 'edit_file') return d;
+      if (!['read_file', 'grep', 'write_file', 'edit_file'].includes(name)) return d;
       return {
         ...d,
         function: {
@@ -3283,6 +3335,7 @@ function createTools(ctx) {
           parameters: {
             ...d.function.parameters,
             properties: { ...d.function.parameters.properties, host: hostParam },
+            required: [...d.function.parameters.required, 'host'],
           },
         },
       };

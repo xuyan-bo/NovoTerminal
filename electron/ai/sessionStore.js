@@ -115,11 +115,13 @@ function summaryOf(rec) {
       break;
     }
   }
-  // 只认最后一条整轮统计：这一轮成功就没标记，失败才留错误码，下一轮成功即自动消掉
+  // 只认最后一条整轮统计：这一轮成功就没标记，失败才留错误码，下一轮成功即自动消掉。
+  // 手动停止留下的 AI_CANCELED 不算异常，旧记录里带着它也不能把会话标成失败。
   let lastTurn = null;
   for (let i = rec.messages.length - 1; i >= 0; i -= 1) {
     if (rec.messages[i].role === 'turn') { lastTurn = rec.messages[i]; break; }
   }
+  const lastError = lastTurn && lastTurn.error && lastTurn.error !== 'AI_CANCELED' ? lastTurn.error : '';
   return {
     id: rec.id,
     title: rec.title,
@@ -131,7 +133,7 @@ function summaryOf(rec) {
     protocol: rec.protocol,
     host: rec.host,
     port: rec.port,
-    lastError: lastTurn && lastTurn.error ? lastTurn.error : '',
+    lastError,
     // 与面板里「未归档」那一行同口径：提问与正文算消息，命令/审批/反问算步骤，否则同一段对话两处数字对不上
     messages: rec.messages.filter((m) => m.role === 'user' || m.role === 'ai').length,
     steps: rec.messages.filter((m) => m.role === 'step' || m.role === 'approval' || m.role === 'choice').length,

@@ -37,10 +37,12 @@ module.exports = function registerHomeIpc(ctx) {
         advanced: resolveAdvanced('ssh', method.advanced),
       });
     }
-    const states = homeMonitor.setConfig({ assets, intervalSec: cfg && cfg.intervalSec });
+    const refresh = cfg?.refresh === true;
+    const states = homeMonitor.setConfig({ assets, intervalSec: cfg?.intervalSec, refresh });
     logger.info('ssh', 'home monitor config applied', {
       assets: assets.length,
       skipped: skipped.length,
+      refresh,
       intervalSec: cfg && cfg.intervalSec,
     });
     return { ok: true, states, skipped };

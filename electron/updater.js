@@ -25,6 +25,7 @@ let send = () => {};
 let logger = null;
 /** 下载好的安装器路径；非空时 install() 直接执行它 */
 let pendingInstaller = '';
+let installing;
 
 function mode() {
   if (!app.isPackaged) return 'manual';
@@ -132,8 +133,26 @@ async function downloadInstaller(asset) {
   return { file: dest };
 }
 
+async function startInstaller(command, args, file) {
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    });
+  } catch (error) {
+    logger && logger.error('update', 'installer launch failed', { file, code: error.code, message: error.message });
+    throw Object.assign(new Error(error.message, { cause: error }), { code: 'UPDATE_LAUNCH_FAILED' });
+  }
+  logger && logger.info('update', 'installer started', { file });
+  setImmediate(() => app.quit());
+}
+
 /** Windows：启动 NSIS 安装器后退出；Linux：等本进程退出后再替换 AppImage 并重启 */
-async function install() {
+async function runInstall() {
   if (mode() === 'manual') {
     throw Object.assign(new Error('install not supported in this build'), { code: 'UPDATE_UNAVAILABLE' });
   }
@@ -143,8 +162,7 @@ async function install() {
   }
   logger && logger.info('update', 'running installer', { file });
   if (process.platform === 'win32') {
-    spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
-    setImmediate(() => app.quit());
+    await startInstaller(file, [], file);
     return { file };
   }
   const target = process.env.APPIMAGE;
@@ -164,12 +182,16 @@ async function install() {
   }
   // 替换失败时也要把旧版拉起来，不能把用户晾在"应用已退出"的状态
   const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; if mv -f "$3" "$2"; then chmod +x "$2"; else rm -f "$3"; fi; nohup "$2" >/dev/null 2>&1 &';
-  spawn('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], {
-    detached: true,
-    stdio: 'ignore',
-  }).unref();
-  setImmediate(() => app.quit());
+  await startInstaller('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], file);
   return { file: target };
+}
+
+function install() {
+  installing ??= runInstall().catch((error) => {
+    installing = undefined;
+    throw error;
+  });
+  return installing;
 }
 
 /** 清理上次残留的安装包，避免临时目录堆积；启动时调用一次即可 */

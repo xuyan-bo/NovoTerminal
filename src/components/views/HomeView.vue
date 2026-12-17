@@ -30,8 +30,19 @@
           <el-icon class="card-ico"><component :is="WIDGETS[w.id].icon" /></el-icon>
           <h3>{{ $t(WIDGETS[w.id].titleKey) }}</h3>
           <span class="sp"></span>
+          <el-tooltip v-if="w.id === 'monitor'" :content="$t('home.w.refreshAll')" placement="top">
+            <button
+              type="button"
+              class="hd-card-action"
+              :aria-label="$t('home.w.refreshAll')"
+              :disabled="!hasMonitorAssets"
+              @click="$refs.monitorWidgets?.[0]?.applyConfig(true)"
+            >
+              <el-icon><Refresh /></el-icon>
+            </button>
+          </el-tooltip>
           <el-tooltip v-if="WIDGETS[w.id].ssh" :content="$t('home.w.configure')" placement="top">
-            <button type="button" class="hd-gear" @click="openCfg(w.id)">
+            <button type="button" class="hd-card-action" @click="openCfg(w.id)">
               <el-icon><Setting /></el-icon>
             </button>
           </el-tooltip>
@@ -39,7 +50,9 @@
             <el-icon><Close /></el-icon>
           </button>
         </div>
-        <div class="card-body"><component :is="WIDGETS[w.id].comp" v-bind="widgetAttrs(w)" /></div>
+        <div class="card-body">
+          <component :is="WIDGETS[w.id].comp" :ref="w.id === 'monitor' ? 'monitorWidgets' : undefined" v-bind="widgetAttrs(w)" />
+        </div>
         <div v-if="editing" class="resize-handle" :title="$t('home.dash.resize')" @mousedown="onResizeDown($event, w)">
           <el-icon><BottomRight /></el-icon>
         </div>
@@ -102,7 +115,7 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
-import { dashboard, saveDashboard } from '../../store';
+import { dashboard, monitoredAssets, saveDashboard } from '../../store';
 import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
 import { DASH_WIDGETS, DASH_GROUP_ORDER } from '../../lib/dashWidgets.js';
 import {
@@ -157,6 +170,9 @@ export default {
   computed: {
     dashboard() {
       return dashboard;
+    },
+    hasMonitorAssets() {
+      return monitoredAssets().length > 0;
     },
     /** 渲染源：编辑期看草稿，平时看已保存布局 */
     layout() {
@@ -581,7 +597,7 @@ export default {
   flex: 1;
 }
 
-.hd-gear {
+.hd-card-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -597,9 +613,14 @@ export default {
   transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
-.hd-gear:is(:hover, :focus-visible) {
+.hd-card-action:enabled:is(:hover, :focus-visible) {
   color: color-mix(in srgb, var(--accent) 65%, var(--text));
   background: var(--accent-soft);
+}
+
+.hd-card-action:disabled {
+  color: var(--el-disabled-text-color);
+  cursor: not-allowed;
 }
 
 .del-btn {

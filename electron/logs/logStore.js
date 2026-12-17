@@ -144,6 +144,18 @@ class LogStore {
     return this.dir;
   }
 
+  async moveDir(dir, migrate) {
+    const pending = [];
+    this._pendingEntries = pending;
+    try {
+      return await migrate();
+    } finally {
+      this.setDir(dir);
+      this._pendingEntries = null;
+      for (const entry of pending) this.append(entry);
+    }
+  }
+
   _forget() {
     this._indexMap.clear();
   }
@@ -377,6 +389,11 @@ class LogStore {
   }
 
   append(entry) {
+    // 搬运期间暂停磁盘写入，避免活跃日志被旧文件覆盖或混入即将移除的源文件。
+    if (this._pendingEntries) {
+      this._pendingEntries.push(entry);
+      return;
+    }
     let line;
     try {
       line = JSON.stringify(entry);

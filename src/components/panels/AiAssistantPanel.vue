@@ -101,7 +101,7 @@
 
     <div v-if="available" ref="mainEl" class="ai-main">
       <div ref="logEl" class="ai-log" :class="{ 'is-faded': !follow }" @scroll.passive="onLogScroll">
-        <div v-if="!items.length" class="ai-empty">
+        <div v-if="!items.length && !sessionLoading" class="ai-empty">
           <p class="ai-empty-title">{{ $t('ai.welcomeTitle') }}</p>
           <ul class="ai-empty-caps">
             <li>{{ $t(workspace ? 'ai.capInspect' : 'ai.capTerminalInspect') }}</li>
@@ -943,6 +943,8 @@ export default {
       agFollow: true,
       historyLoading: false,
       workspaceLoading: false,
+      /** 会话内容正在载入（启动恢复/切换会话）：空列表时先隐藏欢迎页，避免欢迎语一闪而过 */
+      sessionLoading: false,
       historyRows: [],
       /** 正在后台运行的已归档会话 id（转圈图标） */
       runningSessionIds: [],
@@ -1141,9 +1143,9 @@ export default {
       const recRows = this.historyRows.map((s) => ({
         ...s,
         running: running.has(s.id),
-        // 等用户回话的会话不转圈；上一轮失败的会话给异常图标
+        // 等用户回话的会话不转圈；上一轮失败的会话给异常图标，手动停止不算失败
         waiting: s.id === this.recordId ? this.running && this.awaitingInput : waiting.has(s.id),
-        failed: !!s.lastError,
+        failed: !!s.lastError && s.lastError !== 'AI_CANCELED',
         // 当前正在查看的不算未读
         unread: s.id !== this.recordId && !running.has(s.id)
           && (Number(s.updatedAt) || 0) > (Number(this.seenRecords[s.id]) || 0),
@@ -1309,6 +1311,8 @@ export default {
     this._sessMenuBlur = () => this.closeSessMenu();
     this.subscribe();
     this.clearConversation();
+    // 工作台启动后要等会话列表和历史回包才知道该显示哪一场，先别让首屏把欢迎页露出来
+    if (this.workspace) this.sessionLoading = true;
   },
   mounted() {
     this.scrollToEnd();
@@ -1327,12 +1331,16 @@ export default {
         // 拉列表期间用户已经新建会话/开始输入就别再插手：顶掉空会话后，
         // 这条提问会发进刚打开的旧会话，回答也就串到别人名下
         if (this._disposed || this._loadSeq || this._workspaceTouched || this.items.length || this.recordId
-          || this.convKey !== keyAtMount || this.input.trim() || this.attachments.length) return;
+          || this.convKey !== keyAtMount || this.input.trim() || this.attachments.length) return null;
         const latest = this.historyRowsView
           .filter((s) => !s.isLive)
           .slice()
           .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0];
-        if (latest && latest.id) this.loadSession(latest);
+        if (latest && latest.id) return this.loadSession(latest);
+        return null;
+      }).finally(() => {
+        // 已经触发过 loadSession 的由它自己收尾；这里只负责“确实没有会话可开”的情况
+        if (!this._disposed && this.convKey === keyAtMount && !this._loadSeq) this.sessionLoading = false;
       });
     }
   },
@@ -1476,6 +1484,7 @@ export default {
       // 快速来回切同一场会话会并发两个回包：只认最后一次，否则先发后到的旧快照
       // 会盖掉新数据，表现为中间几段内容凭空消失
       const seq = (this._histSeq = (this._histSeq || 0) + 1);
+      this.sessionLoading = true;
       try {
         // 这里不传 modelRef：下拉此时还停在设置默认模型上，主进程按会话覆盖值回退才是这条会话真正的窗口
         const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: ck, open }));
@@ -1532,6 +1541,8 @@ export default {
         this.scrollToEnd();
       } catch (e) {
         if (open && !this._disposed && ck === this.convKey && seq === this._histSeq) this.reportHistoryActionError(e);
+      } finally {
+        if (!this._disposed && seq === this._histSeq) this.sessionLoading = false;
       }
     },
 
@@ -3126,6 +3137,7 @@ export default {
     clearLocal(keepLive) {
       this._histSeq = (this._histSeq || 0) + 1;
       this.workspaceLoading = false;
+      this.sessionLoading = false;
       this.targetDlg.visible = false;
       const departing = this.convKey;
       // 离开前的编辑区属于这场会话：先落草稿，再松开当前引用。
@@ -3279,7 +3291,7 @@ export default {
         running: !!this.running,
         // 等用户在面板里选/确认时给提醒图标；上一轮失败且没有在跑给异常图标
         waiting: !!this.awaitingInput,
-        failed: !this.running && !!this.error,
+        failed: !this.running && !!this.error && this.error.code !== 'AI_CANCELED',
         // 默认名 = 首条提问（与主进程归档的 autoTitle 同口径），AI 起名成功后再覆盖
         title: this.sessionTitle || clip(String(texts[0] || '').replace(/\s+/g, ' ').trim(), 40),
         updatedAt: at,
@@ -3434,10 +3446,14 @@ export default {
         this.restoreDraft(key);
         const selection = this._loadSeq;
         this.workspaceLoading = true;
+        this.sessionLoading = true;
         try {
           await this.loadHistory(!s.isLive);
         } finally {
-          if (selection === this._loadSeq) this.workspaceLoading = false;
+          if (selection === this._loadSeq) {
+            this.workspaceLoading = false;
+            this.sessionLoading = false;
+          }
         }
         this.refreshHistory(true);
         return;

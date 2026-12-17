@@ -64,6 +64,35 @@ function findFixtureBash() {
 
 const fixtureBash = findFixtureBash();
 
+it('在打开远端通道与请求审批之前拒绝无效文件参数', async () => {
+  const fail = () => { throw new Error('无效参数不应访问远端或请求审批'); };
+  const target = { client: { exec: fail }, cache: { platformInfo: { platform: 'linux' } } };
+  const tools = createTools(baseCtx({
+    hosts: [{ sessionId: 'a', host: 'one', target }, { sessionId: 'b', host: 'two', target }],
+    requestApproval: fail,
+  }));
+  for (const name of ['read_file', 'grep', 'write_file', 'edit_file']) {
+    const { parameters } = tools.definitions.find((d) => d.function.name === name).function;
+    expect(parameters.properties.host).toMatchObject({ type: 'string' });
+    expect(parameters.required).toContain('host');
+  }
+  const file = { file_path: '/app/conf', host: 'one' };
+  await expect(tools.invoke({ name: 'write_file', args: {}, argumentError: 'invalid_json' }))
+    .resolves.toMatchObject({ failed: true, code: 'AI_TOOL_ARGUMENTS' });
+  await expect(tools.invoke({ name: 'grep', args: { path: '/app', pattern: 'listen' } }))
+    .resolves.toMatchObject({ failed: true, field: 'host' });
+  await expect(tools.invoke({ name: 'write_file', args: file }))
+    .resolves.toMatchObject({ failed: true, field: 'content' });
+  await expect(tools.invoke({ name: 'write_file', args: { ...file, content: 'copied [redacted]' } }))
+    .resolves.toMatchObject({ failed: true, code: 'AI_FILE_REDACTED', field: 'content' });
+  await expect(tools.invoke({ name: 'edit_file', args: { ...file, mode: 'replace', old_string: 'remove' } }))
+    .resolves.toMatchObject({ failed: true, field: 'new_string' });
+  await expect(tools.invoke({
+    name: 'edit_file',
+    args: { ...file, mode: 'replace', replacements: [{ old_string: 'valid', new_string: '' }, { new_string: 'bad' }] },
+  })).resolves.toMatchObject({ failed: true, field: 'old_string' });
+});
+
 it.skipIf(!fixtureBash)('同文件修改保留等长更新，写入拒绝过期版本与错误资产', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-file-'));
   try {
@@ -126,6 +155,15 @@ it.skipIf(!fixtureBash)('同文件修改保留等长更新，写入拒绝过期�
     await expect(invoke(approvalRace, 'edit_file', { mode: 'append', content: 'stale=7\n' })).resolves.toMatchObject({ failed: true });
     expect(fs.readFileSync(file, 'utf8')).toMatch(/external=6\n$/);
     expect(fs.readdirSync(root)).toEqual(['settings.env']);
+    await expect(invoke(second, 'edit_file', { mode: 'replace', old_string: 'external=6\n', new_string: '' }))
+      .resolves.toMatchObject({ exitCode: 0 });
+    expect(fs.readFileSync(file, 'utf8')).not.toContain('external=6');
+    const emptyPath = path.posix.join(path.posix.dirname(remotePath), 'new-dir', 'empty');
+    await expect(invoke(second, 'write_file', { file_path: emptyPath, content: '' }))
+      .resolves.toMatchObject({ code: 'AI_FILE_STAGE', text: expect.stringContaining('父目录') });
+    await expect(invoke(second, 'write_file', { file_path: emptyPath, content: '', mkdir_parent: true }))
+      .resolves.toMatchObject({ exitCode: 0 });
+    expect(fs.statSync(path.join(root, 'new-dir', 'empty')).size).toBe(0);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

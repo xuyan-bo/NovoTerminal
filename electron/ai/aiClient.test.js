@@ -10,6 +10,7 @@ let port;
 let requests = [];
 // 网关按字段名拒绝请求：命中的字段会被当成「未知参数」返回 400
 let rejectFields = [];
+let streamReply;
 
 function sse(obj) {
   return `data: ${JSON.stringify(obj)}\n\n`;
@@ -26,6 +27,7 @@ function completion() {
 beforeEach(async () => {
   requests = [];
   rejectFields = [];
+  streamReply = null;
   server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (chunk) => { raw += chunk; });
@@ -44,7 +46,7 @@ beforeEach(async () => {
         return;
       }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(completion());
+      res.end(streamReply || completion());
     });
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -79,6 +81,33 @@ function ask(extra = {}) {
     ...extra,
   });
 }
+
+it('流式工具调用按 index 拼接，截断和非对象参数分别报告错误', async () => {
+  const chunk = (calls, finish = null) => sse({
+    choices: [{ index: 0, delta: { tool_calls: calls }, finish_reason: finish }],
+  });
+  streamReply = chunk([
+    { index: 0, id: 'a', function: { name: 'write_file', arguments: '{"content":' } },
+    { index: 1, id: 'b', function: { name: 'edit_file', arguments: '{"old_string":' } },
+    { index: 2, id: 'c', function: { name: 'grep', arguments: '[]' } },
+  ]) + chunk([{ index: 0, function: { arguments: '""}' } }], 'length') + 'data: [DONE]\n\n';
+  const { toolCalls, finishReason } = await ask();
+  expect(finishReason).toBe('length');
+  expect(toolCalls).toEqual([
+    { id: 'a', name: 'write_file', args: { content: '' } },
+    { id: 'b', name: 'edit_file', args: {}, argumentError: 'invalid_json' },
+    { id: 'c', name: 'grep', args: {}, argumentError: 'not_object' },
+  ]);
+});
+
+it('只有一个流式工具调用时继续拼接缺少 index 的参数分片', async () => {
+  streamReply = sse({ choices: [{ delta: { tool_calls: [
+    { id: 'a', function: { name: 'grep', arguments: '{"pattern":' } },
+  ] } }] }) + sse({ choices: [{ delta: { tool_calls: [
+    { function: { arguments: '"ok"}' } },
+  ] }, finish_reason: 'tool_calls' }] }) + 'data: [DONE]\n\n';
+  expect((await ask()).toolCalls).toEqual([{ id: 'a', name: 'grep', args: { pattern: 'ok' } }]);
+});
 
 describe('streamChat 的可选字段兼容阶梯', () => {
   it('网关正常时一次请求带上缓存键与 usage 选项', async () => {

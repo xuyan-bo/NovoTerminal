@@ -83,33 +83,62 @@ function stepState(outcome, exitCode) {
   return 'done';
 }
 
+const FILE_WRITE_TOOLS = new Set(['write_file', 'edit_file']);
+
 function contextToolCall(call) {
   const args = { ...call.args };
-  if (call.name === 'write_file' || call.name === 'edit_file') {
-    for (const key of ['content', 'old_string', 'new_string', 'replacements']) {
-      if (Object.hasOwn(args, key)) delete args[key];
-    }
-  }
   if (call.name === 'run_workflow') delete args.steps;
   for (const key of Object.keys(args)) {
-    if (typeof args[key] === 'string') args[key] = redactToolOutput(args[key]);
+    if (typeof args[key] === 'string' && !FILE_WRITE_TOOLS.has(call.name)) args[key] = redactToolOutput(args[key]);
   }
   return { id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(args) } };
+}
+
+function archiveToolMessages(messages) {
+  const archived = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    const writes = message.tool_calls?.filter((call) => FILE_WRITE_TOOLS.has(call.function.name));
+    if (!writes?.length) {
+      archived.push(message);
+      continue;
+    }
+    // 保留操作结果，避免把脱敏占位符当作曾经成功写入的参数展示给模型。
+    const names = new Map(writes.map((call) => [call.id, call.function.name]));
+    const toolCalls = message.tool_calls.filter((call) => !names.has(call.id));
+    const text = [message.content];
+    const replies = [];
+    while (messages[i + 1]?.role === 'tool') {
+      const reply = messages[++i];
+      const name = names.get(reply.tool_call_id);
+      if (name) text.push(name + ' 历史结果：' + redactToolOutput(reply.content));
+      else replies.push(reply);
+    }
+    const content = text.filter(Boolean).join('\n');
+    if (toolCalls.length) archived.push({ ...message, content: content || null, tool_calls: toolCalls }, ...replies);
+    else if (content) archived.push({ role: 'assistant', content });
+  }
+  return archived;
 }
 
 const PARALLEL_READ_TOOLS = new Set(['read_file', 'grep', 'list_assets', 'list_dir', 'read_local_file', 'read_terminal_screen', 'web_search',
   'verify', 'run_checks', 'job_list', 'job_status', 'query_evidence']);
 const TRANSFER_DESTINATIONS = { upload_file: 'remote_path', download_file: 'local_path', copy_between_hosts: 'target_path' };
+const LOCAL_FILE_WRITE_REJECTIONS = new Set(['AI_ARGS', 'AI_TOOL_ARGUMENTS', 'AI_FILE_VERSION',
+  'AI_FILE_MATCH', 'AI_FILE_MISSING', 'AI_FILE_REDACTED']);
+
+function distinctDestinations(calls, field) {
+  const paths = calls.map((call) => String(call.args?.[field] ?? '').trim().replace(/\\/g, '/').replace(/\/$/, '').toLowerCase());
+  return paths.every((file, index) => file && !/(?:^|\/)\.{1,2}(?:\/|$)|\/\//.test(file)
+    && !paths.slice(0, index).some((other) => other === file || other.startsWith(file + '/') || file.startsWith(other + '/')));
+}
 
 function canRunTogether(calls) {
   if (calls.every((call) => PARALLEL_READ_TOOLS.has(call.name))) return true;
   const name = calls[0]?.name;
   const field = Object.hasOwn(TRANSFER_DESTINATIONS, name) ? TRANSFER_DESTINATIONS[name] : '';
   if (!field || !calls.every((call) => call.name === name && call.args?.recursive !== true)) return false;
-  const paths = calls.map((call) => String(call.args?.[field] ?? '').trim().replace(/\\/g, '/').toLowerCase());
-  return paths.every((file, index) => file && !/(?:^|\/)\.{1,2}(?:\/|$)|\/\//.test(file)
-    && !paths.slice(0, index).some((other) => other === file
-      || other.startsWith(file.replace(/\/$/, '') + '/') || file.startsWith(other.replace(/\/$/, '') + '/')));
+  return distinctDestinations(calls, field);
 }
 
 /**
@@ -744,7 +773,7 @@ class AiManager {
           window: conv.context ? conv.context.window : 0,
           used: conv.context ? conv.context.used : 0,
           ratio: conv.tokenRatio,
-          messages: conv.messages,
+          messages: archiveToolMessages(conv.messages),
         },
       });
       conv.recordId = summary.id;
@@ -996,7 +1025,8 @@ class AiManager {
   _contextFromRecord(rec) {
     const saved = rec.context && Array.isArray(rec.context.messages) ? rec.context.messages : null;
     const messages = saved && saved.length ? saved.map(restoreDigestRole) : this._restoreMessages(rec.messages);
-    return messages.map((message) => message.role === 'tool' ? { ...message, content: redactToolOutput(message.content) } : message);
+    return archiveToolMessages(messages.map((message) => message.role === 'tool'
+      ? { ...message, content: redactToolOutput(message.content) } : message));
   }
 
   /** 展示记录 → OpenAI 消息序列；命令卡片还原成 assistant.tool_calls + tool 回包成对出现。 */
@@ -1153,7 +1183,7 @@ class AiManager {
       });
     }
     conv.record.length = at;
-    conv.messages = this._restoreMessages(conv.record);
+    conv.messages = archiveToolMessages(this._restoreMessages(conv.record));
     conv.context = null;
     conv.compressTurn = 0;
     // 落盘留给随后的 turn()：新提问没发出去时不能先把文件里的旧对话抹掉
@@ -1746,6 +1776,9 @@ class AiManager {
         ? 'Edit files with file tools. Use the same explicit host for reads and writes in multi-host sessions. Read the relevant window, pass its file_version to edit_file, and group edits to one file with replacements. A whole-file overwrite requires the current version and full contents. After a conflict or uncertain write, read the same host and file again before retrying.'
         : '用文件工具修改文件。多主机会话读写均指定同一 host。先读相关行，把 file_version 传给 edit_file，同文件多处修改通过 replacements 一次提交。整份覆盖需要当前版本及全文。冲突或结果未知时，先回读同一资产上的文件，再决定是否重试。',
       en
+        ? 'When a tool rejects its arguments, fix the named field before retrying. After an old_string mismatch, reread the exact text. After a staging failure, verify the reported stage before retrying. Do not resend the same failing call.'
+        : '工具拒绝参数时，修正报错指定的字段再提交。old_string 不匹配时，回读当前原文。暂存失败时，先核对报错指出的阶段。不要原样重发失败的调用。',
+      en
         ? 'read_file prefixes each line with a line number and a tab. That prefix is a locator, not file content: never copy it into old_string or new_string. When old_string matches more than once, widen it with surrounding lines or set replace_all. Any tool that needs approval must carry a rationale - it is the only text the user sees on the confirmation card, so state exactly what changes: which file, create or overwrite, or what the command does.'
         : 'read_file 返回的每行行首是行号加一个制表符，那只是定位用的，不属于文件内容，绝不能复制进 old_string/new_string；old_string 命中多处时用上下文扩大范围，或置 replace_all 全替换。需要确认的工具都要填 rationale——它是审批卡片上用户唯一能看到的说明，要写清具体改什么：哪个文件、新建还是覆盖、或者这条命令做什么。',
       en
@@ -1868,7 +1901,7 @@ class AiManager {
    * 压不动（原文太少、正文为空、省不下 70%）都当作没发生，交给后续裁剪。
    */
   async _compressContext(conv, { model, state }) {
-    const split = splitForDigest(conv.messages, state.targetRoom, conv.tokenRatio);
+    const split = splitForDigest(conv.messages, state.targetRoom, conv.tokenRatio, archiveToolMessages);
     if (!split.ok) return false;
     conv.compressTurn = conv.turnSeq;
     const moved = split.head.length;
@@ -2329,7 +2362,12 @@ class AiManager {
           // ask_user 自己发 ask / 落 choice，todowrite 与 explore 各有专属卡片，都不能再套一层命令卡
           const quiet = call.name === 'ask_user' || call.name === 'todowrite' || call.name === 'explore';
           // OpenAI 要求每个 tool_call 都有对应回包，缺一条下一轮请求就会被拒
-          if (abort.signal.aborted || batch.halted) return { call, skipped: true };
+          if (abort.signal.aborted || batch.halted) {
+            const output = abort.signal.aborted ? '未执行：用户已停止本轮。' : '未执行：同批前置操作未成功完成。';
+            const step = { name: call.name, command: displayCommand, state: 'stopped', exitCode: null, ms: 0, output };
+            if (!quiet) this.emitTurn(conv, { type: 'tool', ...step, callId: call.id });
+            return { call, outcome: { text: output }, steps: quiet ? [] : [{ role: 'step', ...step }] };
+          }
           // 「执行中」必须在审批通过、命令真的要跑时才报，否则面板里执行行会排在审批行前面，
           // 而且等待用户点击的时间会被算进命令耗时。
           let began = Date.now();
@@ -2357,6 +2395,11 @@ class AiManager {
           };
           let outcome;
           try {
+            if (call.argumentError) {
+              this.log?.warn('ai', 'ai round returned invalid tool arguments', {
+                sessionId, round, callId: call.id, name: call.name, finish: result.finishReason, reason: call.argumentError,
+              });
+            }
             outcome = await tools.invoke(call, markRunning, batch);
           } catch (error) {
             outcome = { channel: 'error', text: '工具执行失败：' + redactToolOutput(error.message || error) };
@@ -2417,22 +2460,28 @@ class AiManager {
         if (canRunTogether(result.toolCalls)) {
           settled.push(...await Promise.all(result.toolCalls.map(executeCall)));
         } else {
+          const independentWrites = result.toolCalls.every((call) => FILE_WRITE_TOOLS.has(call.name))
+            && distinctDestinations(result.toolCalls, 'file_path');
           for (const call of result.toolCalls) {
             const item = await executeCall(call);
             settled.push(item);
             const outcome = item.outcome;
-            if (outcome && (outcome.background || stepState(outcome, outcome.exitCode) !== 'done')) batch.halted = true;
+            if (outcome && stepState(outcome, outcome.exitCode) !== 'done'
+                && !(independentWrites && LOCAL_FILE_WRITE_REJECTIONS.has(outcome.code))) {
+              batch.halted = true;
+            }
           }
         }
         // 实时事件各自收尾，持久化记录与模型工具回包仍按原始调用顺序。
         for (const item of settled) {
           const { call } = item;
-          if (item.skipped) {
-            conv.messages.push({ role: 'tool', tool_call_id: call.id, content: '未执行：本轮已停止，或前置操作尚未成功结束。请先核对前置结果。' });
-            continue;
-          }
           for (const step of item.steps) this._record(conv, step);
-          conv.messages.push({ role: 'tool', tool_call_id: call.id, content: String(item.outcome.text || '(no output)') });
+          const { code, text } = item.outcome;
+          const output = String(text || '(no output)');
+          conv.messages.push({
+            role: 'tool', tool_call_id: call.id,
+            content: code && !output.startsWith(code) ? code + '：' + output : output,
+          });
         }
       }
       // 跑满回合上限不是错误，但必须让用户知道这一轮没做完，否则表现为「话说一半就停了」
@@ -2449,7 +2498,8 @@ class AiManager {
       }
       this.emitTurn(conv, {
         type: 'done',
-        ms: closeTurn(hitLimit ? 'AI_MAX_TURNS' : stopped ? 'AI_CANCELED' : ''),
+        // 手动停止不是失败：落盘的回合统计不带错误码，列表摘要也就不会标成异常
+        ms: closeTurn(hitLimit ? 'AI_MAX_TURNS' : ''),
         usage: tokenIn || tokenOut ? { promptTokens: tokenIn, completionTokens: tokenOut } : null,
         recordId: conv.recordId,
         truncated,
@@ -2485,6 +2535,7 @@ class AiManager {
       // 这轮结束就关会掐断另一个会话正在进行的传输。改由 aiTransfer 的空闲计时回收，
       // SSH 连接断开时它自己挂的 close 监听会兜底清理。
       this._rejectApprovals(conv, 'ended');
+      conv.messages = archiveToolMessages(conv.messages);
       // 收尾这轮又追加了正文与工具回包，圆环要显示的是真正留下来的量
       if (scope) this.emitContext(conv, this._budget(conv, scope));
       this._archive(conv, conv.title);

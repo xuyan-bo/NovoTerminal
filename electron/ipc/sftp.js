@@ -56,7 +56,7 @@ module.exports = function registerSftpIpc(ctx) {
       minWidth: 800,
       minHeight: 520,
       title: 'SFTP',
-      icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+      icon: path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
       backgroundColor: '#0a0b0d',
       autoHideMenuBar: true,
       webPreferences: {

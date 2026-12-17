@@ -689,9 +689,8 @@ export default {
         this.collapseFolder(task.taskId);
         this.forgetFolderTree(s, task.taskId);
         if (ids.length) {
-          // Cancelling a subtree must not serialize one round trip per file
-          if (api.sftpCancelBatch) unwrap(await api.sftpCancelBatch(ids));
-          else for (const id of ids) { try { unwrap(await api.sftpCancel(id)); } catch (_) {} }
+          const result = unwrap(await api.sftpCancelBatch(ids));
+          if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
         }
         await this.refreshListsAfterTaskRemove(s, task);
         this.syncTasks(s);
@@ -699,8 +698,12 @@ export default {
       }
       const wasUnfinished = unfinished(task);
       // 半截目标文件由主进程在取消时一并删除，渲染端不再重复删一次
-      if (task.xferId) this.ignoreXfer(s, [task.xferId]);
-      if (task.xferId) unwrap(await api.sftpCancel(task.xferId));
+      const id = task.xferId || task.taskId;
+      if (task.xferId || !task.rootId) {
+        this.ignoreXfer(s, [id]);
+        const result = unwrap(await api.sftpCancel(id));
+        if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
+      }
       if (task.rootId) {
         // 子行不在 s.tasks 里：还没提交给主进程的行只能靠摘出树来阻止扫描循环继续上传
         this.dropChildRow(s, task);
@@ -708,9 +711,7 @@ export default {
         this.syncTasks(s);
         return;
       }
-      if (!task.xferId) this.ignoreXfer(s, [task.taskId]);
-      if (!task.xferId) unwrap(await api.sftpCancel(task.taskId));
-      s.standaloneById.delete(task.xferId || task.taskId);
+      s.standaloneById.delete(id);
       s.pendingDone.delete(task);
       if (s.pendingAdd.length) s.pendingAdd = s.pendingAdd.filter((r) => r !== task);
       s.tasks = s.tasks.filter((x) => x.taskId !== task.taskId);

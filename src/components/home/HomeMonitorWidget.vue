@@ -81,7 +81,7 @@ import * as echarts from 'echarts/core';
 import { LineChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
-import { dashboard, store, unwrap, api, findAsset } from '../../store';
+import { dashboard, store, unwrap, api, findAsset, monitoredAssets } from '../../store';
 import { t } from '../../i18n';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
@@ -106,11 +106,19 @@ export default {
     return { states: {}, skipped: {}, snapshots: {}, hist: {}, viewW: 0, viewH: 0, page: 0, paused: false };
   },
   computed: {
-    ids() {
-      return dashboard.cfg.monitor;
+    assets() {
+      return monitoredAssets();
     },
-    configSignature() {
-      return this.ids.join(',') + '|' + dashboard.monitorIntervalSec;
+    ids() {
+      return this.assets.map((asset) => asset.id);
+    },
+    monitorConfig() {
+      const credentials = this.assets.length ? (store.snapshot.credentials || []) : [];
+      return {
+        assets: this.assets,
+        credentialVersions: JSON.stringify(credentials.map(({ id, updatedAt }) => [id, updatedAt])),
+        intervalSec: dashboard.monitorIntervalSec,
+      };
     },
     /** 轮播间隔跟着设置走，改完立刻按新间隔重新计时 */
     feedMs() {
@@ -159,19 +167,27 @@ export default {
     },
   },
   watch: {
-    configSignature() {
+    monitorConfig(next, previous) {
+      if (next.intervalSec === previous.intervalSec && next.credentialVersions === previous.credentialVersions &&
+          next.assets.length === previous.assets.length && next.assets.every((asset, index) => asset === previous.assets[index])) return;
       this.applyConfig();
     },
     visible(v) {
       if (v) this.flushPending();
     },
-    ids(next) {
+    ids(next, previous) {
+      if (next.length === previous.length && next.every((id, index) => id === previous[index])) return;
       for (const key of Object.keys(this._charts)) {
         if (next.includes(key)) continue;
         try {
           this._charts[key].dispose();
         } catch (_) {}
         delete this._charts[key];
+      }
+      for (const target of [this, this._pending].filter(Boolean)) {
+        for (const key of Object.keys(target.hist)) {
+          if (!next.includes(key)) this.clearSamples(target, key);
+        }
       }
       this.page = 0;
     },
@@ -193,6 +209,7 @@ export default {
   created() {
     this._charts = {};
     this._pending = null;
+    this._configRequest = 0;
   },
   mounted() {
     this._offMonitor = api.onHomeMonitor(this.onMonitorEvent);
@@ -205,6 +222,7 @@ export default {
     this.startFeed();
   },
   beforeUnmount() {
+    this._configRequest += 1;
     if (this._offMonitor) this._offMonitor();
     this._offMonitor = null;
     this.stopFeed();
@@ -253,40 +271,32 @@ export default {
     step(delta) {
       this.goto((this.page + delta + this.pageCount) % this.pageCount);
     },
-    async applyConfig() {
+    async applyConfig(refresh = false) {
+      const request = ++this._configRequest;
       try {
-        const res = unwrap(await api.homeMonitorSet({ assetIds: this.ids.slice(), intervalSec: dashboard.monitorIntervalSec }));
-        const skipped = {};
-        for (const s of res.skipped || []) skipped[s.assetId] = true;
-        this.skipped = skipped;
-        const states = { ...this.states };
-        for (const id of this.ids) {
-          if (skipped[id]) {
-            states[id] = {
-              ...(states[id] || {}),
-              status: 'fail',
-              error: t('home.w.noAuth'),
-              name: this.stateOf(id).name,
-              host: this.stateOf(id).host,
-              port: this.stateOf(id).port,
-            };
-          } else {
-            const hit = (res.states || []).find((s) => s.assetId === id);
-            if (hit) states[id] = hit;
-          }
+        const res = unwrap(await api.homeMonitorSet({
+          assetIds: this.ids.slice(), intervalSec: dashboard.monitorIntervalSec, refresh,
+        }));
+        if (request !== this._configRequest) return;
+        if (!res.ok) throw new Error(res.message || res.code);
+        const target = this._pending || this;
+        target.skipped = Object.fromEntries((res.skipped || []).map(({ assetId }) => [assetId, true]));
+        target.states = Object.fromEntries((res.states || []).filter(({ assetId }) => this.ids.includes(assetId)).map((s) => [s.assetId, s]));
+        for (const id of Object.keys(target.hist)) {
+          if (!target.states[id]) this.clearSamples(target, id);
         }
-        this.states = states;
-      } catch (_) {
-        // 无桥接预览：保持占位，不伪造连接成功
+      } catch (e) {
+        if (refresh && request === this._configRequest) this.$message.error(e.message);
       }
     },
     onMonitorEvent(payload) {
-      if (!payload || !payload.assetId) return;
+      if (!payload || !this.ids.includes(payload.assetId)) return;
       if (!this.visible) {
         this.bufferEvent(payload);
         return;
       }
       if (payload.type === 'state') {
+        if (payload.resetSamples) this.clearSamples(this, payload.assetId);
         this.states = { ...this.states, [payload.assetId]: payload };
         if (payload.status !== 'ok') this.skipped = { ...this.skipped, [payload.assetId]: false };
         // 快照可能先于状态事件到达：那时 ok 分支还没渲染，图表容器不存在
@@ -313,18 +323,19 @@ export default {
           states: { ...this.states },
           skipped: { ...this.skipped },
           snapshots: { ...this.snapshots },
-          hist: {},
+          hist: { ...this.hist },
         };
       }
       const p = this._pending;
       if (payload.type === 'state') {
+        if (payload.resetSamples) this.clearSamples(p, payload.assetId);
         p.states = { ...p.states, [payload.assetId]: payload };
         if (payload.status !== 'ok') p.skipped = { ...p.skipped, [payload.assetId]: false };
         return;
       }
       if (payload.type !== 'snapshot') return;
       p.snapshots = { ...p.snapshots, [payload.assetId]: payload.snapshot };
-      const src = p.hist[payload.assetId] || this.hist[payload.assetId] || { rx: [], tx: [] };
+      const src = p.hist[payload.assetId] || { rx: [], tx: [] };
       // slice 出新数组再追加，避免把响应式 hist 里的数组原地改出渲染
       const h = { rx: src.rx.slice(), tx: src.tx.slice() };
       h.rx.push((payload.snapshot.net && payload.snapshot.net.rxKBs) || 0);
@@ -332,6 +343,10 @@ export default {
       while (h.rx.length > HISTORY) h.rx.shift();
       while (h.tx.length > HISTORY) h.tx.shift();
       p.hist = { ...p.hist, [payload.assetId]: h };
+    },
+    clearSamples(target, id) {
+      delete target.snapshots[id];
+      delete target.hist[id];
     },
     flushPending() {
       const p = this._pending;
@@ -347,10 +362,12 @@ export default {
       this.states = { ...this.states, [id]: { ...(this.states[id] || {}), status: 'connecting', error: '' } };
       try {
         const res = unwrap(await api.homeMonitorRetry(id));
+        if (!this._offMonitor || !this.ids.includes(id)) return;
         const states = { ...this.states };
-        for (const s of res.states || []) states[s.assetId] = s;
+        for (const s of res.states || []) if (this.ids.includes(s.assetId)) states[s.assetId] = s;
         this.states = states;
       } catch (e) {
+        if (!this._offMonitor || !this.ids.includes(id)) return;
         this.states = { ...this.states, [id]: { ...(this.states[id] || {}), status: 'fail', error: e.message } };
       }
     },

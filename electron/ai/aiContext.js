@@ -180,7 +180,7 @@ function digestLine(message) {
   return message.role + ': ' + [calls, body].filter(Boolean).join(' ').slice(0, DIGEST_ITEM_CHARS);
 }
 
-function splitForDigest(messages, tailRoomTokens, ratio) {
+function splitForDigest(messages, tailRoomTokens, ratio, forDigest = (list) => list) {
   const units = messageUnits(messages, ratio);
   const latestUser = messages.findLastIndex((m) => m.role === 'user');
   const tailStart = Math.max(0, messages.length - KEEP_LAST_MESSAGES);
@@ -201,7 +201,7 @@ function splitForDigest(messages, tailRoomTokens, ratio) {
   let source = '';
   for (const unit of units.slice(first, at)) {
     if (unit.first.role === 'system') break;
-    const batch = unit.list.map(digestLine).join('\n');
+    const batch = forDigest(unit.list).map(digestLine).join('\n');
     const next = source ? source + '\n' + batch : batch;
     if (next.length > DIGEST_SOURCE_CHARS) break;
     source = next;

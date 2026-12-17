@@ -303,34 +303,43 @@ async function probeReleases() {
  */
 async function switchDataPath(dir) {
   const fromDir = store.dataDir();
-  const switchedLibrary = fs.existsSync(path.join(dir, 'novoterminal.json'));
+  const existingLibrary = fs.existsSync(path.join(dir, 'novoterminal.json'));
   store.setCustomPath(dir);
   const toDir = store.dataDir();
-  logStore.setDir(store.logsDir());
   const moved = { aiSessions: null, logs: null };
-  const moving = !switchedLibrary && path.resolve(fromDir) !== path.resolve(toDir);
+  const changed = path.resolve(fromDir) !== path.resolve(toDir);
+  const switchedLibrary = changed && existingLibrary;
+  const moving = changed && !existingLibrary;
+  let migrationIncomplete = false;
   if (moving) {
     try {
-      Object.assign(moved, await migrateSideData({ fromDir, toDir, logFiles: 1 + logStore.keepBackups, log: logger }));
+      Object.assign(moved, await migrateSideData({ fromDir, toDir, logStore }));
+      migrationIncomplete = moved.errors.length > 0 || [moved.aiSessions, moved.attachments, moved.backgrounds].some((entry) => entry.skipped > 0);
     } catch (e) {
+      migrationIncomplete = true;
       logger.error('settings', 'side data migration failed', { from: fromDir, to: toDir, message: e.message });
     }
   }
+  logStore.setDir(store.logsDir());
   // 新库确实能读回才清掉原目录的库文件；读不回就全部保留，宁可留残留也不能丢数据
   let discarded = [];
   if (moving) {
     if (store.verifyActiveFile()) discarded = store.discardMovedFiles(fromDir);
-    else logger.warn('settings', 'kept old data files, new copy unreadable', { from: fromDir, to: toDir });
+    else {
+      migrationIncomplete = true;
+      logger.warn('settings', 'kept old data files, new copy unreadable', { from: fromDir, to: toDir });
+    }
   }
   logger.info('settings', 'data path changed', {
     dataPath: store.getSettings().dataPath,
     logDir: logStore.dir,
     switchedLibrary,
+    migrationIncomplete,
     aiFiles: moved.aiSessions ? moved.aiSessions.files : 0,
     logFiles: moved.logs ? moved.logs.files : 0,
     discarded,
   });
-  return moved;
+  return { dataPath: toDir, switchedLibrary, remainingDataPath: migrationIncomplete ? fromDir : '' };
 }
 /**
  * 会话页签的宿主模型：主窗口之外，每个独立窗口可以承载多个会话页签。
@@ -949,6 +958,8 @@ function mainWinSize(area) {
 const windowChrome = process.platform === 'darwin'
   ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 12 } }
   : { titleBarStyle: 'hidden' };
+// Windows 任务栏与 Alt+Tab 的小图标按多尺寸帧取用；传单张 512 PNG 时系统只能自行缩放，小尺寸会出锯齿
+const windowIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 function bindWindowChrome(window) {
   const pushWindowState = () => {
@@ -977,7 +988,7 @@ function createWindow() {
     // 首帧画好之前不显示窗口：否则窗口会先拿底色（甚至上一帧）露一下，观感上就是"主页闪一下再进启动画面"
     show: false,
     backgroundColor: bootLight ? '#f4f5f7' : '#0a0b0d',
-    icon: path.join(__dirname, 'assets', 'icon.png'),
+    icon: windowIcon,
     autoHideMenuBar: true,
     ...windowChrome,
     webPreferences: {

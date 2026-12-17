@@ -56,7 +56,9 @@
               ref="data"
               :data-path="form.dataPath"
               :file-editor="form.fileEditor"
-              @update:data-path="form.dataPath = $event"
+              :browsing-data-path="browsingDataPath"
+              :saving="saving"
+              @browse-data-path="browseDataPath"
               @update:file-editor="form.fileEditor = $event"
               @backup="openBackup"
             />
@@ -125,7 +127,7 @@
 
     <template #footer>
       <el-button @click="visible = false">{{ $t('settings.cancel') }}</el-button>
-      <el-button type="primary" :loading="saving" @click="save">
+      <el-button type="primary" :loading="saving" :disabled="!settingsLoaded || browsingDataPath" @click="save">
         {{ $t('settings.save') }}
       </el-button>
     </template>
@@ -201,6 +203,8 @@ export default {
   data() {
     return {
       saving: false,
+      browsingDataPath: false,
+      settingsLoaded: false,
       activeMenu: 'general',
       /** 已落盘 settings.ai 的快照：每次读设置换新引用，AI 分区据此重建 */
       aiSeed: null,
@@ -351,6 +355,7 @@ export default {
   created() {
     // 下划线字段不会被代理到 this：背景图删除要等保存成功才落盘，先记住意图
     this._bgCleared = false;
+    this._settingsLoadId = 0;
   },
   methods: {
     // 日志总量以 MB 表示，主进程按 5MB 单文件折算保留份数
@@ -363,15 +368,16 @@ export default {
       return Math.min(1, Math.max(UI_OPACITY_MIN, Number.isFinite(n) ? n : 1));
     },
     async load() {
-      // 读失败就保留当前表单：把错误当成「配置为空」会让下一次保存用默认值盖掉真实配置
+      const loadId = ++this._settingsLoadId;
+      this.settingsLoaded = false;
       let s;
       try {
         s = unwrap(await api.getSettings());
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (this._settingsLoadId === loadId) this.$message.error(connectionErrorMessage(e));
         return;
       }
-      if (!s) return;
+      if (!s || this._settingsLoadId !== loadId) return;
       this.form = {
         theme: s.theme || 'system',
         lang: s.lang || 'zh',
@@ -407,6 +413,33 @@ export default {
       this.$nextTick(() => {
         if (this.$refs.form) this.$refs.form.clearValidate();
       });
+      this.settingsLoaded = true;
+    },
+    async browseDataPath() {
+      if (this.browsingDataPath || this.saving) return;
+      if (!api.browseDataPath) {
+        this.$message.warning(t('msg.needElectron'));
+        return;
+      }
+      this.browsingDataPath = true;
+      try {
+        const result = unwrap(await api.browseDataPath());
+        if (!result) return;
+        if (result.switchedLibrary) {
+          this.resetTransient();
+          await this.load();
+        } else {
+          this.form.dataPath = result.dataPath;
+        }
+        if (result.remainingDataPath) {
+          this.$message.warning(t('settings.dataMigrationIncomplete', { path: result.remainingDataPath }));
+        }
+        await refresh();
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.browsingDataPath = false;
+      }
     },
     /** 主题、字体、语言、配色是「先预览、保存才落盘」，所以生效与回退都走同一条路径。 */
     applyAppearance(s) {
@@ -519,8 +552,11 @@ export default {
       if (this.$refs.data) this.$refs.data.reset();
       if (this.$refs.about) this.$refs.about.reset();
     },
-    save() {
-      this.$refs.form.validate(async (valid) => {
+    async save() {
+      if (!this.settingsLoaded || this.browsingDataPath || this.saving) return;
+      this.saving = true;
+      try {
+        const valid = await this.$refs.form.validate().catch(() => false);
         if (!valid) {
           this.activeMenu = 'general';
           return;
@@ -538,52 +574,49 @@ export default {
         }
         // 手动代理没写地址就等于把整个应用的出网掐掉，宁可不保存
         const net = this.form.network || {};
-        this.saving = true;
-        try {
-          await ai.mergePersistedRules();
-          unwrap(
-            await api.updateSettings({
-              theme: this.form.theme,
-              lang: this.form.lang,
-              zoom: this.form.zoom,
-              font: this.form.font,
-              closeAction: this.form.closeAction,
-              autoUpdateCheck: !!this.form.autoUpdateCheck,
-              autoLaunch: !!this.form.autoLaunch,
-              bgPreset: this.currentPresetId,
-              bgCustom: this.form.bgCustom || '',
-              accentColor: this.form.accentColor || '',
-              accentCustom: this.form.accentCustom || '',
-              bgImage: this.form.bgImage || '',
-              fontSize: this.form.fontSize || 'normal',
-              uiOpacity: this.clampedOpacity(this.form.uiOpacity),
-              terminalTheme: this.form.terminalTheme,
-              logTotalMb: this.clampedLogTotalMb(this.form.logTotalMb),
-              network: {
-                proxyMode: net.proxyMode || 'system',
-                proxyUrl: (net.proxyUrl || '').trim(),
-                proxyBypass: (net.proxyBypass || '').trim(),
-              },
-              fileEditor: this.form.fileEditor,
-              shortcuts: this.form.shortcuts,
-              ai: ai.payload(),
-            })
-          );
-          await refresh();
-          // 背景图是保存成功后才真正删文件：取消设置时旧图还要能回来
-          if (this._bgCleared && !this.form.bgImage && api.clearBackgroundImage) {
-            this._bgCleared = false;
-            api.clearBackgroundImage().catch(() => {});
-          }
-          this.applyAppearance(this.form);
-          this.$message.success(t('msg.settingsSaved'));
-          this.visible = false;
-        } catch (e) {
-          this.$message.error(connectionErrorMessage(e));
-        } finally {
-          this.saving = false;
+        await ai.mergePersistedRules();
+        unwrap(
+          await api.updateSettings({
+            theme: this.form.theme,
+            lang: this.form.lang,
+            zoom: this.form.zoom,
+            font: this.form.font,
+            closeAction: this.form.closeAction,
+            autoUpdateCheck: !!this.form.autoUpdateCheck,
+            autoLaunch: !!this.form.autoLaunch,
+            bgPreset: this.currentPresetId,
+            bgCustom: this.form.bgCustom || '',
+            accentColor: this.form.accentColor || '',
+            accentCustom: this.form.accentCustom || '',
+            bgImage: this.form.bgImage || '',
+            fontSize: this.form.fontSize || 'normal',
+            uiOpacity: this.clampedOpacity(this.form.uiOpacity),
+            terminalTheme: this.form.terminalTheme,
+            logTotalMb: this.clampedLogTotalMb(this.form.logTotalMb),
+            network: {
+              proxyMode: net.proxyMode || 'system',
+              proxyUrl: (net.proxyUrl || '').trim(),
+              proxyBypass: (net.proxyBypass || '').trim(),
+            },
+            fileEditor: this.form.fileEditor,
+            shortcuts: this.form.shortcuts,
+            ai: ai.payload(),
+          })
+        );
+        await refresh();
+        // 背景图是保存成功后才真正删文件：取消设置时旧图还要能回来
+        if (this._bgCleared && !this.form.bgImage && api.clearBackgroundImage) {
+          this._bgCleared = false;
+          api.clearBackgroundImage().catch(() => {});
         }
-      });
+        this.applyAppearance(this.form);
+        this.$message.success(t('msg.settingsSaved'));
+        this.visible = false;
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.saving = false;
+      }
     },
   },
 };

@@ -42,6 +42,18 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
     expect(loaded.jobs[0]).toMatchObject({ ...job, finished: null });
   });
 
+  it('手动停止的回合不产生失败标记，真实失败仍保留错误码', async () => {
+    const s = store();
+    const base = { id: 'ais-test', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22, title: '停止回归' };
+    s.write({ ...base, messages: [{ role: 'user', text: '跑个长命令' }, { role: 'turn', ms: 100, error: 'AI_CANCELED' }] });
+    let rows = await s.list('a-1', 'ssh');
+    expect(rows.find((r) => r.id === 'ais-test').lastError).toBe('');
+
+    s.write({ ...base, messages: [{ role: 'user', text: '再试一次' }, { role: 'turn', ms: 100, error: 'AI_REQUEST' }] });
+    rows = await s.list('a-1', 'ssh');
+    expect(rows.find((r) => r.id === 'ais-test').lastError).toBe('AI_REQUEST');
+  });
+
   it('子代理卡整条往返保留：任务、步骤、过程流、结论与耗时', () => {
     const agent = {
       role: 'agent', agentId: 'ag-12345678', task: '查清磁盘占用', steps: 2,

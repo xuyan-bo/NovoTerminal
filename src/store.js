@@ -1054,6 +1054,10 @@ export function findAsset(aid) {
   return null;
 }
 
+export function monitoredAssets() {
+  return dashboard.cfg.monitor.map((id) => findAsset(id)?.asset).filter((asset) => asset?.methods?.ssh && asset.host?.trim());
+}
+
 /**
  * 资产已配置的访问方式，按用户添加的先后排列（方式不再由资产图标决定）。
  * 未登记的协议 id 直接忽略，不会被当成任何一种已知协议。

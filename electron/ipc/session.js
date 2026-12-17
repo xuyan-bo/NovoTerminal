@@ -446,7 +446,7 @@ module.exports = function registerSessionIpc(ctx) {
       title: tab.title || tab.host || tab.id,
       autoHideMenuBar: true,
       backgroundColor: '#0a0b0d',
-      icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+      icon: path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
       ...windowChrome,
       webPreferences: {
         preload: path.join(__dirname, '..', 'preload.js'),

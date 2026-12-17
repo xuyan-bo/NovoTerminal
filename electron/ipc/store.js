@@ -234,10 +234,12 @@ module.exports = function registerStoreIpc(ctx) {
       throw e;
     }
     const summary = restoreBackup({ store, entries: parsed.entries });
-    logStore.setTotalBytes(clampedLogTotalMb(store.getSettings().logTotalMb) * MB);
+    const settings = store.getSettings();
+    logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
     applyZoom();
+    if (summary.settings) applyAutoLaunch(settings.autoLaunch);
     // 备份里带着代理配置：还原后同样要重设出口，否则新配置要等下次重启才生效
-    await applyProxy(store.getSettings().network).catch((e) => {
+    await applyProxy(settings.network).catch((e) => {
       logger.warn('settings', 'proxy apply failed after restore', { code: e.code, message: e.message });
     });
     rebuildTrayMenu();
@@ -294,16 +296,22 @@ module.exports = function registerStoreIpc(ctx) {
     }
     return { path: p };
   });
-  handle('app:browse-data-path', async () => {
-    const en = store.getSettings().lang === 'en';
-    const r = await dialog.showOpenDialog(liveState.win, {
-      properties: ['openDirectory', 'createDirectory'],
-      title: en ? 'Select application data path' : '选择应用数据存储路径',
-    });
-    if (r.canceled || !r.filePaths[0]) return null;
-    await switchDataPath(r.filePaths[0]);
-    // 这个返回值给的是"切换后的当前设置"，和快照一样不能带 API Key
-    return withoutAiKeys(store.snapshot().settings);
-  });
+  let browsingDataPath = false;
+  handle('app:browse-data-path', async (sender) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (browsingDataPath) return null;
+    browsingDataPath = true;
+    try {
+      const en = store.getSettings().lang === 'en';
+      const r = await dialog.showOpenDialog(liveState.win, {
+        properties: ['openDirectory', 'createDirectory'],
+        title: en ? 'Select application data path' : '选择应用数据存储路径',
+      });
+      if (r.canceled || !r.filePaths[0]) return null;
+      return await switchDataPath(r.filePaths[0]);
+    } finally {
+      browsingDataPath = false;
+    }
+  }, true);
 
 };

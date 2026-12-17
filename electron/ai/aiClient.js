@@ -152,7 +152,17 @@ async function streamChat(opts) {
       const thought = reasonOf(delta);
       if (thought && onReason) onReason(thought.slice(0, MAX_REASON_CHUNK));
       for (const tc of delta.tool_calls || []) {
-        const key = tc.index == null ? calls.size : tc.index;
+        let key = tc.index;
+        if (key == null) {
+          const byId = tc.id && [...calls].find(([, call]) => call.id === tc.id);
+          if (byId) key = byId[0];
+          else if (tc.id || !calls.size) key = Symbol();
+          else if (calls.size === 1) key = calls.keys().next().value;
+          else {
+            for (const call of calls.values()) call.argumentError = 'ambiguous_fragment';
+            continue;
+          }
+        }
         if (!calls.has(key)) calls.set(key, { id: '', name: '', args: '' });
         const acc = calls.get(key);
         if (tc.id) acc.id = tc.id;
@@ -173,20 +183,21 @@ async function streamChat(opts) {
   const toolCalls = [...calls.values()].filter((c) => c.name).map((c) => ({
     id: c.id || 'call-' + Math.random().toString(36).slice(2, 10),
     name: c.name,
-    args: parseArgs(c.args),
+    ...(c.argumentError ? { args: {}, argumentError: c.argumentError } : parseArgs(c.args)),
   }));
   return { text, toolCalls, finishReason, usage };
 }
 
-/** 网关偶尔吐出不合法 JSON 的参数串；解析失败要保留原文，让模型下一轮自己纠正。 */
 function parseArgs(raw) {
   const text = String(raw || '').trim();
-  if (!text) return {};
+  if (!text) return { args: {}, argumentError: 'empty' };
   try {
     const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? parsed : { input: text };
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? { args: parsed }
+      : { args: {}, argumentError: 'not_object' };
   } catch (_) {
-    return { __unparsed: text.slice(0, 2000) };
+    return { args: {}, argumentError: 'invalid_json' };
   }
 }
 

@@ -7,21 +7,24 @@ const AI_DIR = 'ai-sessions';
 const LOG_DIR = 'logs';
 
 /** 递归列出文件（相对路径 + 字节数），目录本身不参与搬运统计 */
-async function listFiles(root, rel = '') {
+async function listFiles(root, errors, rel = '') {
   const out = [];
   let entries;
   try {
     entries = await fsp.readdir(path.join(root, rel), { withFileTypes: true });
-  } catch (_) {
+  } catch (error) {
+    if (error.code !== 'ENOENT' || rel) errors.push({ file: path.join(root, rel), reason: error.message });
     return out;
   }
   for (const e of entries) {
     const next = rel ? path.join(rel, e.name) : e.name;
-    if (e.isDirectory()) out.push(...(await listFiles(root, next)));
+    if (e.isDirectory()) out.push(...(await listFiles(root, errors, next)));
     else if (e.isFile()) {
       try {
         out.push({ rel: next, size: (await fsp.stat(path.join(root, next))).size });
-      } catch (_) {}
+      } catch (error) {
+        errors.push({ file: path.join(root, next), reason: error.message });
+      }
     }
   }
   return out;
@@ -30,7 +33,7 @@ async function listFiles(root, rel = '') {
 /** 复制并逐文件校验字节数；只有校验通过的才算搬成功 */
 async function copyVerified(src, dst) {
   await fsp.mkdir(path.dirname(dst), { recursive: true });
-  await fsp.copyFile(src, dst);
+  await fsp.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
   const [a, b] = await Promise.all([fsp.stat(src), fsp.stat(dst)]);
   if (a.size !== b.size) {
     try {
@@ -68,7 +71,7 @@ async function removeIfEmpty(dir) {
 /** AI 会话记录：整树搬运，目标已有同名文件时跳过并保留源文件 */
 async function moveTree(srcDir, dstDir, errors) {
   const stat = { files: 0, bytes: 0, skipped: 0 };
-  const todo = await listFiles(srcDir);
+  const todo = await listFiles(srcDir, errors);
   if (!todo.length) return stat;
   await fsp.mkdir(dstDir, { recursive: true });
   const copied = [];
@@ -200,29 +203,30 @@ async function moveLogs(srcDir, dstDir, window, errors) {
  * 「存储位置」变更后把附带数据搬到新目录：AI 会话记录整树、日志链按窗口拼接。
  * 只在数据真的换了目录时调用；目标目录原本已有数据文件时由调用方决定是否调用。
  */
-async function migrateSideData({ fromDir, toDir, logFiles = 4, log } = {}) {
+async function migrateSideData({ fromDir, toDir, logStore }) {
   const result = { aiSessions: null, attachments: null, backgrounds: null, logs: null, errors: [] };
   if (!fromDir || !toDir) return result;
   if (path.resolve(fromDir) === path.resolve(toDir)) return result;
   result.aiSessions = await moveTree(path.join(fromDir, AI_DIR), path.join(toDir, AI_DIR), result.errors);
   result.attachments = await moveTree(path.join(fromDir, 'ai-uploads'), path.join(toDir, 'ai-uploads'), result.errors);
   result.backgrounds = await moveTree(path.join(fromDir, 'backgrounds'), path.join(toDir, 'backgrounds'), result.errors);
-  result.logs = await moveLogs(path.join(fromDir, LOG_DIR), path.join(toDir, LOG_DIR), Math.max(1, logFiles), result.errors);
-  if (log) {
-    log.info('settings', 'side data migrated', {
-      from: fromDir,
-      to: toDir,
-      aiFiles: result.aiSessions.files,
-      aiBytes: result.aiSessions.bytes,
-      aiSkipped: result.aiSessions.skipped,
-      attachments: result.attachments.files,
-      backgrounds: result.backgrounds.files,
-      logFiles: result.logs.files,
-      logBytes: result.logs.bytes,
-      logDropped: result.logs.dropped,
-      errors: result.errors.length,
-    });
-  }
+  const logDir = path.join(toDir, LOG_DIR);
+  result.logs = await logStore.moveDir(logDir, () =>
+    moveLogs(path.join(fromDir, LOG_DIR), logDir, 1 + logStore.keepBackups, result.errors)
+  );
+  logStore.info('settings', 'side data migrated', {
+    from: fromDir,
+    to: toDir,
+    aiFiles: result.aiSessions.files,
+    aiBytes: result.aiSessions.bytes,
+    aiSkipped: result.aiSessions.skipped,
+    attachments: result.attachments.files,
+    backgrounds: result.backgrounds.files,
+    logFiles: result.logs.files,
+    logBytes: result.logs.bytes,
+    logDropped: result.logs.dropped,
+    errors: result.errors.length,
+  });
   return result;
 }
 

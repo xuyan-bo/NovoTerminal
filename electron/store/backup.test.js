@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -61,6 +61,59 @@ describe('备份包加解密封装', () => {
     expect(names).toContain('assets.json');
     expect(names).toContain('credentials.json');
     expect(entries.find((e) => e.name === 'credentials.json').data.toString()).toContain('s3cret');
+  });
+
+  it('导入含设置的备份后同步系统自启，单独导入资产时不修改系统登录项', async () => {
+    const load = Module._load;
+    Module._load = function (request) {
+      if (request === '../auth/systemAuth') return { verifySystemAuth: async () => ({ ok: true }) };
+      if (request === '../proxy') return { applyProxy: async () => {} };
+      return load.apply(this, arguments);
+    };
+    let registerStoreIpc;
+    try {
+      registerStoreIpc = Module.createRequire(import.meta.url)('../ipc/store');
+    } finally {
+      Module._load = load;
+    }
+
+    const { backup, assetStore } = await loadModules();
+    const store = makeStore(assetStore.AssetStore);
+    const password = 'strongpass';
+    const pack = (include) => backup.packBackup({ store, include, password, appVersion: '1.0.0' });
+    store.updateSettings({ autoLaunch: false });
+    const disabledBackup = pack(['settings']);
+    store.updateSettings({ autoLaunch: true });
+    const enabledBackup = pack(['settings']);
+    const assets = pack(['assets']);
+
+    const handlers = new Map();
+    const applyAutoLaunch = vi.fn();
+    registerStoreIpc({
+      handle: (name, handler) => handlers.set(name, handler),
+      store,
+      logger: { info() {}, warn() {} },
+      isMainWindow: () => true,
+      mainWindowHwnd: () => 0,
+      logStore: { setTotalBytes() {} },
+      clampedLogTotalMb: (value) => value,
+      MB: 1024 * 1024,
+      applyZoom() {},
+      applyAutoLaunch,
+      rebuildTrayMenu() {},
+      publishTheme() {},
+      send() {},
+    });
+
+    const importBackup = (data) => handlers.get('backup:import')({ isDestroyed: () => false }, { data, password });
+    await expect(importBackup(disabledBackup)).resolves.toMatchObject({ ok: true, summary: { settings: true } });
+    expect(store.getSettings().autoLaunch).toBe(false);
+    expect(applyAutoLaunch).toHaveBeenNthCalledWith(1, false);
+    await expect(importBackup(enabledBackup)).resolves.toMatchObject({ ok: true, summary: { settings: true } });
+    expect(store.getSettings().autoLaunch).toBe(true);
+    expect(applyAutoLaunch).toHaveBeenNthCalledWith(2, true);
+    await expect(importBackup(assets)).resolves.toMatchObject({ ok: true, summary: { settings: false } });
+    expect(applyAutoLaunch).toHaveBeenCalledTimes(2);
   });
 
   it('错误口令与被篡改的字节流都被拒绝', async () => {
