@@ -222,12 +222,13 @@ export default {
 </script>
 
 <style scoped>
+/* 卡片内边距由 HomeView 的 .card-body 统一给（与其它组件对齐），
+   这里再加一层会让本卡片内容比相邻卡片多缩进 10px */
 .hw-aiu {
   height: 100%;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 12px 12px;
   overflow-y: auto;
   container-type: inline-size;
 }
@@ -253,13 +254,16 @@ export default {
 
 .aiu-m {
   background: var(--bg-app);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: var(--r-panel);
   padding: 8px 10px;
   min-width: 0;
 }
 
 .aiu-m b {
   display: block;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: calc(17px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
@@ -269,7 +273,7 @@ export default {
 .m-lab {
   display: block;
   margin-top: 1px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -277,7 +281,7 @@ export default {
 .m-sub {
   display: block;
   margin-top: 2px;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   line-height: 1.35;
   color: var(--text-2);
   white-space: normal;
@@ -341,7 +345,8 @@ export default {
   display: flex;
   gap: 2px;
   background: var(--bg-app);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: var(--r-ctl);
   padding: 2px;
   flex: none;
 }
@@ -352,7 +357,7 @@ export default {
   display: flex;
   align-items: stretch;
   gap: 4px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
 }
 
 .aiu-col {
@@ -400,7 +405,7 @@ export default {
   height: 16px;
   display: flex;
   gap: 4px;
-  font-size: calc(9.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -416,21 +421,23 @@ export default {
 }
 
 .aiu-chip {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
   font-size: calc(11px * var(--fs-scale));
   padding: 2px 10px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   cursor: pointer;
   white-space: nowrap;
   flex: none;
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 
 .aiu-chip.on {
   background: var(--bg-panel);
   color: var(--text);
-  border: 1px solid var(--border);
+  border-color: color-mix(in srgb, var(--border) 85%, transparent);
 }
 
 .empty-tip {

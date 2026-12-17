@@ -281,22 +281,23 @@ export default {
   text-align: center;
   font-weight: 600;
   border-radius: 3px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   line-height: 16px;
 }
 .log-level.lv-error {
-  color: #f56c6c;
-  background: rgba(245, 108, 108, 0.14);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
 }
 .log-level.lv-warn {
-  color: #e6a23c;
-  background: rgba(230, 162, 60, 0.14);
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
 }
 .log-level.lv-info {
   color: var(--text-2);
-  background: rgba(128, 128, 128, 0.14);
+  background: color-mix(in srgb, var(--text-3) 14%, transparent);
 }
 .log-meta {
   color: var(--text-3);
+  font-family: var(--font-mono);
 }
 </style>

@@ -31,6 +31,7 @@ function mockSettings() {
     bgPreset: '',
     bgCustom: '',
     accentColor: '',
+    accentCustom: '',
     bgImage: '',
     fontSize: 'normal',
     uiOpacity: 1,
@@ -219,6 +220,9 @@ const mockBridge = new Proxy({
       onSessionTabState() {
         return () => {};
       },
+      onSessionDockStart() {
+        return () => {};
+      },
       onSessionDockClear() {
         return () => {};
       },
@@ -256,6 +260,9 @@ const mockBridge = new Proxy({
         return { ok: false, code: 'NO_BRIDGE', message: t('msg.needElectron') };
       },
       async sshConnect() {
+        throw Object.assign(new Error(t('msg.previewSsh')), { code: 'NO_BRIDGE' });
+      },
+      async aiTargetConnect() {
         throw Object.assign(new Error(t('msg.previewSsh')), { code: 'NO_BRIDGE' });
       },
       async sshWrite() {
@@ -342,6 +349,9 @@ const mockBridge = new Proxy({
       async aiSetPermission() {
         return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
       },
+      async aiSetModel() {
+        return { ok: true };
+      },
       async aiHistory() {
         return { ok: true, running: false, permissionOverride: '', modelOverride: null, title: '', recordId: '', record: [] };
       },
@@ -419,6 +429,16 @@ const mockBridge = new Proxy({
       },
       async toggleMaximize() {
         return { ok: false, code: 'NO_BRIDGE' };
+      },
+      /** 浏览器预览没有真实窗口：状态恒为普通态，自绘标题栏照常渲染但按钮点了不会有效果 */
+      async windowState() {
+        return { ok: true, maximized: false, fullscreen: false, focused: true };
+      },
+      async closeWindow() {
+        return { ok: false, code: 'NO_BRIDGE' };
+      },
+      onWindowState() {
+        return () => {};
       },
       async appMinimize() {
         return { ok: false, code: 'NO_BRIDGE' };

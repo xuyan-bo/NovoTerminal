@@ -1,3 +1,4 @@
+const { isDeepStrictEqual } = require('node:util');
 const collectors = require('./monitor/collectors');
 const { PowerShellChannel } = require('./monitor/PowerShellChannel');
 const { exec, platformOf } = require('./exec');
@@ -57,8 +58,8 @@ class HomeAssetMonitor {
     this.intervalMs = DEFAULT_INTERVAL_MS;
   }
 
-  /** assets 为空数组即全部停掉；已有资产只更新间隔与名称，不重建连接。 */
-  setConfig({ assets, intervalSec } = {}) {
+  /** assets 为空数组即全部停掉；连接参数变更或手动重试失败项时重建连接。 */
+  setConfig({ assets, intervalSec, refresh = false } = {}) {
     this.intervalMs = intervalMsOf(intervalSec, this.intervalMs);
     const wanted = new Map();
     for (const item of Array.isArray(assets) ? assets : []) {
@@ -73,17 +74,7 @@ class HomeAssetMonitor {
     }
     for (const item of wanted.values()) {
       const existing = this.runners.get(item.assetId);
-      if (existing) {
-        existing.name = item.name || existing.name;
-        if (existing.intervalMs !== this.intervalMs) {
-          existing.intervalMs = this.intervalMs;
-          this.resetTimer(existing);
-        }
-        continue;
-      }
-      const runner = {
-        assetId: item.assetId,
-        name: item.name || item.host,
+      const connection = {
         host: item.host,
         port: Number(item.port) || 22,
         username: item.username || '',
@@ -91,7 +82,23 @@ class HomeAssetMonitor {
         privateKey: item.privateKey || '',
         passphrase: item.passphrase || '',
         advanced: item.advanced || null,
-        charset: (item.advanced && item.advanced.charset) || 'UTF-8',
+        charset: item.advanced?.charset || 'UTF-8',
+      };
+      const sameConnection = existing && Object.entries(connection).every(([key, value]) => isDeepStrictEqual(existing[key], value));
+      if (sameConnection && (!refresh || existing.status !== 'fail')) {
+        existing.name = item.name || item.host;
+        if (existing.intervalMs !== this.intervalMs) {
+          existing.intervalMs = this.intervalMs;
+          if (existing.status === 'ok') this.resetTimer(existing);
+        }
+        if (refresh && existing.status === 'ok') this.pollOnce(existing).catch(() => {});
+        continue;
+      }
+      if (existing) this.stopRunner(existing);
+      const runner = {
+        ...connection,
+        assetId: item.assetId,
+        name: item.name || item.host,
         status: 'connecting',
         error: '',
         intervalMs: this.intervalMs,
@@ -107,9 +114,10 @@ class HomeAssetMonitor {
         failures: 0,
         autoRetries: 0,
         stopRequested: false,
+        aiSamples: sameConnection ? existing.aiSamples : undefined,
       };
       this.runners.set(item.assetId, runner);
-      this.startRunner(runner).catch(() => {});
+      this.startRunner(runner, !sameConnection).catch(() => {});
     }
     return this.states();
   }
@@ -138,7 +146,7 @@ class HomeAssetMonitor {
     }));
   }
 
-  emitState(runner) {
+  emitState(runner, resetSamples = false) {
     this.send('home:monitor', {
       type: 'state',
       assetId: runner.assetId,
@@ -147,6 +155,7 @@ class HomeAssetMonitor {
       port: runner.port,
       status: runner.status,
       error: runner.error,
+      resetSamples,
     });
   }
 
@@ -154,13 +163,24 @@ class HomeAssetMonitor {
     if (!snapshot) return;
     snapshot.platform = runner.platform;
     snapshot.ts = Date.now();
+    const series = runner.aiSamples || (runner.aiSamples = []);
+    const values = {};
+    if (Number.isFinite(snapshot.cpu?.overall)) values.cpuPercent = snapshot.cpu.overall;
+    if (Number.isFinite(snapshot.mem?.usedGB)) values.memoryUsedGB = snapshot.mem.usedGB;
+    if (Number.isFinite(snapshot.mem?.totalGB)) values.memoryTotalGB = snapshot.mem.totalGB;
+    if (Object.keys(values).length) series.push({ ts: snapshot.ts, values });
+    if (series.length > 120) series.shift();
     this.send('home:monitor', { type: 'snapshot', assetId: runner.assetId, snapshot });
   }
 
-  async startRunner(runner) {
+  metrics(assetId) {
+    return this.runners.get(assetId)?.aiSamples || [];
+  }
+
+  async startRunner(runner, resetSamples = false) {
     runner.status = 'connecting';
     runner.error = '';
-    this.emitState(runner);
+    this.emitState(runner, resetSamples);
     try {
       const conn = createSshConnection({
         host: runner.host,
@@ -184,8 +204,10 @@ class HomeAssetMonitor {
         if (runner.status === 'ok') this.markFail(runner, err || monitorError('SSH_ENDED', 'SSH connection closed'));
       });
       runner.client = await conn.ready;
+      if (runner.stopRequested) return;
 
       const info = await platformOf(runner, PROBE_TIMEOUT_MS);
+      if (runner.stopRequested) return;
       const collector = collectors[info.platform];
       if (!collector) {
         throw monitorError('SSH_MONITOR_PLATFORM', info.uname ? 'unsupported platform' : 'platform probe inconclusive');
@@ -201,6 +223,7 @@ class HomeAssetMonitor {
         const seeded = collector.parsePoll(seed.stdout, null);
         if (seeded) runner.state = seeded.prev;
         await new Promise((resolve) => setTimeout(resolve, SEED_GAP_MS));
+        if (runner.stopRequested) return;
         const out = await exec(runner.client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
         snapshot = this.applyPoll(runner, out.stdout);
       }
@@ -311,6 +334,7 @@ class HomeAssetMonitor {
   }
 
   handleFailure(runner, error) {
+    if (runner.stopRequested) return;
     runner.failures += 1;
     const meta = {
       assetId: runner.assetId,
@@ -328,6 +352,7 @@ class HomeAssetMonitor {
   }
 
   markFail(runner, error) {
+    if (runner.stopRequested) return;
     if (runner.status === 'fail' && runner.error) return;
     runner.status = 'fail';
     runner.error = (error && error.code ? error.code + ' · ' : '') + ((error && error.message) || 'connection failed');

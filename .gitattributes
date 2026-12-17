@@ -1,0 +1,11 @@
+# 统一文本文件为 LF，避免 Windows 上 core.autocrlf 造成的「内容未变却显示已修改」假阳性
+* text=auto eol=lf
+
+# 二进制资源保持原样，不做换行转换
+*.png binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary

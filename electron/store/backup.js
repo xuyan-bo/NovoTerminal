@@ -11,12 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { normalize: normalizeAi } = require('../ai/aiSettings');
-const {
-  LOG_TOTAL_DEFAULT_MB,
-  LOG_TOTAL_MIN_MB,
-  LOG_TOTAL_MAX_MB,
-} = require('./assetStore');
+const { cleanSettings } = require('./assetStore');
 
 /** 包格式标识（同时作为 GCM 的 AAD，被认证，防止换头） */
 const MAGIC = Buffer.from('NTBK1', 'ascii');
@@ -52,11 +47,15 @@ const RESTORE_SETTINGS_KEYS = [
   'bgPreset',
   'bgCustom',
   'accentColor',
+  'accentCustom',
   'fontSize',
   'uiOpacity',
   'terminalTheme',
   'logTotalMb',
+  'network',
   'ai',
+  'shortcuts',
+  'homeDashboard',
 ];
 
 function fail(code, message) {
@@ -323,10 +322,6 @@ function unpackBackup({ data, password }) {
   return { manifest, entries };
 }
 
-function clampLogTotalMb(v) {
-  return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
-}
-
 /**
  * 还原：只处理包里实际存在的类别。
  * 设置、资产与凭证为覆盖（dataPath 不动），AI 会话按文件叠加（同名覆盖、其余保留）。
@@ -347,12 +342,13 @@ function readEntryList(entry, label) {
   return text;
 }
 
-function restoreBackup({ store, entries }) {
+async function restoreBackup({ store, entries }) {
   const summary = { settings: false, assets: false, credentials: false, aiSessions: 0 };
   const byName = new Map(entries.map((e) => [e.name, e]));
   const assetsJson = readEntryList(byName.get(ASSETS_ENTRY), 'assets');
   const credentialsJson = readEntryList(byName.get(CREDENTIALS_ENTRY), 'credentials');
 
+  let settings;
   const settingsEntry = byName.get(SETTINGS_ENTRY);
   if (settingsEntry) {
     let incoming;
@@ -367,35 +363,75 @@ function restoreBackup({ store, entries }) {
         if (key in incoming) clean[key] = incoming[key];
       }
     }
-    if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
-    if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
-    if ('logTotalMb' in clean) clean.logTotalMb = clampLogTotalMb(clean.logTotalMb);
-    store.updateSettings(clean);
-    summary.settings = true;
+    // 备份包是外部文件：设置字段与设置页保存走同一道清洗，脏值不能绕过边界直接落库
+    // homeDashboard 只放布局与资产 id，渲染端 loadDashboard 会逐字段归一，
+    // 这里直接透传，避免主进程再维护一份网格规则
+    settings = cleanSettings(clean);
   }
 
-  // 凭证先落库：资产里的 credentialId 只有在不换主键的前提下才还指得上
-  if (credentialsJson !== null) {
-    store.importCredentials(credentialsJson);
-    summary.credentials = true;
+  const dataDir = fs.realpathSync(store.dataDir());
+  const aiRoot = path.join(dataDir, AI_DIR);
+  const aiEntries = [...byName.values()].filter((entry) => entry.name.startsWith(AI_PREFIX));
+  let staging;
+  const staged = [];
+  const applied = [];
+  try {
+    for (const entry of aiEntries) {
+      const parts = entry.name.slice(AI_PREFIX.length).split('/');
+      if (parts.some((part) => !part || part === '.' || part === '..' || /[\\:\0]/.test(part))) continue;
+      const dest = path.join(aiRoot, ...parts);
+      let dir = dataDir;
+      for (const part of [AI_DIR, ...parts.slice(0, -1)]) {
+        dir = path.join(dir, part);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+        if (fs.realpathSync(dir) !== dir || !fs.statSync(dir).isDirectory()) {
+          throw fail('BACKUP_BAD_FORMAT', 'invalid AI session directory');
+        }
+      }
+      const current = fs.lstatSync(dest, { throwIfNoEntry: false });
+      if (current && !current.isFile()) throw fail('BACKUP_BAD_FORMAT', 'invalid AI session file');
+      staging ||= fs.mkdtempSync(path.join(dataDir, '.restore-'));
+      const next = path.join(staging, String(staged.length));
+      const previous = current ? next + '.bak' : null;
+      if (previous) fs.copyFileSync(dest, previous);
+      fs.writeFileSync(next, entry.data);
+      staged.push({ dest, next, previous });
+    }
+    for (const item of staged) {
+      fs.renameSync(item.next, item.dest);
+      applied.push(item);
+    }
+    if (settingsEntry || assetsJson !== null || credentialsJson !== null) {
+      await store.restoreData({ settings, assets: assetsJson, credentials: credentialsJson });
+    }
+  } catch (error) {
+    const rollbackErrors = [];
+    for (const { dest, previous } of applied.reverse()) {
+      try {
+        if (previous) fs.renameSync(previous, dest);
+        else fs.unlinkSync(dest);
+      } catch (rollbackError) {
+        rollbackErrors.push(rollbackError);
+      }
+    }
+    if (rollbackErrors.length) {
+      store.logEvent('error', 'backup rollback incomplete', { staging, count: rollbackErrors.length });
+      staging = null;
+      throw Object.assign(new AggregateError([error, ...rollbackErrors], 'backup rollback incomplete'), {
+        code: 'BACKUP_ROLLBACK',
+      });
+    }
+    throw error;
+  } finally {
+    if (staging) {
+      try { fs.rmSync(staging, { recursive: true, force: true }); }
+      catch (error) { store.logEvent('warn', 'backup staging cleanup failed', { code: error.code }); }
+    }
   }
-
-  if (assetsJson !== null) {
-    store.importGroups(assetsJson);
-    summary.assets = true;
-  }
-
-  const aiRoot = path.join(store.dataDir(), AI_DIR);
-  for (const e of entries) {
-    if (!e.name.startsWith(AI_PREFIX)) continue;
-    const parts = e.name.slice(AI_PREFIX.length).split('/');
-    // 拒绝空段与上跳，避免条目名把文件写到目录之外
-    if (!parts.length || parts.some((p) => !p || p === '.' || p === '..')) continue;
-    const dest = path.join(aiRoot, ...parts);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, e.data);
-    summary.aiSessions += 1;
-  }
+  summary.settings = !!settingsEntry;
+  summary.credentials = credentialsJson !== null;
+  summary.assets = assetsJson !== null;
+  summary.aiSessions = applied.length;
   return summary;
 }
 

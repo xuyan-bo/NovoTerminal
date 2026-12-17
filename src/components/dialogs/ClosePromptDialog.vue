@@ -87,11 +87,3 @@ export default {
   margin-left: 2px;
 }
 </style>
-<style>
-.close-prompt-dialog .el-dialog__body {
-  padding: 16px 20px;
-}
-.close-prompt-dialog .el-dialog__footer {
-  padding: 10px 20px 14px;
-}
-</style>

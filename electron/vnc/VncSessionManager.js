@@ -11,6 +11,10 @@ const ADVANCED_VNC_DEFAULTS = {
   clipboard: true,
 };
 
+/**
+ * VNC 高级项只有画质、缩放、剪贴板这类显示参数，坏值回落默认不会改变连接语义，
+ * 因此这里是宽松版本（与 electron/main.js 同策略），不像 SSH/Telnet 那样抛配置错误。
+ */
 function resolveAdvanced(saved) {
   const base = { ...ADVANCED_VNC_DEFAULTS };
   if (!saved || typeof saved !== 'object') return base;
@@ -190,7 +194,7 @@ class VncSessionManager {
   }
 
   destroyAll() {
-    for (const [sessionId, s] of this.sessions) {
+    for (const s of this.sessions.values()) {
       try {
         s.proxy.stop();
       } catch (_) {}

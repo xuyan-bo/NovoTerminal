@@ -409,7 +409,11 @@ export function advancedKey(methodId) {
   return Object.prototype.hasOwnProperty.call(ADVANCED_DEFAULTS, id) ? id : '';
 }
 
-/** Merge saved advanced over defaults; blank strings / null fall back to default */
+/**
+ * 渲染端的宽松版本：只用来渲染高级参数表单与预览，空白/非法值静默回落默认值。
+ * 建连时主进程会用 electron/ssh|telnet/connection.js 的严格版本再校验一次，那里类型不符会
+ * 直接抛 SSH_CONFIG / TELNET_CONFIG——两边宽严不同是故意的，别为了「一致」把这里改成抛错。
+ */
 export function resolveAdvanced(methodId, saved) {
   const key = advancedKey(methodId);
   const base = { ...(ADVANCED_DEFAULTS[key] || {}) };
@@ -588,6 +592,8 @@ export const AI_PERMISSIONS = [
 export const AI_DEFAULTS = {
   enabled: true,
   permission: 'auto',
+  // 用户级审批规则：由「始终允许」沉淀，判定时叠加在内置默认规则与三档级别之上
+  permissionRules: [],
   readScreen: true,
   commandTimeoutSec: 300,
   maxTurns: 80,
@@ -607,13 +613,13 @@ export const AI_LIMITS = {
   contextK: [64, 1024],
 };
 
-export const AI_CONTEXT_DEFAULT_K = 128;
+export const AI_CONTEXT_DEFAULT_K = 256;
 
 /**
  * 主流模型的窗口初值（k token），只用于新增、拉取和旧记录缺字段时的预填：
  * 一旦保存就写成明确数字，界面显示的量即生效的量。
  * 这份表必须与 `electron/ai/aiSettings.js` 的 `CONTEXT_PRESETS` 一致——那边用它补旧记录缺的
- * contextTokens，两处不同步就会出现「界面显示 1000k、引擎按 128k 预算」。改一处必须改两处。
+ * contextTokens，改一处必须改两处。
  */
 export const AI_CONTEXT_PRESETS = [
   ['gpt-4.1', 1000],
@@ -665,6 +671,29 @@ export const AI_SEARCH_FRESHNESS = [
   { id: 'week' },
   { id: 'month' },
   { id: 'year' },
+];
+
+/**
+ * 审批规则的可编辑口径：action、effect 与条数上限必须与 electron/ai/aiPermission.js 的
+ * 判定动作、EFFECTS、MAX_RULES 一致；改一处必须改两处。
+ */
+export const AI_RULE_ACTIONS = ['shell', 'read', 'edit', 'transfer', 'websearch', 'webfetch', '*'];
+export const AI_RULE_EFFECTS = ['allow', 'ask', 'deny'];
+export const AI_RULE_MAX = 300;
+
+/**
+ * 内置默认规则只读展示用，必须与 electron/ai/aiPermission.js 的 DEFAULT_RULES 保持一致，
+ * 顺序与内容都不能只改一边。
+ */
+export const AI_DEFAULT_PERMISSION_RULES = [
+  { action: 'read', resource: '*.env', effect: 'ask' },
+  { action: 'read', resource: '*.env.*', effect: 'ask' },
+  { action: 'read', resource: '*.env.example', effect: 'allow' },
+  { action: 'read', resource: '*id_rsa*', effect: 'ask' },
+  { action: 'read', resource: '*id_ed25519*', effect: 'ask' },
+  { action: 'read', resource: '*.pem', effect: 'ask' },
+  { action: 'read', resource: '*.key', effect: 'ask' },
+  { action: 'read', resource: '*credentials*', effect: 'ask' },
 ];
 
 /** Element async-validator: required with i18n at validate time */

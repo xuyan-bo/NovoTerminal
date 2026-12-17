@@ -267,7 +267,7 @@ function normalizeHex(v) {
   width: 120px;
 }
 .hex-input :deep(.el-input__inner) {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   text-transform: uppercase;
 }
 </style>

@@ -35,6 +35,12 @@
           </div>
         </el-tooltip>
       </el-form-item>
+      <el-form-item :label="$t('asset.aiAccess')" prop="aiAccess">
+        <el-radio-group v-model="form.aiAccess">
+          <el-radio value="allow">{{ $t('asset.aiAllow') }}</el-radio>
+          <el-radio value="deny">{{ $t('asset.aiDeny') }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
       <el-form-item :label="$t('asset.name')" prop="name">
         <el-input v-model="form.name" :placeholder="$t('asset.namePh')" maxlength="128" clearable />
       </el-form-item>
@@ -117,7 +123,6 @@
     </el-form>
 
     <template #footer>
-      <span style="float:left;color:var(--text-3);font-size: calc(11px * var(--fs-scale));line-height:28px" v-if="!isView">{{ summary }}</span>
       <el-button @click="visible = false">
         {{ isView ? $t('settings.close') : $t('settings.cancel') }}
       </el-button>
@@ -141,7 +146,7 @@ import {
   openMethodAuth,
 } from '../../store';
 import { ASSET_ICONS, assetIcon } from '../../constants';
-import { getProtocol, protocolLabel } from '../../protocols';
+import { getProtocol } from '../../protocols';
 import { cascaderOptions, folderIdPath } from '../../lib/assetTree';
 import { t } from '../../i18n';
 import MethodConfig from '../common/MethodConfig.vue';
@@ -207,6 +212,7 @@ export default {
         path: [],
         host: '',
         note: '',
+        aiAccess: '',
         auth: emptyMainAuth(),
       },
       cascaderProps: {
@@ -246,6 +252,16 @@ export default {
             validator(rule, value, cb) {
               if (!Array.isArray(value) || !value.length) cb(new Error(t('msg.groupSelect')));
               else cb();
+            },
+            trigger: 'change',
+          },
+        ],
+        aiAccess: [
+          {
+            required: true,
+            validator(rule, value, cb) {
+              if (value === 'allow' || value === 'deny') cb();
+              else cb(new Error(t('asset.aiAccessRequired')));
             },
             trigger: 'change',
           },
@@ -367,12 +383,6 @@ export default {
       const hit = this.credentials.find((c) => c.id === this.form.auth.credentialId);
       return hit ? hit.kind : '';
     },
-    summary() {
-      const on = Object.keys(this.draft).map((id) => `${protocolLabel(id)}:${this.draft[id].port}`);
-      return `${this.iconName(this.form.icon)} · ${this.form.host || '?'} · ${
-        on.join(' | ') || t('asset.notEnabled')
-      }`;
-    },
     methodAdvancedResult() {
       return store.methodAdvancedResult;
     },
@@ -403,10 +413,6 @@ export default {
     },
   },
   methods: {
-    iconName(id) {
-      const hit = this.icons.find((ic) => ic.id === id);
-      return hit ? t(hit.nameKey) : '';
-    },
     iconSvg(id) {
       return assetIcon(id);
     },
@@ -520,6 +526,7 @@ export default {
           path: folderIdPath(this.groups, hit.group.id),
           host: a.host,
           note: a.note || '',
+          aiAccess: a.aiAccess === 'allow' ? 'allow' : 'deny',
           // auth 必须跟着这次整体赋值一起进 form，避免表单草稿与打开时的快照脱节
           auth: {
             mode: auth.mode || 'none',
@@ -544,6 +551,7 @@ export default {
           path: fallbackGid ? folderIdPath(this.groups, fallbackGid) : [],
           host: '',
           note: '',
+          aiAccess: '',
           auth: emptyMainAuth(),
         };
         this.draft = {};
@@ -662,6 +670,7 @@ export default {
             host: normalizeHost(this.form.host),
             auth: { ...this.form.auth },
             note: this.form.note,
+            aiAccess: this.form.aiAccess,
             methods,
             gid: this.form.gid,
           });
@@ -705,9 +714,10 @@ export default {
   vertical-align: top;
   margin-right: 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 .icon-cell .slot {
   line-height: 0;
@@ -736,6 +746,7 @@ export default {
 }
 .icon-cell:hover:not(.disabled) {
   background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .icon-cell.on {
   border-color: var(--accent);
@@ -787,11 +798,11 @@ export default {
   padding: 0 8px;
   border: none;
   background: transparent;
-  color: var(--text-2, #9aa7b8);
+  color: var(--text-2);
   cursor: pointer;
 }
 .pass-reveal-btn:hover:not(:disabled) {
-  color: var(--accent, #409eff);
+  color: var(--accent);
 }
 .pass-reveal-btn:disabled {
   opacity: 0.5;

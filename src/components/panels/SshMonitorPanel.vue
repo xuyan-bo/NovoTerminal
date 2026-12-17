@@ -483,21 +483,21 @@ export default {
   height: 100%;
   width: 100%;
   min-width: 280px;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   display: flex;
   flex-direction: column;
   background: var(--bg-app);
   color: var(--text);
   overflow: hidden;
 }
-.mono { font-family: Consolas, "Courier New", monospace; }
+.mono { font-family: var(--font-mono); }
 .panel-head {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg-panel);
 }
 .head-logo { color: var(--accent); }
@@ -512,7 +512,7 @@ export default {
   white-space: nowrap;
 }
 .refresh-set { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
-.refresh-label { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
+.refresh-label { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; }
 /* small + controls-position=right 的左右内边距各 31px，留够两位数的文字区 */
 .refresh-set :deep(.el-input-number--small) { width: 100px; }
 .panel-close {
@@ -523,7 +523,7 @@ export default {
   cursor: pointer;
   width: 22px;
   height: 22px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   font-size: calc(14px * var(--fs-scale));
   line-height: 1;
 }
@@ -548,8 +548,8 @@ export default {
   flex: 0 0 auto;
   position: relative;
   background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   padding: 10px 12px;
 }
 .card-mask {
@@ -559,7 +559,7 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
+  border-radius: var(--r-panel);
   background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
   color: var(--accent);
   font-size: calc(20px * var(--fs-scale));
@@ -570,26 +570,26 @@ export default {
 .sec-head { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
 .sec-icon { color: var(--accent); font-size: calc(14px * var(--fs-scale)); }
 .sec-name { font-size: calc(13px * var(--fs-scale)); font-weight: 700; letter-spacing: .5px; }
-.sec-note { font-size: calc(10.5px * var(--fs-scale)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sec-note { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sec-badge {
   margin-left: auto;
   flex: 0 0 auto;
   font-size: calc(11px * var(--fs-scale));
   color: var(--accent);
   background: var(--accent-soft);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: 2px 9px;
   white-space: nowrap;
 }
 
 .sys-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-bottom: 8px; }
-.os-badge { font-size: calc(10.5px * var(--fs-scale)); font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 1px 7px; }
-.sys-main { font-size: calc(11.5px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.os-badge { font-size: calc(11px * var(--fs-scale)); font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-ctl); padding: 1px 7px; }
+.sys-main { font-size: calc(12px * var(--fs-scale)); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sys-grid { display: grid; grid-template-columns: 1fr; gap: 4px; }
-.sys-kv { display: flex; justify-content: space-between; gap: 8px; font-size: calc(11px * var(--fs-scale)); border-bottom: 1px dashed var(--border); padding-bottom: 3px; min-width: 0; }
+.sys-kv { display: flex; justify-content: space-between; gap: 8px; font-size: calc(11px * var(--fs-scale)); border-bottom: 1px dashed color-mix(in srgb, var(--border) 75%, transparent); padding-bottom: 3px; min-width: 0; }
 .sys-kv .k { color: var(--text-3); flex: 0 0 auto; }
 .sys-kv .v {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -599,7 +599,7 @@ export default {
 .sys-kv .v.up { color: var(--success); }
 
 .chart { width: 100%; min-height: 0; }
-.spark-wrap { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 4px; }
+.spark-wrap { margin-top: 8px; border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent); padding-top: 4px; }
 
 .mem-flex { display: flex; align-items: center; gap: 10px; }
 .mem-legend { flex: 1; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
@@ -607,28 +607,28 @@ export default {
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
 .mem-item .lbl { color: var(--text-2); width: 36px; flex: 0 0 auto; }
 .mem-item .val { color: var(--text); font-size: calc(12px * var(--fs-scale)); }
-.mem-item .pct { margin-left: 3px; color: var(--text-3); font-size: calc(10px * var(--fs-scale)); }
+.mem-item .pct { margin-left: 3px; color: var(--text-3); font-size: calc(11px * var(--fs-scale)); }
 .mem-donut { width: 118px; height: 118px; flex: 0 0 auto; }
 .disk-list { display: flex; flex-direction: column; gap: 8px; }
 .disk-row {
   display: flex; align-items: stretch; gap: 8px;
-  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent); border-radius: var(--r-panel); padding: 8px 10px;
   background: var(--bg-panel);
   min-width: 0;
 }
 .disk-main { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .disk-id { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .disk-mount { font-size: calc(12px * var(--fs-scale)); font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.disk-fs { font-size: calc(9.5px * var(--fs-scale)); color: var(--accent); background: var(--accent-soft); border-radius: 3px; padding: 1px 4px; flex: 0 0 auto; white-space: nowrap; }
-.io-line { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-2); font-family: Consolas, monospace; min-width: 0; white-space: nowrap; }
+.disk-fs { font-size: calc(11px * var(--fs-scale)); color: var(--accent); background: var(--accent-soft); border-radius: var(--r-ctl); padding: 1px 4px; flex: 0 0 auto; white-space: nowrap; }
+.io-line { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-2); font-family: var(--font-mono); min-width: 0; white-space: nowrap; }
 .io-line > span { flex: 0 0 auto; }
 .io-line b { color: var(--text); font-size: calc(12px * var(--fs-scale)); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .disk-side { flex: 0 0 auto; min-width: 80px; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 2px; }
-.disk-pct { font-size: calc(15px * var(--fs-scale)); font-weight: 600; color: var(--text); line-height: 1.1; white-space: nowrap; }
+.disk-pct { font-size: calc(15px * var(--fs-scale)); font-weight: 600; color: var(--text); line-height: 1.1; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .disk-cap { font-size: calc(11px * var(--fs-scale)); color: var(--text-2); line-height: 1.2; white-space: nowrap; }
 .disk-tank {
   width: 22px; flex: 0 0 auto; align-self: stretch; min-height: 46px;
-  border: 1px solid var(--border); border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent); border-radius: var(--r-ctl);
   position: relative; overflow: hidden; background: var(--bg-app);
 }
 .disk-tank .fill {

@@ -236,7 +236,7 @@ export default {
     let transferred = 0;
     let childSpeed = 0;
     let hasRun = false;
-    let anyErr = false;
+    let anyErr = !!parent.error;
     let anyPause = false;
     let anyCancel = false;
     let doneCount = 0;
@@ -268,9 +268,9 @@ export default {
         if (!(c.status === 'done' || c.status === 'error' || c.status === 'canceled')) settledChildren = false;
       }
     });
-    const settled = fileCount > 0 && settledChildren;
+    const settled = scanDone && settledChildren;
     // While the scan is still running the totals are partial, so never report completion.
-    const complete = parent.isFolder && scanDone === false ? false : settled || !fileCount;
+    const complete = settled;
     // 文件夹速率取这段时间窗口内的总吞吐，不依赖子文件恰好落在主进程的采样点上——小文件几十毫秒
     // 就完成了，子行 speed 常为 0，只有按已完成字节增量算，父级才会稳定显示速率。
     const now = Date.now();
@@ -288,7 +288,7 @@ export default {
     parent.transferred = transferred;
     parent.fileCount = fileCount;
     parent.doneCount = doneCount;
-    parent.percent = size > 0 ? Math.min(100, Math.round((transferred / size) * 100)) : complete ? 100 : 0;
+    parent.percent = size > 0 ? Math.min(100, Math.round((transferred / size) * 100)) : complete && !anyErr ? 100 : 0;
     parent.sizeText = formatSize(size);
     parent.speedText = speed > 0 ? `${formatSize(speed)}/s` : '—';
     parent._agg = { speed, hasRun, anyErr, anyPause, anyCancel, settled };
@@ -308,7 +308,11 @@ export default {
       (row.children || []).forEach((c) => {
         if (c && (c.isDir || c.isFolder)) visit(c, false);
       });
-      if (row.isFolder || row.isDir) this.recalcFolder(row, isRoot ? scanDone : true, isRoot ? paused : false);
+      if (row.isFolder || row.isDir) {
+        const dirs = state?.dirs;
+        const scanned = isRoot ? scanDone : !dirs || !!row.error || dirs.get(row.taskId)?.done === true;
+        this.recalcFolder(row, scanned, isRoot && paused);
+      }
     };
     if (root) visit(root, true);
     // 整棵文件夹树跑完后按当前显示的目录原地刷新一次：不跳转，也不逐个文件刷新
@@ -425,8 +429,7 @@ export default {
       if (!s.alive || !s.pendingAdd.length) return;
       const adding = s.pendingAdd;
       s.pendingAdd = [];
-      // 已在缓冲期就完成并被 prune 的行不再入表
-      const fresh = adding.filter((r) => !r._doneNoted && !this.isTaskFinished(r));
+      const fresh = adding.filter((r) => r.status !== 'done' && r.status !== 'canceled');
       if (fresh.length) s.tasks.unshift(...fresh);
     }, PROGRESS_FLUSH_MS);
   },
@@ -685,9 +688,8 @@ export default {
         this.collapseFolder(task.taskId);
         this.forgetFolderTree(s, task.taskId);
         if (ids.length) {
-          // Cancelling a subtree must not serialize one round trip per file
-          if (api.sftpCancelBatch) unwrap(await api.sftpCancelBatch(ids));
-          else for (const id of ids) { try { unwrap(await api.sftpCancel(id)); } catch (_) {} }
+          const result = unwrap(await api.sftpCancelBatch(ids));
+          if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
         }
         await this.refreshListsAfterTaskRemove(s, task);
         this.syncTasks(s);
@@ -695,8 +697,12 @@ export default {
       }
       const wasUnfinished = unfinished(task);
       // 半截目标文件由主进程在取消时一并删除，渲染端不再重复删一次
-      if (task.xferId) this.ignoreXfer(s, [task.xferId]);
-      if (task.xferId) unwrap(await api.sftpCancel(task.xferId));
+      const id = task.xferId || task.taskId;
+      if (task.xferId || !task.rootId) {
+        this.ignoreXfer(s, [id]);
+        const result = unwrap(await api.sftpCancel(id));
+        if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
+      }
       if (task.rootId) {
         // 子行不在 s.tasks 里：还没提交给主进程的行只能靠摘出树来阻止扫描循环继续上传
         this.dropChildRow(s, task);
@@ -704,9 +710,7 @@ export default {
         this.syncTasks(s);
         return;
       }
-      if (!task.xferId) this.ignoreXfer(s, [task.taskId]);
-      if (!task.xferId) unwrap(await api.sftpCancel(task.taskId));
-      s.standaloneById.delete(task.xferId || task.taskId);
+      s.standaloneById.delete(id);
       s.pendingDone.delete(task);
       if (s.pendingAdd.length) s.pendingAdd = s.pendingAdd.filter((r) => r !== task);
       s.tasks = s.tasks.filter((x) => x.taskId !== task.taskId);

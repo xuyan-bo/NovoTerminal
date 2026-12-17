@@ -27,10 +27,22 @@
       >
         <div class="card-head" @mousedown="onMoveDown($event, w)">
           <el-icon v-if="editing" class="grip"><Rank /></el-icon>
+          <el-icon class="card-ico"><component :is="WIDGETS[w.id].icon" /></el-icon>
           <h3>{{ $t(WIDGETS[w.id].titleKey) }}</h3>
           <span class="sp"></span>
+          <el-tooltip v-if="w.id === 'monitor'" :content="$t('home.w.refreshAll')" placement="top">
+            <button
+              type="button"
+              class="hd-card-action"
+              :aria-label="$t('home.w.refreshAll')"
+              :disabled="!hasMonitorAssets"
+              @click="$refs.monitorWidgets?.[0]?.applyConfig(true)"
+            >
+              <el-icon><Refresh /></el-icon>
+            </button>
+          </el-tooltip>
           <el-tooltip v-if="WIDGETS[w.id].ssh" :content="$t('home.w.configure')" placement="top">
-            <button type="button" class="hd-gear" @click="openCfg(w.id)">
+            <button type="button" class="hd-card-action" @click="openCfg(w.id)">
               <el-icon><Setting /></el-icon>
             </button>
           </el-tooltip>
@@ -38,7 +50,9 @@
             <el-icon><Close /></el-icon>
           </button>
         </div>
-        <div class="card-body"><component :is="WIDGETS[w.id].comp" v-bind="widgetAttrs(w)" /></div>
+        <div class="card-body">
+          <component :is="WIDGETS[w.id].comp" :ref="w.id === 'monitor' ? 'monitorWidgets' : undefined" v-bind="widgetAttrs(w)" />
+        </div>
         <div v-if="editing" class="resize-handle" :title="$t('home.dash.resize')" @mousedown="onResizeDown($event, w)">
           <el-icon><BottomRight /></el-icon>
         </div>
@@ -101,7 +115,7 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
-import { dashboard, saveDashboard } from '../../store';
+import { dashboard, monitoredAssets, saveDashboard } from '../../store';
 import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
 import { DASH_WIDGETS, DASH_GROUP_ORDER } from '../../lib/dashWidgets.js';
 import {
@@ -122,9 +136,10 @@ const WIDGET_COMPONENTS = {
   audit: defineAsyncComponent(() => import('../home/HomeAuditWidget.vue')),
 };
 
-const WIDGETS = Object.fromEntries(
+// 无原型的对象：备份还原进来的布局 id 可能是 constructor 之类，取 WIDGETS[id] 不该拿到 Object 本身
+const WIDGETS = Object.assign(Object.create(null), Object.fromEntries(
   Object.entries(DASH_WIDGETS).map(([id, def]) => [id, { ...def, comp: WIDGET_COMPONENTS[id] }])
-);
+));
 
 export default {
   name: 'HomeView',
@@ -155,6 +170,9 @@ export default {
   computed: {
     dashboard() {
       return dashboard;
+    },
+    hasMonitorAssets() {
+      return monitoredAssets().length > 0;
     },
     /** 渲染源：编辑期看草稿，平时看已保存布局 */
     layout() {
@@ -425,7 +443,7 @@ export default {
 .hd-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 24px 28px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -439,9 +457,10 @@ export default {
   gap: 8px;
   margin: 0 0 12px;
   padding: 6px 10px 6px 12px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   background: var(--bg-panel);
+  box-shadow: var(--shadow-1);
 }
 
 .dash-toolbar .sp {
@@ -507,34 +526,31 @@ export default {
 .hd-card {
   position: absolute;
   background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: none;
+  border-radius: var(--r-panel);
+  box-shadow: inset 0 0 0 1px var(--border);
   min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: box-shadow 0.15s;
+  transition: box-shadow var(--dur-2) var(--ease);
 }
 
-.hd-card:hover {
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
-}
-
-:global(html.theme-light) .hd-card:hover {
-  box-shadow: 0 2px 10px rgba(31, 41, 55, 0.1);
+.hd-card:focus-within {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 /* 编辑态才给位置做过渡：非编辑时窗口缩放不该让卡片追着跑 */
 .hd-grid.editing .hd-card {
-  border-style: dashed;
-  border-color: var(--accent);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
   transition: left 0.16s cubic-bezier(0.22, 0.61, 0.36, 1), top 0.16s cubic-bezier(0.22, 0.61, 0.36, 1),
     width 0.16s cubic-bezier(0.22, 0.61, 0.36, 1), height 0.16s cubic-bezier(0.22, 0.61, 0.36, 1),
-    box-shadow 0.15s;
+    box-shadow var(--dur-2) var(--ease);
 }
 
 .hd-card.is-held {
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--shadow-3), inset 0 0 0 1px var(--accent);
 }
 
 /* 落点占位：拖动时卡片跟手，真正的位置由这块虚线框表示 */
@@ -542,7 +558,7 @@ export default {
   position: absolute;
   z-index: 1;
   border: 1px dashed var(--accent);
-  border-radius: 10px;
+  border-radius: var(--r-panel);
   background: var(--accent-soft);
   pointer-events: none;
 }
@@ -559,67 +575,82 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px 8px;
-  border-bottom: 1px solid var(--bg-elevated);
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 42%, transparent);
   flex: 0 0 auto;
 }
 
 .card-head h3 {
-  font-size: calc(12px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   color: var(--text);
   font-weight: 600;
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 0;
+  min-width: 0;
 }
 
 .card-head .sp {
   flex: 1;
 }
 
-.hd-gear {
+.hd-card-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-panel);
+  border: none;
+  border-radius: var(--r-ctl);
+  background: transparent;
   color: var(--text-3);
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 0.15s, border-color 0.15s;
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
-.hd-gear:hover {
-  color: var(--accent);
-  border-color: var(--accent);
+.hd-card-action:enabled:is(:hover, :focus-visible) {
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  background: var(--accent-soft);
+}
+
+.hd-card-action:disabled {
+  color: var(--el-disabled-text-color);
+  cursor: not-allowed;
 }
 
 .del-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-panel);
+  border: none;
+  border-radius: var(--r-ctl);
+  background: transparent;
   color: var(--text-3);
   cursor: pointer;
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
-.del-btn:hover {
+.del-btn:is(:hover, :focus-visible) {
   color: var(--danger);
-  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
 .grip {
   color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.card-ico {
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  font-size: calc(14px * var(--fs-scale));
   flex-shrink: 0;
 }
 
@@ -642,7 +673,7 @@ export default {
 }
 
 .card-body {
-  padding: 12px 14px 14px;
+  padding: 14px 16px 16px;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -697,16 +728,17 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: none;
+  background: var(--bg-elevated);
+  border-radius: var(--r-panel);
   padding: 11px 13px;
   margin-bottom: 9px;
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: background var(--dur-1) var(--ease);
 }
 
 .cat-item:hover {
-  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .cat-item.placed {
@@ -716,14 +748,14 @@ export default {
 
 .cat-icon {
   flex-shrink: 0;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-elevated);
+  border: none;
+  border-radius: var(--r-ctl);
+  background: var(--bg-panel);
   color: var(--text-2);
   font-size: calc(15px * var(--fs-scale));
 }
@@ -738,7 +770,7 @@ export default {
 }
 
 .cat-name {
-  font-size: calc(12.5px * var(--fs-scale));
+  font-size: calc(13px * var(--fs-scale));
   font-weight: 600;
   color: var(--text);
   display: flex;

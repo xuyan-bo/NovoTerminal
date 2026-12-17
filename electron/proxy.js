@@ -1,0 +1,142 @@
+/**
+ * 应用级网络代理：唯一的出口配置。
+ *
+ * 自动更新、Release 列表、联网搜索、AI 联网下载全都用 Chromium 的 defaultSession 发请求，
+ * 所以代理只在 defaultSession 上设一次就覆盖全部入口——任何模块都不要自己再读代理配置，
+ * 否则会出现「更新走了代理、下载没走」这种三套行为。
+ *
+ * settings.network = { proxyMode: 'none' | 'system' | 'manual', proxyUrl, proxyBypass }
+ * - none   ：直连，谁都不问
+ * - system ：跟随操作系统代理（PAC/手动代理都认，梯子通常是这一档）
+ * - manual ：用 proxyUrl（支持 http:// 与 socks5://），proxyBypass 里是逗号分隔的例外
+ */
+
+const { isDeepStrictEqual } = require('node:util');
+
+const PROXY_MODES = ['none', 'system', 'manual'];
+/** 代理地址必须是带协议的主机[:端口]；不带协议会让 Chromium 猜错类型 */
+const PROXY_URL_RE = /^(https?|socks[45]?):\/\/[^\s/]+$/i;
+/** 测试连接打的是 204 探针：被墙的典型目标，能判断代理是否真的生效 */
+const TEST_URL = 'https://www.gstatic.com/generate_204';
+const TEST_TIMEOUT_MS = 8000;
+
+function normalizeNetwork(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const mode = PROXY_MODES.includes(src.proxyMode) ? src.proxyMode : 'system';
+  const url = String(src.proxyUrl == null ? '' : src.proxyUrl).trim().slice(0, 300);
+  const bypass = String(src.proxyBypass == null ? '' : src.proxyBypass).trim().slice(0, 600);
+  // 手动模式没有可用地址就等于把整个应用断网：退回系统代理，让用户在设置里改回来
+  if (mode === 'manual' && !PROXY_URL_RE.test(url)) return { proxyMode: 'system', proxyUrl: url, proxyBypass: bypass };
+  return { proxyMode: mode, proxyUrl: url, proxyBypass: bypass };
+}
+
+/** 把设置翻成 setProxy 的参数；config = 归一化后的 network */
+function setProxyConfig(network) {
+  const cfg = normalizeNetwork(network);
+  if (cfg.proxyMode === 'none') return { mode: 'direct' };
+  if (cfg.proxyMode === 'manual') {
+    return {
+      mode: 'fixed_servers',
+      proxyRules: cfg.proxyUrl,
+      // 例外地址留空时交给 Chromium 的内置本机/内网直连规则
+      proxyBypassRules: cfg.proxyBypass || undefined,
+    };
+  }
+  return { mode: 'system' };
+}
+
+/** 启动时与保存设置后都调这一个口子；旧连接要掐掉，否则 keep-alive 会继续走老路由 */
+async function applyProxy(network, previousNetwork) {
+  const config = setProxyConfig(network);
+  if (previousNetwork !== undefined && isDeepStrictEqual(config, setProxyConfig(previousNetwork))) return null;
+  const { session } = require('electron');
+  await session.defaultSession.setProxy(config);
+  try {
+    await session.defaultSession.closeAllConnections();
+  } catch (_) { /* 关闭失败不影响新连接按新配置建立 */ }
+  return { mode: config.mode };
+}
+
+let systemProxySession;
+
+/** 单独解析系统代理，避免读取应用当前保存的直连或手动配置。 */
+async function systemProxyText(url = 'https://github.com') {
+  try {
+    const { session } = require('electron');
+    systemProxySession ??= (async () => {
+      const part = session.fromPartition('novo-system-proxy-status', { cache: false });
+      await part.setProxy(setProxyConfig({ proxyMode: 'system' }));
+      return part;
+    })().catch((error) => {
+      systemProxySession = undefined;
+      throw error;
+    });
+    const part = await systemProxySession;
+    const raw = await part.resolveProxy(url);
+    const rule = raw.split(';', 1)[0].trim();
+    if (rule === 'DIRECT') return '';
+    return rule.replace(/^PROXY\s+/i, '') || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * 用临时 partition 自己发一次请求，只关心状态码。
+ * session.fetch 走的就是这条 partition 的代理配置，行为与原来的 net.request 一致。
+ */
+async function requestStatus(target, partSession) {
+  try {
+    const res = await partSession.fetch(target, { signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
+    // 探针只要状态码，正文丢掉，避免占着连接
+    try { await res.body?.cancel(); } catch (_) { /* 已经读完就算了 */ }
+    return Number(res.status) || 0;
+  } catch (error) {
+    if (error && error.name === 'TimeoutError') {
+      throw Object.assign(new Error('timeout'), { code: 'AI_FETCH_TIMEOUT' });
+    }
+    throw error;
+  }
+}
+
+/**
+ * 给其他模块用的 fetch：走 defaultSession，因此自动跟随上面配好的代理。
+ * 主进程里的全局 fetch 是 Node 内置的 undici，不认 Chromium 的代理设置，
+ * 自带 fetch 的库（openai SDK 等）必须注入这个口子，否则会绕开代理走出第三条路。
+ */
+function appFetch(input, init) {
+  try {
+    const { session } = require('electron');
+    if (session && session.defaultSession && typeof session.defaultSession.fetch === 'function') {
+      return session.defaultSession.fetch(input, init);
+    }
+  } catch (_) { /* 非 Electron 环境（单测/脚本）退回全局 fetch */ }
+  return fetch(input, init);
+}
+
+/**
+ * 设置页的「测试连接」：临时 partition 上试，不改全局代理——
+ * 用户还没点保存，不能让测试把正在用的网络换掉。
+ */
+async function testProxy(network) {
+  const { session } = require('electron');
+  const config = setProxyConfig(network);
+  const part = session.fromPartition('novo-proxy-test', { cache: false });
+  try {
+    await part.setProxy(config);
+    const status = await requestStatus(TEST_URL, part);
+    return { ok: status >= 200 && status < 400, status };
+  } finally {
+    try {
+      await part.closeAllConnections();
+    } catch (_) { /* 忽略 */ }
+  }
+}
+
+module.exports = {
+  normalizeNetwork,
+  applyProxy,
+  appFetch,
+  systemProxyText,
+  testProxy,
+};

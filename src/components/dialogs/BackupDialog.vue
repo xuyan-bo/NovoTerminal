@@ -43,7 +43,7 @@
       <div class="bk-label">{{ $t('backup.fileLabel') }}</div>
       <div class="bk-file">
         <el-button @click="pickFile">{{ $t('backup.chooseFile') }}</el-button>
-        <span class="bk-file-name" :class="{ empty: !file }" :title="fileName">
+        <span class="bk-file-name" :class="{ 'is-empty': !file }" :title="fileName">
           {{ fileName || $t('backup.noFile') }}
         </span>
       </div>
@@ -191,6 +191,7 @@ export default {
       let text;
       if (code === 'BACKUP_PASSWORD') text = t('backup.errPassword');
       else if (code === 'BACKUP_PASSWORD_LEN') text = t('backup.errPwdShort', { n: MIN_PASSWORD });
+      else if (code === 'BACKUP_ROLLBACK') text = t('backup.errRollback');
       else if (code === 'BACKUP_BAD_FORMAT') text = t('backup.errFormat');
       else if (code === 'BACKUP_EMPTY') text = t('backup.errNoCategory');
       else if (/Canceled|UserCanceled/i.test(code) || /已取消|Canceled/i.test(msg)) text = t('auth.canceled');
@@ -241,7 +242,8 @@ export default {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bk-file-name.empty {
+/* 未选文件时只降一档文字色：不能叫 .empty，否则会命中全局 .empty 的居中布局 */
+.bk-file-name.is-empty {
   color: var(--text-3);
 }
 .bk-input {

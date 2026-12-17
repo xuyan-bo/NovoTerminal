@@ -295,7 +295,7 @@ export default {
     async connect() {
       this.disconnectNow(true);
       this._closing = false;
-      const version = ++this._connectVersion;
+      const version = this._connectVersion;
       this.status = 'connecting';
       this.statusDetail = '';
 
@@ -309,19 +309,18 @@ export default {
       try {
         r = unwrap(await api.rdpConnect({ assetId: this.assetId, methodId: this.methodId }));
       } catch (e) {
+        if (this._disposed || version !== this._connectVersion) return;
         this.status = 'error';
         this.statusDetail = this.authErrorText(e);
         this.retryAuth();
         return;
       }
 
-      this.liveSessionId = r.sessionId;
-
-      // 关页签时握手还没回来：这条代理已无人接管，立刻释放。
       if (this._disposed || version !== this._connectVersion) {
-        this.disconnectNow(true);
+        await api.rdpDisconnect(r.sessionId).catch(() => {});
         return;
       }
+      this.liveSessionId = r.sessionId;
 
       this.offState = api.onRdpState((ev) => {
         if (!ev || ev.sessionId !== this.liveSessionId) return;
@@ -360,6 +359,7 @@ export default {
         const auth = unwrap(
           await api.sessionAuth({ assetId: this.assetId, methodId: this.methodId, reask: this._reask })
         );
+        if (this._disposed || version !== this._connectVersion) return;
         const logon = splitUserDomain(auth.username || '');
         const password = auth.password || '';
         const nla = advanced.nla !== false;
@@ -368,10 +368,7 @@ export default {
 
         await init();
 
-        if (this._disposed || version !== this._connectVersion) {
-          this.disconnectNow(true);
-          return;
-        }
+        if (this._disposed || version !== this._connectVersion) return;
 
         const parsed = parseResolution(advanced.resolution);
         // 「跟随系统」按本机屏幕尺寸请求桌面；两种取值都只在连接时定一次，之后靠 CSS 缩放适配容器
@@ -398,14 +395,18 @@ export default {
           canvas.style.cursor = style || 'default';
         });
         builder.canvasResizedCallback(() => {
-          if (!this.$refs.canvas) return;
+          if (version !== this._connectVersion || !this.$refs.canvas) return;
           this.showCanvas = true;
           this.$nextTick(() => this._applyScale());
         });
 
         if (clipboard) {
-          builder.remoteClipboardChangedCallback((cbData) => this._onRemoteClipboard(cbData));
-          builder.forceClipboardUpdateCallback(() => this._syncLocalToRemote());
+          builder.remoteClipboardChangedCallback((cbData) => {
+            if (version === this._connectVersion) return this._onRemoteClipboard(cbData);
+          });
+          builder.forceClipboardUpdateCallback(() => {
+            if (version === this._connectVersion) return this._syncLocalToRemote();
+          });
         }
 
         const session = await builder.connect();
@@ -413,7 +414,6 @@ export default {
           try {
             session.shutdown();
           } catch (_) {}
-          this.disconnectNow(true);
           return;
         }
         // WASM 会话不能进响应式：代理后 this.session 与 setupInput 拿到的原始对象不再全等，
@@ -424,6 +424,7 @@ export default {
         canvas.height = ds.height;
         this.showCanvas = true;
         this.status = 'connected';
+        api.rdpHandshake?.(r.sessionId).catch(() => {});
         this.statusDetail = '';
         this._reask = false;
         this._authTries = 0;
@@ -459,6 +460,7 @@ export default {
 
         refresh().catch(() => {});
       } catch (e) {
+        if (this._disposed || version !== this._connectVersion) return;
         console.error('[rdp] connect error:', e);
         // 代理已建立或订阅已挂上时失败要就地释放，不能留到组件销毁才清
         this.disconnectNow(true);
@@ -732,6 +734,7 @@ export default {
     },
 
     disconnectNow(silent) {
+      this._connectVersion++;
       this._closing = true;
       const sid = this.liveSessionId;
       this.liveSessionId = null;
@@ -787,21 +790,22 @@ export default {
   align-items: center;
   gap: 7.5px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg-panel, #151b24);
   flex: 0 0 auto;
   overflow: hidden;
 }
 .gear-icon-btn.is-danger {
-  color: #f56c6c;
-  border-color: rgba(245, 108, 108, 0.55);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
 }
 .gear-icon-btn.is-danger:hover:not(:disabled) {
-  color: #f56c6c;
-  border-color: #f56c6c;
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .rdp-meta {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2, #9aa7b8);
   flex: 1;
@@ -815,14 +819,14 @@ export default {
   white-space: nowrap;
 }
 .rdp-status.connected {
-  color: #67c23a;
+  color: var(--success);
 }
 .rdp-status.connecting {
-  color: #e6a23c;
+  color: var(--warning);
 }
 .rdp-status.error,
 .rdp-status.ended {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .rdp-screen {
   flex: 1;
@@ -851,21 +855,21 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(20, 28, 38, 0.92);
-  border: 1px solid var(--border, #2a3544);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-elevated-solid, var(--bg-elevated)) 92%, transparent);
+  border: 1px solid var(--border-strong);
   color: var(--text-2, #9aa7b8);
   font-size: calc(12px * var(--fs-scale));
   pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-2);
 }
 .fs-hint kbd {
   padding: 1px 7px;
-  border-radius: 4px;
-  background: #2a3544;
-  border: 1px solid #3a4657;
-  color: #d7dde8;
-  font-family: Consolas, monospace;
+  border-radius: var(--r-ctl);
+  background: var(--bg-hover);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  color: var(--text);
+  font-family: var(--font-mono);
   font-size: calc(11px * var(--fs-scale));
 }
 .fs-hint-enter-active,

@@ -23,10 +23,7 @@ function httpFetch() {
     let fn = null;
     try {
       const electron = require('electron');
-      if (electron && electron.net) {
-        // Electron 22 没有 net.fetch（25 才加入），读属性不会抛错，必须判断类型
-        fn = typeof electron.net.fetch === 'function' ? electron.net.fetch : electronRequestFetch;
-      }
+      if (electron && electron.net) fn = electron.net.fetch;
     } catch (_) { /* 非 Electron 环境 */ }
     if (!fn && typeof fetch === 'function') fn = fetch; // 纯 Node 环境（单测/脚本）
     cachedFetch = fn;
@@ -35,45 +32,16 @@ function httpFetch() {
   return cachedFetch;
 }
 
-/** Electron 22 没有 net.fetch / 全局 fetch：用 net.request 补齐最小 fetch 接口，仍走系统代理。 */
-function electronRequestFetch(url, init = {}) {
-  const net = require('electron').net;
-  return new Promise((resolve, reject) => {
-    const headers = {};
-    if (init.headers && typeof init.headers.forEach === 'function') init.headers.forEach((v, k) => { headers[k] = v; });
-    else Object.assign(headers, init.headers || {});
-    if (init.body != null && headers['Content-Length'] == null && headers['content-length'] == null) {
-      headers['Content-Length'] = String(Buffer.byteLength(String(init.body)));
-    }
-    const req = net.request({ url: String(url), method: init.method || 'GET', headers });
-    if (init.signal) {
-      if (init.signal.aborted) req.abort();
-      else init.signal.addEventListener('abort', () => req.abort(), { once: true });
-    }
-    req.on('response', (res) => {
-      const status = res.statusCode || 0;
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
-      res.on('end', () => {
-        const body = Buffer.concat(chunks).toString('utf8');
-        resolve({
-          ok: status >= 200 && status < 300,
-          status,
-          headers: { get: (name) => { const v = res.headers[String(name).toLowerCase()]; return Array.isArray(v) ? v[0] : (v == null ? null : String(v)); } },
-          json: async () => JSON.parse(body),
-          text: async () => body,
-        });
-      });
-      res.on('error', (error) => reject(searchError('AI_SEARCH_NETWORK', 'search response failed: ' + String((error && error.message) || error).slice(0, 200))));
-    });
-    req.on('error', (error) => {
-      const reason = init.signal && init.signal.reason;
-      if (init.signal && init.signal.aborted) reject(reason && reason.code ? reason : searchError('AI_SEARCH_CANCELED', 'search canceled'));
-      else reject(searchError('AI_SEARCH_NETWORK', 'search request failed: ' + String((error && error.message) || error).slice(0, 200)));
-    });
-    if (init.body != null) req.write(init.body);
-    req.end();
-  });
+/**
+ * net.fetch 被 abort 时抛的是标准 AbortError，不带我们塞进 abort(reason) 的业务 code。
+ * 这里回读 signal.reason，把「超时 / 用户取消」的语义还原成带 code 的错误。
+ */
+function codedError(error, signal) {
+  // 只认字符串业务码：DOMException 的 code 是数字（AbortError 为 20），不能当业务码透传
+  if (error && typeof error.code === 'string') return error;
+  const reason = signal && signal.reason;
+  if (signal && signal.aborted && reason && typeof reason.code === 'string') return reason;
+  return null;
 }
 
 const str = (v) => String(v == null ? '' : v).trim().slice(0, 300);
@@ -262,7 +230,8 @@ async function mcpPost(url, headers, payload, sessionId, signal) {
   try {
     res = await httpFetch()(url, { method: 'POST', headers: h, body: JSON.stringify(payload), signal });
   } catch (error) {
-    if (error && error.code) throw error;
+    const coded = codedError(error, signal);
+    if (coded) throw coded;
     throw searchError('AI_SEARCH_NETWORK', 'MCP request failed: ' + String((error && error.message) || error).slice(0, 200));
   }
   if (res.status === 401 || res.status === 403) throw searchError('AI_SEARCH_AUTH', 'search API key rejected (HTTP ' + res.status + ')', res.status);
@@ -310,7 +279,8 @@ async function defaultSearch(query, provider, cfg, signal) {
   try {
     res = await httpFetch()(url, { ...init, signal });
   } catch (error) {
-    if (error && error.code) throw error;
+    const coded = codedError(error, signal);
+    if (coded) throw coded;
     throw searchError('AI_SEARCH_NETWORK', 'search request failed: ' + String((error && error.message) || error).slice(0, 200));
   }
   if (res.status === 401 || res.status === 403) throw searchError('AI_SEARCH_AUTH', 'search API key rejected (HTTP ' + res.status + ')', res.status);
@@ -349,7 +319,8 @@ async function searchWeb(query, cfg, { signal } = {}) {
     if (provider.call) return await provider.call(query, { ...cfg, baseUrl }, { signal: controller.signal });
     return await defaultSearch(query, provider, { ...cfg, baseUrl }, controller.signal);
   } catch (error) {
-    if (error && error.code) throw error;
+    const coded = codedError(error, controller.signal);
+    if (coded) throw coded;
     if (signal && signal.aborted) throw searchError('AI_SEARCH_CANCELED', 'search canceled');
     throw searchError('AI_SEARCH_NETWORK', 'search request failed: ' + String((error && error.message) || error).slice(0, 200));
   } finally {

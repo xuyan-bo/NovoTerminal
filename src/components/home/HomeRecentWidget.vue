@@ -144,13 +144,16 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 5px 6px;
-  border-radius: 8px;
+  border-radius: var(--r-ctl);
   border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elevated) 25%, transparent);
   min-width: 0;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
 
-.recent-item:hover {
+.recent-item:is(:hover, :focus-within) {
   background: var(--bg-hover);
+  border-color: var(--border-strong);
 }
 
 .os-icon {
@@ -173,7 +176,7 @@ export default {
 }
 
 .ri-name {
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -181,8 +184,8 @@ export default {
 }
 
 .ri-sub {
-  font-size: calc(10px * var(--fs-scale));
-  color: var(--text-3);
+  font-size: calc(11px * var(--fs-scale));
+  color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -190,7 +193,7 @@ export default {
 
 .ri-time {
   flex-shrink: 0;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 
@@ -205,17 +208,18 @@ export default {
   flex-shrink: 0;
   padding: 0;
   margin: 0;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   background: var(--bg-panel);
   color: var(--text-2);
   cursor: pointer;
-  transition: color 0.15s, border-color 0.15s, background 0.15s;
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
 
-.recent-connect-btn:not(:disabled):hover {
-  color: var(--accent);
-  border-color: var(--accent);
+.recent-connect-btn:not(:disabled):is(:hover, :focus-visible) {
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--accent-soft);
 }
 
@@ -226,10 +230,18 @@ export default {
   opacity: 0.5;
 }
 
-.recent-delete-btn:hover {
+.recent-delete-btn:is(:hover, :focus-visible) {
   color: var(--danger);
-  border-color: var(--danger);
-  background: rgba(245, 108, 108, 0.12);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recent-item,
+  .recent-connect-btn,
+  .recent-delete-btn {
+    transition: none;
+  }
 }
 
 .recent-connect-btn :deep(svg),
@@ -240,7 +252,7 @@ export default {
 
 .recent-foot {
   padding: 8px 0 2px;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   text-align: center;
 }

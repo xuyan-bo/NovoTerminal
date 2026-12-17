@@ -42,6 +42,7 @@ export const SHORTCUT_GROUPS = [
       { id: 'app.zoomReset', defaultKeys: ['Mod+Shift+O'] },
       // 不用 F11：它会被 Microsoft Teams 等应用的系统级热键抢走，页面根本收不到
       { id: 'app.maximize', defaultKeys: ['Mod+Shift+F'] },
+      { id: 'app.toggleMode', defaultKeys: ['Mod+Shift+M'] },
       { id: 'sidebar.toggle', defaultKeys: ['Mod+B'] },
       { id: 'win.prev', defaultKeys: ['Mod+Alt+Left'] },
       { id: 'win.next', defaultKeys: ['Mod+Alt+Right'] },
@@ -316,7 +317,8 @@ function notifyUnavailable() {
   ElMessage.info(t('shortcuts.unavailable'));
 }
 
-function isEditableTarget(el) {  if (!el || el.nodeType !== 1) return false;
+function isEditableTarget(el) {
+  if (!el || el.nodeType !== 1) return false;
   // xterm 的按键承接元素本身就是个 textarea（.xterm-helper-textarea），
   // 若按「正在打字」处理，终端聚焦时所有快捷键都会被跳过——这正是它们看起来完全不生效的原因。
   if (el.classList && el.classList.contains('xterm-helper-textarea')) return false;
@@ -326,6 +328,7 @@ function isEditableTarget(el) {  if (!el || el.nodeType !== 1) return false;
 }
 
 function activeTab() {
+  if (store.workspaceMode === 'ai') return null;
   return store.tabs.find((tab) => tab.id === store.activeTab) || null;
 }
 
@@ -377,6 +380,7 @@ function switchTabAt(slot) {
  * 否则拆完原区域就空了，等于没分屏。
  */
 function splitActive(zone) {
+  if (store.workspaceMode === 'ai') return false;
   const id = store.activeTab;
   const region = layoutRegionOfTab(id);
   if (!region) return false;
@@ -485,7 +489,7 @@ const ACTIONS = {
     closeActiveTab(true);
     return true;
   },
-  'tab.duplicate': () => !!duplicateSessionTab(store.activeTab),
+  'tab.duplicate': () => store.workspaceMode !== 'ai' && !!duplicateSessionTab(store.activeTab),
   'tab.switchPrev': () => switchTabSibling(-1),
   'tab.switchNext': () => switchTabSibling(1),
   'tab.switchTo': (slot) => switchTabAt(slot),
@@ -498,12 +502,13 @@ const ACTIONS = {
   'layout.splitRight': () => splitActive('right'),
   'layout.splitDown': () => splitActive('bottom'),
   'layout.unsplit': () => {
+    if (store.workspaceMode === 'ai') return false;
     layoutUnsplit();
     return true;
   },
 };
 
-/** 输入框里只允许「关闭浮层」这类不产生字符的键，其余一律让给输入框。 */
+/** 允许直接在输入框内执行的单键动作。 */
 const EDITABLE_ALLOWED = new Set(['content.dismiss']);
 
 /**
@@ -526,7 +531,7 @@ let installed = false;
  * 挂在 window 捕获阶段。设置弹窗打开时整体让行：那里有自己的录制器，
  * 快捷键在配置界面里生效只会让用户改不动键位。
  */
-export function installShortcuts() {
+export function installShortcuts(toggleWorkspaceMode) {
   if (installed) return () => {};
   installed = true;
   const onKeydown = (e) => {
@@ -537,12 +542,14 @@ export function installShortcuts() {
     const bindings = currentBindings();
     const hit = lookupAction(bindings, combo);
     if (!hit) return;
+    const togglesMode = hit.actionId === 'app.toggleMode';
     const run = ACTIONS[hit.actionId];
-    if (!run) return;
-    if (isEditableTarget(e.target) && !EDITABLE_ALLOWED.has(hit.actionId)) return;
+    if (!run && !togglesMode) return;
+    const modeChord = togglesMode && (e.ctrlKey || e.metaKey || e.altKey) && !e.getModifierState?.('AltGraph');
+    if (isEditableTarget(e.target) && !EDITABLE_ALLOWED.has(hit.actionId) && !modeChord) return;
     let consumed = false;
     try {
-      consumed = run(hit.slot) !== false;
+      consumed = togglesMode ? toggleWorkspaceMode(e.repeat) : run(hit.slot) !== false;
     } catch (_) {
       consumed = false;
     }

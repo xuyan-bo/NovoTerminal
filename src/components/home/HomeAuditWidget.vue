@@ -42,11 +42,11 @@ const LOAD_AHEAD = 48;
 
 function classify(entry, tr) {
   const msg = String(entry.message || '').toLowerCase();
-  if (entry.source === 'sftp') return { act: tr('home.w.aXfer'), actBg: '#409eff', color: '#409eff' };
-  if (msg.includes('failed') || msg.includes('error')) return { act: tr('home.w.aFail'), actBg: '#f59e0b', color: '#f59e0b' };
-  if (msg.includes('connected')) return { act: tr('home.w.aConn'), actBg: '#34d399', color: '#34d399' };
+  if (entry.source === 'sftp') return { act: tr('home.w.aXfer'), actBg: 'var(--accent)', color: 'var(--accent)' };
+  if (msg.includes('failed') || msg.includes('error')) return { act: tr('home.w.aFail'), actBg: 'var(--warning)', color: 'var(--warning)' };
+  if (msg.includes('connected')) return { act: tr('home.w.aConn'), actBg: 'var(--success)', color: 'var(--success)' };
   if (msg.includes('disconnected') || msg.includes('closed') || msg.includes('stopped')) {
-    return { act: tr('home.w.aClose'), actBg: '#909399', color: '#909399' };
+    return { act: tr('home.w.aClose'), actBg: 'var(--text-3)', color: 'var(--text-3)' };
   }
   return null;
 }
@@ -231,8 +231,8 @@ export default {
         text: r.name || r.host || r.id,
         detail: [r.host, r.port].filter(Boolean).join(':'),
         act: this.$t('home.w.aConn'),
-        actBg: '#34d399',
-        color: '#34d399',
+        actBg: 'var(--success)',
+        color: 'var(--success)',
       }));
     },
   },
@@ -283,7 +283,7 @@ export default {
 .a-time {
   flex-shrink: 0;
   width: 52px;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -304,7 +304,7 @@ export default {
 }
 
 .a-text {
-  font-size: calc(11.5px * var(--fs-scale));
+  font-size: calc(12px * var(--fs-scale));
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -313,7 +313,7 @@ export default {
 
 .a-sub {
   margin-top: 1px;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -322,15 +322,15 @@ export default {
 
 .a-act {
   flex-shrink: 0;
-  font-size: calc(10px * var(--fs-scale));
-  color: #fff;
-  border-radius: 4px;
+  font-size: calc(11px * var(--fs-scale));
+  color: var(--on-solid);
+  border-radius: var(--r-ctl);
   padding: 1px 6px;
 }
 
 .loading-more {
   text-align: center;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   padding: 4px 0 2px;
 }

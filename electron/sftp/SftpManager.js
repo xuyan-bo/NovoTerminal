@@ -102,7 +102,7 @@ class SftpManager {
       return;
     }
     task._lastSent = now;
-    this.send('sftp:progress', {
+    const progress = {
       taskId: task.taskId,
       connId: task.connId,
       name: task.name,
@@ -124,7 +124,8 @@ class SftpManager {
       status: task.status,
       error: task.error || '',
       errorCode: task.errorCode || '',
-    });
+    };
+    if (!task._removeAfterPlacement) this.send('sftp:progress', progress);
     if (settled) {
       if (task.status === 'done') {
         this.log &&
@@ -687,9 +688,15 @@ class SftpManager {
   }
 
   _startTask(meta) {
-    const taskId = `t-${Date.now()}-${(++this._seq).toString(36)}`;
+    const internalId = `t-${Date.now()}-${(++this._seq).toString(36)}`;
+    const taskId = meta.taskId ?? internalId;
+    if (meta.taskId != null && (typeof taskId !== 'string'
+      || !/^t-ui-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(taskId) || this.tasks.has(taskId))) {
+      throw Object.assign(new Error('invalid or duplicate transfer ID'), { code: 'SFTP_TRANSFER' });
+    }
     const task = {
       taskId,
+      partSuffix: internalId.slice(-6),
       name: meta.name,
       size: meta.size || 0,
       transferred: 0,
@@ -798,7 +805,7 @@ class SftpManager {
     }
   }
 
-  upload({ connId, localPath, remotePath }) {
+  upload({ connId, localPath, remotePath, taskId }) {
     let c;
     try {
       c = this._conn(connId);
@@ -825,6 +832,7 @@ class SftpManager {
       );
     }
     const task = this._startTask({
+      taskId,
       name: path.basename(localPath),
       size,
       direction: 'upload',
@@ -986,32 +994,38 @@ class SftpManager {
     // ensure remote parent directory exists (avoid ENOENT / "No such file")
     const remoteParent = String(remotePath).replace(/\/[^/]*$/, '');
     // 全程写 .part，整份落完才改名到位：取消或失败都不碰远端既有文件，它不会被截成半份
-    task.partPath = remotePath + '.' + task.taskId.slice(-6) + '.part';
+    task.partPath = remotePath + '.' + task.partSuffix + '.part';
     let retried = false;
-    const openRemote = () => {
-      this._mkdirp(c, remoteParent).then(() => {
-        // 等 mkdirp 期间任务可能已被取消：行已删除，这时再打开 .part 就没人负责清它
-        if (task.status === 'canceled') return;
+    const openRemote = async () => {
+      await this._mkdirp(c, remoteParent);
+      if (task.status === 'canceled') return;
+      task._openingPart = new Promise((resolve, reject) => {
         sftp.open(task.partPath, 'w', (err, h) => {
-          if (err) {
-            // The directory cache goes stale when the remote tree changes underneath us
-            if (!retried && this._isMissingEntry(err)) {
-              retried = true;
-              c.dirs.delete(remoteParent);
-              return openRemote();
-            }
-            return fail(err);
-          }
+          if (err) return reject(err);
           handle = h;
           task._touched = true;
-          pump();
+          resolve();
         });
       });
+      try {
+        await task._openingPart;
+      } catch (err) {
+        // The directory cache goes stale when the remote tree changes underneath us
+        if (task.status !== 'canceled' && !retried && this._isMissingEntry(err)) {
+          retried = true;
+          c.dirs.delete(remoteParent);
+          return openRemote();
+        }
+        throw err;
+      } finally {
+        task._openingPart = null;
+      }
+      pump();
     };
-    openRemote();
+    openRemote().catch(fail);
   }
 
-  download({ connId, remotePath, localPath }) {
+  download({ connId, remotePath, localPath, taskId }) {
     let c;
     try {
       c = this._conn(connId);
@@ -1019,6 +1033,7 @@ class SftpManager {
       return Promise.reject(e);
     }
     const task = this._startTask({
+      taskId,
       name: path.basename(remotePath),
       size: 0,
       direction: 'download',
@@ -1051,7 +1066,6 @@ class SftpManager {
       const sftp = c.sftp;
       const CHUNK = c.tune.chunkBytes;
       let queued = 0;
-      let donePos = 0;
       let inFlight = 0;
       let eof = false;
       let finished = false;
@@ -1076,6 +1090,7 @@ class SftpManager {
       task._release = release;
 
       const fail = (err) => {
+        finished = true;
         // 同上：取消后的在途读回调不能再把状态改回 error
         if (task.status === 'canceled') {
           release();
@@ -1099,7 +1114,7 @@ class SftpManager {
       if (task.status === 'canceled') return;
 
       // 与上传同一条口径：先写 .part，整份齐了才改名，取消不会毁掉本机既有同名文件
-      task.partPath = localPath + '.' + task.taskId.slice(-6) + '.part';
+      task.partPath = localPath + '.' + task.partSuffix + '.part';
       try {
         outFd = fs.openSync(task.partPath, 'w');
       } catch (e) {
@@ -1114,6 +1129,39 @@ class SftpManager {
       sftp.open(remotePath, 'r', (err, h) => {
         if (err) return fail(err);
         handle = h;
+        const readRange = (buffer, start, offset, pump) => {
+          const remaining = buffer.length - offset;
+          sftp.read(handle, buffer, offset, remaining, start + offset, (rerr, br) => {
+            if (finished) return;
+            if (task.status === 'canceled') return release();
+            if (rerr) return fail(rerr);
+            if (!br && knownSize) {
+              return fail(new Error(`remote file ended at byte ${start + offset}, expected ${task.size} bytes`));
+            }
+            if (br && knownSize && br < remaining) {
+              readRange(buffer, start, offset + br, pump);
+              return;
+            }
+            inFlight--;
+            const length = offset + br;
+            if (length > 0) {
+              try {
+                const written = fs.writeSync(outFd, buffer, 0, length, start);
+                if (written !== length) throw new Error(`wrote ${written} of ${length} downloaded bytes`);
+              } catch (error) {
+                return fail(Object.assign(error, { code: 'LOCAL_WRITE' }));
+              }
+              task.transferred += length;
+              if (!knownSize) task.size = task.transferred;
+              this._progress(task);
+            }
+            if (!knownSize) {
+              queued = start + length;
+              eof = !br;
+            }
+            pump();
+          });
+        };
         const pump = () => {
           if (finished) return;
           if (task.status === 'canceled') {
@@ -1124,36 +1172,13 @@ class SftpManager {
             task._resume = pump;
             return;
           }
-          while (inFlight < task.flight && !eof && (queued < (knownSize ? task.size : Number.MAX_SAFE_INTEGER))) {
+          // 大小未知时按实际收到的字节推进，避免短读在并行区间之间留下空洞。
+          while (!eof && (knownSize ? inFlight < task.flight && queued < task.size : inFlight === 0)) {
             const want = knownSize ? Math.min(CHUNK, task.size - queued) : CHUNK;
             const start = queued;
             queued += want;
-            const cbuf = Buffer.allocUnsafe(want);
             inFlight++;
-            sftp.read(handle, cbuf, 0, want, start, (rerr, br) => {
-              if (finished) return;
-              inFlight--;
-              if (rerr) {
-                finished = true;
-                return fail(rerr);
-              }
-              if (br > 0) {
-                try {
-                  fs.writeSync(outFd, cbuf, 0, br, start);
-                } catch (e) {
-                  finished = true;
-                  return fail(
-                    Object.assign(new Error(`${e.code || ''} ${e.message}`.trim()), { code: 'LOCAL_WRITE' })
-                  );
-                }
-                donePos = Math.max(donePos, start + br);
-                task.transferred = donePos;
-                if (!task.size) task.size = donePos;
-                this._progress(task);
-              }
-              if (!br) eof = true;
-              pump();
-            });
+            readRange(Buffer.allocUnsafe(want), start, 0, pump);
           }
           if (inFlight === 0 && (eof || (knownSize && queued >= task.size))) {
             finished = true;
@@ -1164,7 +1189,6 @@ class SftpManager {
             sftp.close(handle, (ce) => {
               handle = null;
               if (ce) return fail(ce);
-              task.transferred = task.size || donePos;
               if (task.status === 'canceled' || task.status === 'error') return;
               this._placeLocalPart(task, () => {
                 // 改名之前也可能被取消：行已经摘掉就不要把它报成完成
@@ -1183,7 +1207,7 @@ class SftpManager {
 
   pauseTask(taskId, pause) {
     const task = this.tasks.get(taskId);
-    if (!task || this._isFinished(task)) return { ok: false };
+    if (!task || task._placement || this._isFinished(task)) return { ok: false };
     const c = this.conns.get(task.connId);
     if (pause) {
       task.paused = true;
@@ -1230,13 +1254,11 @@ class SftpManager {
   }
 
   /** 渲染端删任务时要连带清理半截目标文件，所以删除动作也由主进程统一发起（归属在 IPC 入口校验）。 */
-  markCanceled(taskId) {
+  async markCanceled(taskId) {
     const task = this.tasks.get(taskId);
-    if (!task) return Promise.resolve({ ok: true, cleaned: false });
-    const wasUnfinished = this._markCanceled(task);
-    this.tasks.delete(taskId);
-    if (!wasUnfinished) return Promise.resolve({ ok: true, cleaned: false });
-    return this.cleanupPartialTarget(task).then(() => ({ ok: true, cleaned: true }));
+    if (!task) return { ok: true, cleaned: false };
+    const { cleaned, finalizing } = await this._removeTasks([task]);
+    return { ok: true, cleaned: cleaned > 0, finalizing };
   }
 
   /**
@@ -1246,23 +1268,17 @@ class SftpManager {
   beginSessionClose(connId) {
     const c = this.conns.get(connId);
     if (!c) return Promise.resolve(false);
+    if (c.closeCleanup) return c.closeCleanup;
     c.closing = true;
     c.xferQueue.length = 0;
-    const needClean = [];
-    [...this.tasks.values()].forEach((task) => {
-      if (task.connId !== connId) return;
-      if (task._pruneTimer) {
-        clearTimeout(task._pruneTimer);
-        task._pruneTimer = null;
-      }
-      if (this._markCanceled(task)) needClean.push(task);
-      this.tasks.delete(task.taskId);
-    });
+    const tasks = [...this.tasks.values()].filter((task) => task.connId === connId);
     this.log &&
       this.log.info('sftp', 'sftp closed', { assetId: c.assetId, host: c.host, port: c.port, connId });
-    return this._runPool(needClean.map((task) => () => this.cleanupPartialTarget(task)), CLEANUP_POOL).then(
-      () => true
-    );
+    c.closeCleanup = Promise.all([
+      ...(c.cancelCleanups || []),
+      this._removeTasks(tasks),
+    ]).then(() => true);
+    return c.closeCleanup;
   }
 
   finishSessionClose(connId) {
@@ -1303,17 +1319,52 @@ class SftpManager {
 
   /** Cancel a batch without serializing each partial-target cleanup (they sleep and hit the network). */
   async cancelTasks(ids) {
-    const list = (Array.isArray(ids) ? ids : [])
+    const list = [...new Set(Array.isArray(ids) ? ids : [])]
       .map((id) => this.tasks.get(id))
       .filter(Boolean);
+    const result = await this._removeTasks(list);
+    this.log && this.log.info('sftp', 'sftp cancel batch', result);
+    return { ok: true, ...result };
+  }
+
+  async _removeTasks(tasks) {
     const needClean = [];
-    list.forEach((task) => {
+    const finalizing = [];
+    for (const task of tasks) {
+      if (task._placement || task._removeAfterPlacement) {
+        task._removeAfterPlacement ??= task._placement.then(async (committed) => {
+          clearTimeout(task._pruneTimer);
+          if (!committed) await this._cleanupCanceledTasks([task]);
+          this.tasks.delete(task.taskId);
+          return committed ? 0 : 1;
+        });
+        finalizing.push(task._removeAfterPlacement);
+        continue;
+      }
       if (this._markCanceled(task)) needClean.push(task);
       this.tasks.delete(task.taskId);
+    }
+    const [cleanedAfterPlacement] = await Promise.all([
+      Promise.all(finalizing),
+      this._cleanupCanceledTasks(needClean),
+    ]);
+    return {
+      canceled: tasks.length - finalizing.length,
+      cleaned: needClean.length + cleanedAfterPlacement.reduce((total, count) => total + count, 0),
+      finalizing: finalizing.length,
+    };
+  }
+
+  _cleanupCanceledTasks(tasks) {
+    const conns = new Set(tasks.map((task) => this.conns.get(task.connId)).filter(Boolean));
+    const cleanup = this._runPool(tasks.map((task) => () => this.cleanupPartialTarget(task)), CLEANUP_POOL);
+    for (const c of conns) {
+      c.cancelCleanups ??= new Set();
+      c.cancelCleanups.add(cleanup);
+    }
+    return cleanup.finally(() => {
+      for (const c of conns) c.cancelCleanups.delete(cleanup);
     });
-    await this._runPool(needClean.map((task) => () => this.cleanupPartialTarget(task)), CLEANUP_POOL);
-    this.log && this.log.info('sftp', 'sftp cancel batch', { canceled: list.length, cleaned: needClean.length });
-    return { ok: true, canceled: list.length, cleaned: needClean.length };
   }
 
   async _runPool(fns, limit) {
@@ -1329,92 +1380,52 @@ class SftpManager {
     await Promise.all(Array.from({ length: Math.min(limit, pending.length) }, worker));
   }
 
-  /**
-   * 把写完整的 .part 改名到目标位置。覆盖既有文件要靠 posix-rename 扩展（OpenSSH 都有）；
-   * 没有该扩展时才退化成标准改名 + 「确认目标存在才删除再改名」。
-   * 任何一步失败都只留着 .part 报错，绝不在没弄清原因时删掉用户已有的目标文件。
-   */
+  /** 覆盖只使用服务器支持的原子改名。标准改名失败时保留原文件和 .part。 */
   _placeRemotePart(c, task, onDone, onError) {
-    const sftp = c.sftp;
-    const partPath = task.partPath;
-    const target = task.targetPath;
-    const giveUp = (why) =>
-      onError(
-        Object.assign(
-          new Error(
-            'cannot move the uploaded part into place; it stays at ' + partPath + (why ? ' (' + why + ')' : '')
-          ),
-          { code: 'SFTP_TRANSFER' }
-        )
-      );
-    let usedPosixRename = true;
+    const { sftp } = c;
+    const { partPath, targetPath } = task;
+    // 改名请求发出后无法撤回。删除任务或关闭会话要等服务器应答。
+    const { promise, resolve } = Promise.withResolvers();
+    task._placement = promise;
+    const finish = (error) => {
+      task._placement = null;
+      resolve(!error);
+      if (!error) return onDone();
+      onError(Object.assign(
+        new Error('cannot move the uploaded part into place: ' + error.message),
+        { code: 'SFTP_TRANSFER' }
+      ));
+    };
     try {
-      sftp.ext_openssh_rename(partPath, target, (err) => {
-        if (err) return giveUp(err.message);
-        onDone();
-      });
+      sftp.ext_openssh_rename(partPath, targetPath, finish);
     } catch (_) {
-      // ssh2 在服务器没有声明 posix-rename@openssh.com 时同步抛出
-      usedPosixRename = false;
-    }
-    if (usedPosixRename) return;
-    // 两个改名调用在通道已销毁时都可能同步抛出，抛出与回调两种失败都按「保留 .part」处理
-    try {
-      sftp.rename(partPath, target, (err) => {
-        if (!err) return onDone();
-        sftp.stat(target, (se, st) => {
-          if (se || !st) return giveUp(err.message);
-          // 目标确实存在，说明这次失败就是「不肯覆盖」；用户要的就是覆盖，才动它
-          sftp.unlink(target, (ue) => {
-            if (ue) return giveUp(ue.message);
-            sftp.rename(partPath, target, (re) => {
-              if (re) return giveUp(re.message);
-              onDone();
-            });
-          });
-        });
-      });
-    } catch (e) {
-      giveUp((e && e.message) || String(e));
+      try {
+        sftp.rename(partPath, targetPath, finish);
+      } catch (error) {
+        finish(error);
+      }
     }
   }
 
-  /** 本机侧同理：整份齐了才改名到位。Windows 的改名不覆盖既有文件，确认目标在原地才删它再改。 */
   _placeLocalPart(task, onDone, onError) {
-    const partPath = task.partPath;
-    const giveUp = (why) => {
-      this.log &&
-        this.log.warn('sftp', 'local rename into place failed', {
-          path: task.targetPath,
-          part: partPath,
-          message: why,
-        });
-      onError(
-        Object.assign(
-          new Error('cannot move the downloaded part into place; it stays at ' + partPath),
-          { code: 'LOCAL_WRITE' }
-        )
-      );
-    };
     try {
-      fs.renameSync(partPath, task.targetPath);
-      return onDone();
-    } catch (e) {
-      // 目标不在原地，失败原因就不是「不肯覆盖」，这时删任何东西都只是毁数据
-      if (!fs.existsSync(task.targetPath)) return giveUp((e && e.message) || String(e));
-      try {
-        fs.rmSync(task.targetPath, { force: true });
-        fs.renameSync(partPath, task.targetPath);
-        return onDone();
-      } catch (e2) {
-        giveUp((e2 && e2.message) || String(e2));
-      }
+      fs.renameSync(task.partPath, task.targetPath);
+    } catch (error) {
+      this.log && this.log.warn('sftp', 'local rename into place failed', {
+        path: task.targetPath, code: error.code, message: error.message,
+      });
+      return onError(Object.assign(new Error('cannot move the downloaded part into place', { cause: error }), {
+        code: 'LOCAL_WRITE',
+      }));
     }
+    onDone();
   }
 
   /** Close fds first (Windows lock), then delete the leftover .part file — never the target */
   async cleanupPartialTarget(task) {
     if (!task) return;
+    // 取消可能先于远端 OPEN 的回调，此时句柄和 .part 文件要等该回调才能清理。
+    if (task._openingPart) await task._openingPart.catch(() => {});
     try {
       if (typeof task._release === 'function') task._release();
     } catch (_) {}

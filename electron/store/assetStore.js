@@ -1,7 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { app, safeStorage } = require('electron');
-const { AI_DEFAULTS } = require('../ai/aiSettings');
+const { AI_DEFAULTS, normalize: normalizeAi } = require('../ai/aiSettings');
+const { normalizeNetwork } = require('../proxy');
 
 const CIPHER_PREFIX = 'novoterminal1:';
 
@@ -170,7 +171,142 @@ function normalizeAssets(nodes) {
     node.icon = ASSET_ICONS.includes(node.icon) ? node.icon : 'generic';
     node.auth = normalizeMainAuth(node.auth);
     node.methods = normalizeAssetMethods(node.methods);
+    node.aiAccess = node.aiAccess === 'allow' ? 'allow' : 'deny';
   });
+}
+
+/**
+ * 快捷键绑定只收「动作 id → 组合键数组」这种形状：动作 id 与合法性由渲染端定义，
+ * 主进程只做边界收敛（键名格式、条数上限），避免配置文件被写坏后渲染端拿到一团脏数据。
+ * 设置保存与备份还原共用这一份，别在两处各写一遍。
+ */
+function sanitizeShortcuts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  let count = 0;
+  for (const [id, value] of Object.entries(raw)) {
+    if (count >= 80) break;
+    if (!/^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+){1,2}$/.test(id)) continue;
+    if (!Array.isArray(value)) continue;
+    const keys = value
+      .slice(0, 12)
+      .map((combo) => String(combo == null ? '' : combo).trim().slice(0, 40))
+      .filter(Boolean);
+    if (!keys.length) continue;
+    out[id] = keys;
+    count += 1;
+  }
+  return out;
+}
+
+/** 从十六进制色值里取规范化小写形式，非法值一律回空串（渲染端据此回落预设色） */
+function cleanHexColor(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(s)) {
+    return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
+  }
+  return '';
+}
+
+/** 自定义配色的颜色项逐个校验：非法色值回落到默认，ANSI 不满 16 项就留空（渲染端回落默认色板） */
+function sanitizeCustomColors(c) {
+  const ansi = Array.isArray(c.ansi) ? c.ansi.slice(0, 16).map(cleanHexColor) : [];
+  return {
+    background: cleanHexColor(c.background) || '#000000',
+    foreground: cleanHexColor(c.foreground) || '#c0c0c0',
+    cursor: cleanHexColor(c.cursor) || '#ffffff',
+    ansi: ansi.length === 16 ? ansi : [],
+  };
+}
+
+/** 终端配色：内置 id 或 custom + 一份颜色对象，颜色值逐项校验，坏值直接丢弃 */
+function sanitizeTerminalTheme(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const id = String(src.id || '').trim().slice(0, 40) || 'xshell';
+  const c = src.custom && typeof src.custom === 'object' ? src.custom : null;
+  // 自定义配色要跟着设置一起留着：选中内置方案时也不能丢，
+  // 否则保存一次再点「编辑自定义配色」就只剩当前内置方案的值了
+  const custom = c ? sanitizeCustomColors(c) : null;
+  // 选了自定义却没有可用配色：回落内置默认，避免终端应用一份空配色
+  if (id === 'custom' && !custom) return { id: 'xshell', custom: null };
+  return { id, custom };
+}
+
+/** 设置项取值集合；字体 id 不在这里收敛，可选项由渲染端 UI_FONTS 定义 */
+const SETTING_THEMES = ['dark', 'light', 'system'];
+const SETTING_CLOSE_ACTIONS = ['ask', 'minimize', 'quit'];
+const SETTING_FONT_SIZES = ['normal', 'large', 'bold'];
+
+function clampedLogTotalMb(v) {
+  return Math.min(LOG_TOTAL_MAX_MB, Math.max(LOG_TOTAL_MIN_MB, Math.floor(Number(v)) || LOG_TOTAL_DEFAULT_MB));
+}
+
+function clampedZoom(v) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(200, Math.max(50, n)) : 100;
+}
+
+/** 透明度夹到 0~1；0 是合法值（完全透明），不能用 `|| 1` 兜底 */
+function cleanOpacity(v) {
+  const n = Number(v);
+  return Math.min(1, Math.max(0, Number.isFinite(n) ? n : 1));
+}
+
+/**
+ * 设置写入的统一边界：设置页保存与备份还原共用，外部文件不能绕过校验直接落库。
+ * 只收敛传入的字段；dataPath 要走目录搬迁，fileEditor 要校验可执行文件，都由调用方另行处理。
+ */
+function cleanSettings(raw) {
+  const clean = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+  if ('ai' in clean) clean.ai = normalizeAi(clean.ai);
+  if ('logTotalMb' in clean) clean.logTotalMb = clampedLogTotalMb(clean.logTotalMb);
+  if ('zoom' in clean) clean.zoom = clampedZoom(clean.zoom);
+  if ('theme' in clean && !SETTING_THEMES.includes(clean.theme)) clean.theme = 'system';
+  if ('lang' in clean) clean.lang = clean.lang === 'en' ? 'en' : 'zh';
+  if ('closeAction' in clean && !SETTING_CLOSE_ACTIONS.includes(clean.closeAction)) clean.closeAction = 'ask';
+  // 网络代理：模式与地址由 electron/proxy.js 收敛，主进程只调它的 applyProxy 生效
+  if ('network' in clean) clean.network = normalizeNetwork(clean.network);
+  if ('autoUpdateCheck' in clean) clean.autoUpdateCheck = !!clean.autoUpdateCheck;
+  if ('autoLaunch' in clean) clean.autoLaunch = !!clean.autoLaunch;
+  if ('bgPreset' in clean) clean.bgPreset = String(clean.bgPreset || '').trim().slice(0, 40);
+  if ('bgCustom' in clean) clean.bgCustom = cleanHexColor(clean.bgCustom);
+  if ('fontSize' in clean) clean.fontSize = SETTING_FONT_SIZES.includes(clean.fontSize) ? clean.fontSize : 'normal';
+  if ('accentColor' in clean) clean.accentColor = cleanHexColor(clean.accentColor);
+  if ('accentCustom' in clean) clean.accentCustom = cleanHexColor(clean.accentCustom);
+  if ('bgImage' in clean) clean.bgImage = String(clean.bgImage || '').trim().slice(0, 120);
+  if ('uiOpacity' in clean) clean.uiOpacity = cleanOpacity(clean.uiOpacity);
+  if ('terminalTheme' in clean) clean.terminalTheme = sanitizeTerminalTheme(clean.terminalTheme);
+  if ('skippedUpdateVersion' in clean) clean.skippedUpdateVersion = String(clean.skippedUpdateVersion || '').trim().slice(0, 60);
+  if ('shortcuts' in clean) clean.shortcuts = sanitizeShortcuts(clean.shortcuts);
+  return clean;
+}
+
+/** 老库的终端配色默认值：与这里一致就说明用户没改过，不必迁移 */
+const LEGACY_TERMINAL_COLORS = { background: '#000000', foreground: '#c0c0c0', cursor: '#ffffff' };
+
+/**
+ * v1.0.0 的终端配色是资产级（asset.methods.ssh.advanced.colors），现在统一成全局 settings.terminalTheme，
+ * 主进程已经不再读取资产级配色。老库第一次被新版本读到（settings 里还没有 terminalTheme）时，
+ * 把第一条真正改过的配色提升成全局自定义方案，避免升级后所有终端回到出厂黑底。
+ * 返回 null 表示没有可迁移的配色。
+ */
+function legacyTerminalTheme(groups) {
+  for (const g of Array.isArray(groups) ? groups : []) {
+    for (const node of (g && Array.isArray(g.nodes) ? g.nodes : [])) {
+      const advanced = node && node.methods && node.methods.ssh && node.methods.ssh.advanced;
+      const colors = advanced && advanced.colors;
+      if (!colors || typeof colors !== 'object' || Array.isArray(colors)) continue;
+      const custom = sanitizeCustomColors(colors);
+      // 只比背景/前景/光标三项：ANSI 色板默认值在渲染端，主进程不再存第二份
+      const changed = ['background', 'foreground', 'cursor'].some((k) => {
+        const raw = cleanHexColor(colors[k]);
+        return raw && raw !== LEGACY_TERMINAL_COLORS[k];
+      });
+      if (changed) return { id: 'custom', custom };
+    }
+  }
+  return null;
 }
 
 function defaultData() {
@@ -196,12 +332,15 @@ function defaultData() {
       bgPreset: '',
       bgCustom: '',
       accentColor: '',
+      accentCustom: '',
       bgImage: '',
       fontSize: 'normal',
       uiOpacity: 1,
       // 终端配色全局统一：内置方案 id 或 custom + 自定义配色
       terminalTheme: { id: 'xshell', custom: null },
       logTotalMb: LOG_TOTAL_DEFAULT_MB,
+      // 网络代理：默认跟随系统，与升级前的 Chromium 默认行为一致
+      network: { proxyMode: 'system', proxyUrl: '', proxyBypass: '' },
       // AI 助手配置：结构与取值范围由 electron/ai/aiSettings.js 收敛，这里只给持久化默认值
       ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
     },
@@ -225,7 +364,26 @@ class AssetStore {
     this.backupFile = this.file + '.bak';
     this.data = defaultData();
     this.archiveBeforeOverwrite = false;
-    this.load();
+    this.recoveredFromBackup = false;
+    this.writeTail = Promise.resolve();
+    // 整个修改（包括失败回滚）与切库按请求顺序执行。内部的 load/replaceData/persist 由当前操作调用。
+    for (const method of [
+      'init', 'setCustomPath', 'flushPersist', 'createGroup', 'updateGroup', 'reorderGroups', 'reorderAsset',
+      'deleteGroup', 'createAsset', 'updateAsset', 'deleteAsset', 'rememberMethodAuth', 'createCredential',
+      'updateCredential', 'deleteCredential', 'reorderCredential', 'pushRecent', 'removeRecent', 'updateSettings',
+      'restoreData', 'importGroups', 'importCredentials',
+    ]) {
+      const run = this[method].bind(this);
+      this[method] = (...args) => {
+        const operation = this.writeTail.then(() => run(...args));
+        this.writeTail = operation.catch(() => {});
+        return operation;
+      };
+    }
+  }
+
+  async init() {
+    await this.load();
   }
 
   resolveActiveFile() {
@@ -244,36 +402,56 @@ class AssetStore {
     const dir = defaultDataDir();
     fs.mkdirSync(dir, { recursive: true });
     const ptr = pointerFile();
+    if (path.dirname(this.file) === dir) {
+      fs.rmSync(ptr, { force: true });
+      return;
+    }
+    const tmp = ptr + '.tmp';
     try {
-      if (path.dirname(this.file) === dir) fs.rmSync(ptr, { force: true });
-      else fs.writeFileSync(ptr, path.dirname(this.file), 'utf8');
-    } catch (_) {}
+      fs.writeFileSync(tmp, path.dirname(this.file), 'utf8');
+      fs.renameSync(tmp, ptr);
+    } catch (error) {
+      try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+      throw error;
+    }
   }
 
-  setCustomPath(dir) {
+  async setCustomPath(dir) {
     if (!dir) return this.file;
     const target = path.join(dir, 'novoterminal.json');
     if (target === this.file) return this.file;
-    this.file = target;
-    this.backupFile = target + '.bak';
-    if (fs.existsSync(target)) {
-      // an existing database already lives here → switch to it
-      this.load();
-    } else {
-      // empty location → move the current data there instead of resetting
-      this.data.settings.dataPath = dir;
-      this.persist();
+    await this.persistPending();
+    const { file, backupFile, recoveredFromBackup, archiveBeforeOverwrite, data } = this;
+    let created = false;
+    try {
+      this.file = target;
+      this.backupFile = target + '.bak';
+      if (fs.existsSync(target)) {
+        await this.load();
+      } else {
+        this.recoveredFromBackup = false;
+        this.archiveBeforeOverwrite = false;
+        await this.replaceData({ ...data, settings: { ...data.settings, dataPath: dir } });
+        created = true;
+      }
+      this.writePointer();
+    } catch (error) {
+      Object.assign(this, { file, backupFile, recoveredFromBackup, archiveBeforeOverwrite, data });
+      if (created) {
+        try { fs.unlinkSync(target); }
+        catch (cleanup) { this.logEvent('warn', 'unused store copy could not be removed', { code: cleanup.code }); }
+      }
+      throw error;
     }
-    this.writePointer();
     return this.file;
   }
 
   /** 主动读回当前库（解密 + 解析），用于搬迁后确认新位置可用再清理旧副本 */
-  verifyActiveFile() {
+  async verifyActiveFile() {
     try {
       const raw = fs.readFileSync(this.file, 'utf8');
       const plain = raw.startsWith(CIPHER_PREFIX)
-        ? safeStorage.decryptString(Buffer.from(raw.slice(CIPHER_PREFIX.length), 'base64'))
+        ? (await safeStorage.decryptStringAsync(Buffer.from(raw.slice(CIPHER_PREFIX.length), 'base64'))).result
         : raw;
       return !!JSON.parse(plain);
     } catch (_) {
@@ -295,13 +473,16 @@ class AssetStore {
     return removed;
   }
 
-  load() {
+  async load() {
+    this.recoveredFromBackup = false;
+    this.archiveBeforeOverwrite = false;
+    let reEncrypt = false;
     try {
       if (!fs.existsSync(this.file)) {
         this.data = defaultData();
         // 首次建库时若加密不可用会抛错：不能因落盘失败拦死启动，日志记录后以内存默认值继续
         try {
-          this.persist();
+          await this.persist();
         } catch (e) {
           console.error('[store] initial persist failed', e);
         }
@@ -311,8 +492,9 @@ class AssetStore {
       let parsed;
       if (raw.startsWith(CIPHER_PREFIX)) {
         const buf = Buffer.from(raw.slice(CIPHER_PREFIX.length), 'base64');
-        const plain = safeStorage.decryptString(buf);
-        parsed = JSON.parse(plain);
+        const decrypted = await safeStorage.decryptStringAsync(buf);
+        reEncrypt = !!decrypted.shouldReEncrypt;
+        parsed = JSON.parse(decrypted.result);
       } else {
         parsed = JSON.parse(raw);
       }
@@ -326,11 +508,15 @@ class AssetStore {
         if (fs.existsSync(this.backupFile)) {
           // 备份是上一份主库的副本，与主库同为密文，必须按 CIPHER_PREFIX 解密后再解析
           const braw = fs.readFileSync(this.backupFile, 'utf8');
-          const bplain = braw.startsWith(CIPHER_PREFIX)
-            ? safeStorage.decryptString(Buffer.from(braw.slice(CIPHER_PREFIX.length), 'base64'))
-            : braw;
+          let bplain = braw;
+          if (braw.startsWith(CIPHER_PREFIX)) {
+            const decrypted = await safeStorage.decryptStringAsync(Buffer.from(braw.slice(CIPHER_PREFIX.length), 'base64'));
+            reEncrypt = reEncrypt || !!decrypted.shouldReEncrypt;
+            bplain = decrypted.result;
+          }
           this.data = this.mergeParsed(JSON.parse(bplain));
           recovered = true;
+          this.recoveredFromBackup = true;
         }
       } catch (_) {}
       if (!recovered) {
@@ -345,6 +531,23 @@ class AssetStore {
       }
       this.normalizeTree();
     }
+    // 密钥轮换或更安全密钥可用时，返回的明文需要按当前密钥重新落盘一次
+    if (reEncrypt) {
+      try {
+        await this.persist();
+      } catch (e) {
+        this.logEvent('warn', 're-encrypt after key rotation failed', { message: e.message, code: e.code });
+      }
+    }
+    // 老库配色迁移若只改内存，用户在保存设置前改掉资产配色就会丢掉结果，检测到就立即落盘。
+    // 落盘失败不能把已经读出来的数据打回默认值，因此单独兜底，不进入外层 try 的恢复分支。
+    if (this._terminalThemeMigrated) {
+      try {
+        await this.persist();
+      } catch (e) {
+        this.logEvent('warn', 'terminal theme migration not persisted', { message: e.message });
+      }
+    }
   }
 
   /** 解析出的记录按默认值补齐，settings 单独合并，避免缺字段时 snapshot 直接崩 */
@@ -352,6 +555,7 @@ class AssetStore {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw Object.assign(new Error('asset store content is not an object'), { code: 'STORE_FORMAT' });
     }
+    this._terminalThemeMigrated = false;
     const data = Object.assign(defaultData(), parsed);
     data.settings = Object.assign(defaultData().settings, parsed.settings || {});
     // 手改过的凭证段可能缺项/带脏值，一律按表单同一套边界收敛
@@ -359,6 +563,16 @@ class AssetStore {
       .filter((c) => c && typeof c === 'object' && c.id)
       .map((c) => normalizeCredential(c, c));
     (Array.isArray(data.groups) ? data.groups : []).forEach((g) => normalizeAssets(g && g.nodes));
+    // 老库的终端配色还挂在资产上：只在设置里完全没有 terminalTheme 时迁移一次，
+    // 之后用户在设置页选任何方案都会把它落盘，不会反复覆盖
+    const rawSettings = parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {};
+    if (!('terminalTheme' in rawSettings)) {
+      const legacy = legacyTerminalTheme(data.groups);
+      if (legacy) {
+        data.settings.terminalTheme = legacy;
+        this._terminalThemeMigrated = true;
+      }
+    }
     return data;
   }
 
@@ -408,14 +622,14 @@ class AssetStore {
    * 加密落盘：库文件只允许以 safeStorage 密文写入，加密不可用或被拒时抛错，
    * 绝不退回明文，也不覆盖已存在的库（失败时保持磁盘现状）。
    */
-  encrypt(json) {
-    if (!safeStorage.isEncryptionAvailable()) {
+  async encrypt(json) {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) {
       throw Object.assign(new Error('safeStorage encryption unavailable'), {
         code: 'STORE_ENCRYPT_UNAVAILABLE',
       });
     }
     try {
-      return safeStorage.encryptString(json);
+      return await safeStorage.encryptStringAsync(json);
     } catch (e) {
       throw Object.assign(new Error('safeStorage encryption failed: ' + (e && e.message ? e.message : e)), {
         code: 'STORE_ENCRYPT_UNAVAILABLE',
@@ -423,21 +637,26 @@ class AssetStore {
     }
   }
 
-  persist() {
+  async persist() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const json = JSON.stringify(this.data, null, 2);
     // 先加密再落盘：加密失败时这一步就抛，下面不会碰任何文件
-    const enc = this.encrypt(json);
+    const enc = await this.encrypt(json);
     if (this.archiveBeforeOverwrite) this.archiveUnreadableFiles();
     const tmp = this.file + '.tmp';
     try {
       fs.writeFileSync(tmp, CIPHER_PREFIX + enc.toString('base64'), 'utf8');
       // 两阶段写：主库要么是上一版完整密文、要么是这一版，不会留半截；备份因此永远是好的
-      if (fs.existsSync(this.file)) fs.copyFileSync(this.file, this.backupFile);
+      if (!this.recoveredFromBackup && fs.existsSync(this.file)) {
+        fs.copyFileSync(this.file, this.backupFile + '.tmp');
+        fs.renameSync(this.backupFile + '.tmp', this.backupFile);
+      }
       fs.renameSync(tmp, this.file);
+      this.recoveredFromBackup = false;
     } catch (e) {
       try {
         fs.rmSync(tmp, { force: true });
+        fs.rmSync(this.backupFile + '.tmp', { force: true });
       } catch (_) {}
       throw e;
     } finally {
@@ -471,21 +690,21 @@ class AssetStore {
   persistSoon() {
     if (this._persistTimer) clearTimeout(this._persistTimer);
     this._persistTimer = setTimeout(() => {
-      this._persistTimer = null;
-      // 定时落盘没有调用方能接住异常，这里必须兜住，否则加密不可用会变成未捕获异常
-      try {
-        this.persist();
-      } catch (e) {
-        console.error('[store] deferred persist failed', e);
-      }
+      this.flushPersist().catch((e) => {
+        this.logEvent('warn', 'deferred store write failed', { message: e.message, code: e.code });
+      });
     }, 300);
   }
 
   flushPersist() {
+    return this.persistPending();
+  }
+
+  async persistPending() {
     if (!this._persistTimer) return;
     clearTimeout(this._persistTimer);
     this._persistTimer = null;
-    this.persist();
+    await this.persist();
   }
 
   /** 高级设置里的数据存储目录：附件类数据（AI 会话记录）都以此为根。 */
@@ -560,7 +779,7 @@ class AssetStore {
     this.data.groups.splice(at, 0, g);
   }
 
-  createGroup(payload) {
+  async createGroup(payload) {
     const input = payload || {};
     const pid = input.pid || '';
     if (pid) this.requireGroup(pid);
@@ -573,12 +792,12 @@ class AssetStore {
       nodes: [],
     };
     this.placeFolder(g);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'group created', { gid: g.id, pid, name: g.name });
     return this.snapshot();
   }
 
-  updateGroup(gid, payload) {
+  async updateGroup(gid, payload) {
     const g = this.requireGroup(gid);
     const input = payload || {};
     if ('pid' in input) {
@@ -601,7 +820,7 @@ class AssetStore {
     if (typeof input.open === 'boolean') g.open = input.open;
     const openOnly = typeof input.open === 'boolean' && Object.keys(input).length === 1;
     if (openOnly) this.persistSoon();
-    else this.persist();
+    else await this.persist();
     return this.snapshot();
   }
 
@@ -609,7 +828,7 @@ class AssetStore {
    * 拖动分组：改从属并排序。
    * @param {object} p { fromId, toGid, beforeId? } — beforeId 为同级的参考分组，null 表示排到末尾
    */
-  reorderGroups(p) {
+  async reorderGroups(p) {
     const input = p || {};
     const g = this.requireGroup(input.fromId);
     const toGid = input.toGid || '';
@@ -634,7 +853,7 @@ class AssetStore {
     }
     const parent = this.findGroup(toGid);
     if (parent) parent.open = true;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'group moved', { gid: g.id, toGid, beforeId });
     return this.snapshot();
   }
@@ -644,7 +863,7 @@ class AssetStore {
    * @param {object} p { assetId, toGid, beforeAssetId? }
    *   beforeAssetId null/absent → append to end of target group
    */
-  reorderAsset(p) {
+  async reorderAsset(p) {
     const assetId = p && p.assetId;
     const hit = assetId ? this.findAsset(assetId) : null;
     if (!hit) throw new Error(this.L('资产不存在', 'Asset not found'));
@@ -660,7 +879,7 @@ class AssetStore {
     }
     toG.nodes.splice(insertAt, 0, asset);
     toG.open = true;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset moved', {
       assetId,
       fromGid: fromG.id,
@@ -670,7 +889,7 @@ class AssetStore {
     return this.snapshot();
   }
 
-  deleteGroup(gid) {
+  async deleteGroup(gid) {
     const g = this.requireGroup(gid);
     const kids = this.childFolders(gid);
     if (kids.length) {
@@ -690,12 +909,12 @@ class AssetStore {
       );
     }
     this.data.groups = this.data.groups.filter((x) => x.id !== gid);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'group deleted', { gid, name: g.name });
     return this.snapshot();
   }
 
-  createAsset(gid, payload) {
+  async createAsset(gid, payload) {
     if (!this.data.groups.length) {
       throw new Error(this.L('还没有分组，请先新建一个分组', 'No group yet; create a group first'));
     }
@@ -710,15 +929,16 @@ class AssetStore {
       note: payload.note || '',
       ping: payload.ping || '—',
       pclass: payload.pclass || 'ok',
+      aiAccess: payload.aiAccess === 'allow' ? 'allow' : 'deny',
       methods: normalizeAssetMethods(payload.methods),
     };
     g.nodes.push(asset);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset created', { assetId: asset.id, gid: g.id, name: asset.name, host: asset.host });
     return { snapshot: this.snapshot(), asset };
   }
 
-  updateAsset(aid, payload) {
+  async updateAsset(aid, payload) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
     const targetGid = payload.gid;
@@ -735,6 +955,7 @@ class AssetStore {
       tags: payload.tags != null ? payload.tags : asset.tags,
       note: payload.note != null ? payload.note : asset.note,
       methods: payload.methods != null ? normalizeAssetMethods(payload.methods) : asset.methods,
+      aiAccess: payload.aiAccess != null ? (payload.aiAccess === 'allow' ? 'allow' : 'deny') : asset.aiAccess,
     });
     if (payload.auth != null) asset.auth = normalizeMainAuth(payload.auth);
     if (targetGid && targetGid !== group.id) {
@@ -746,7 +967,7 @@ class AssetStore {
       group = ng;
       this.logEvent('info', 'asset moved', { assetId: aid, fromGid, toGid: ng.id });
     }
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset updated', {
       assetId: aid,
       gid: group.id,
@@ -756,12 +977,12 @@ class AssetStore {
     return this.snapshot();
   }
 
-  deleteAsset(aid) {
+  async deleteAsset(aid) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
     hit.group.nodes = hit.group.nodes.filter((n) => n.id !== aid);
     this.data.recent = (this.data.recent || []).filter((r) => r.id !== aid);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset deleted', { assetId: aid, gid: hit.group.id, name: hit.asset.name });
     return this.snapshot();
   }
@@ -823,7 +1044,7 @@ class AssetStore {
    * 连接时勾了「记住凭证」：把这次的答案写进该访问方式的凭证设置，之后这条方式不再询问。
    * 只写方式级，不动资产级主凭证；日志只记模式，不记账号与口令。
    */
-  rememberMethodAuth(aid, methodId, answer) {
+  async rememberMethodAuth(aid, methodId, answer) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
     const methods = { ...(hit.asset.methods || {}) };
@@ -837,7 +1058,7 @@ class AssetStore {
     row.auth = auth;
     methods[methodId] = row;
     hit.asset.methods = methods;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'method credential remembered', {
       assetId: aid,
       methodId,
@@ -846,11 +1067,11 @@ class AssetStore {
     return this.snapshot();
   }
 
-  createCredential(payload) {
+  async createCredential(payload) {
     const credential = normalizeCredential(this.assertCredentialSecrets(payload), null);
     credential.name = credential.name || this.L('未命名凭证', 'Unnamed credential');
     this.data.credentials.push(credential);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential created', {
       credentialId: credential.id,
       name: credential.name,
@@ -860,13 +1081,13 @@ class AssetStore {
   }
 
   /** 换类型即换字段：normalizeCredential 只保留当前 kind 用到的秘密，另一类的旧值自然消失。 */
-  updateCredential(cid, payload) {
+  async updateCredential(cid, payload) {
     const current = this.requireCredential(cid);
     const index = this.data.credentials.indexOf(current);
     const credential = normalizeCredential(this.assertCredentialSecrets(payload), current);
     credential.name = credential.name || this.L('未命名凭证', 'Unnamed credential');
     this.data.credentials[index] = credential;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential updated', {
       credentialId: cid,
       name: credential.name,
@@ -918,7 +1139,7 @@ class AssetStore {
     return count;
   }
 
-  deleteCredential(cid) {
+  async deleteCredential(cid) {
     const current = this.requireCredential(cid);
     // 引用不检查就会留下打不开的资产：连接时才炸在「凭证不存在或已被删除」，界面上毫无预兆
     const refs = this.credentialRefCount(cid);
@@ -932,13 +1153,13 @@ class AssetStore {
       );
     }
     this.data.credentials = this.data.credentials.filter((c) => c !== current);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential deleted', { credentialId: cid, name: current.name });
     return this.snapshot();
   }
 
   /** 凭证列表是扁平数组，排序只按参考点插入；beforeId 为空表示移到末尾。 */
-  reorderCredential(p) {
+  async reorderCredential(p) {
     const fromId = p && p.fromId;
     const moved = this.requireCredential(fromId);
     const beforeId = p && p.beforeId && p.beforeId !== fromId ? p.beforeId : null;
@@ -949,7 +1170,7 @@ class AssetStore {
       0,
       moved
     );
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential moved', { credentialId: fromId, beforeId });
     return this.snapshot();
   }
@@ -959,7 +1180,7 @@ class AssetStore {
     return RECENT_LIMIT;
   }
 
-  pushRecent(asset, method) {
+  async pushRecent(asset, method) {
     if (!asset || !asset.id) return this.snapshot();
     const mid = method && (method.id || method.protocol);
     if (!mid) return this.snapshot();
@@ -976,20 +1197,16 @@ class AssetStore {
       time: Date.now(),
     };
     // One entry per asset+method so SSH/RDP on the same host can both appear
-    this.data.recent = (this.data.recent || []).filter(
-      (r) => !(r.id === asset.id && r.method === item.method)
-    );
-    this.data.recent.unshift(item);
-    this.data.recent = this.data.recent.slice(0, this.recentCap());
-    this.persist();
+    const recent = (this.data.recent || []).filter((r) => !(r.id === asset.id && r.method === item.method));
+    await this.replaceData({ ...this.data, recent: [item, ...recent].slice(0, this.recentCap()) });
     return this.snapshot();
   }
 
-  removeRecent(id, method) {
+  async removeRecent(id, method) {
     this.data.recent = (this.data.recent || []).filter(
       (r) => !(r.id === id && r.method === method)
     );
-    this.persist();
+    await this.persist();
     return this.snapshot();
   }
 
@@ -1012,23 +1229,55 @@ class AssetStore {
   }
 
   /** 存储位置不在这里改：换路径必须走主进程的 switchDataPath，它同时搬日志与 AI 会话目录 */
-  updateSettings(patch) {
-    this.data.settings = Object.assign({}, this.data.settings, patch);
-    this.persist();
+  async updateSettings(patch) {
+    await this.replaceData({ ...this.data, settings: { ...this.data.settings, ...patch } });
     return this.snapshot().settings;
   }
 
-  importGroups(jsonText) {
+  async replaceData(data) {
+    const previous = this.data;
+    this.data = data;
+    try {
+      await this.persist();
+    } catch (error) {
+      this.data = previous;
+      throw error;
+    }
+  }
+
+  async restoreData({ settings, assets, credentials }) {
+    const data = { ...this.data, settings: { ...this.data.settings, ...settings } };
+    if (assets !== null) {
+      data.groups = this.parseGroups(assets);
+    }
+    if (credentials !== null) {
+      data.credentials = this.parseCredentials(credentials);
+    }
+    const previous = this.data;
+    try {
+      this.data = data;
+      if (assets !== null) this.normalizeTree();
+    } finally {
+      this.data = previous;
+    }
+    await this.replaceData(data);
+  }
+
+  parseGroups(jsonText) {
     const groups = JSON.parse(jsonText);
     if (!Array.isArray(groups) || groups.some((g) => !g || typeof g !== 'object' || !g.id)) {
       throw new Error(this.L('导入内容不是有效的分组列表', 'Not a valid group list'));
     }
-    this.data.groups = groups;
     // 导入内容是外部输入，与读库走同一条收敛，脏值不能绕过校验直接进运行时
-    this.data.groups.forEach((g) => normalizeAssets(g && g.nodes));
+    groups.forEach((g) => normalizeAssets(g && g.nodes));
+    return groups;
+  }
+
+  async importGroups(jsonText) {
+    this.data.groups = this.parseGroups(jsonText);
     // 导出的扁平分组可能没有 pid，重新补默认值并修断链/成环
     this.normalizeTree();
-    this.persist();
+    await this.persist();
     return this.snapshot();
   }
 
@@ -1037,14 +1286,17 @@ class AssetStore {
     return (this.data.credentials || []).map((c) => normalizeCredential(c, c));
   }
 
-  importCredentials(jsonText) {
+  parseCredentials(jsonText) {
     const parsed = JSON.parse(jsonText);
     if (!Array.isArray(parsed) || parsed.some((c) => !c || typeof c !== 'object' || !c.id)) {
       throw new Error(this.L('导入内容不是有效的凭证列表', 'Not a valid credential list'));
     }
     // 保留原 id：资产里的 credentialId 只有在不换主键的情况下才还指得上
-    this.data.credentials = parsed.map((c) => normalizeCredential(c, c));
-    this.persist();
+    return parsed.map((c) => normalizeCredential(c, c));
+  }
+
+  async importCredentials(jsonText) {
+    await this.replaceData({ ...this.data, credentials: this.parseCredentials(jsonText) });
     return this.snapshot();
   }
 }
@@ -1052,6 +1304,14 @@ class AssetStore {
 module.exports = {
   AssetStore,
   authKindsFor,
+  cleanHexColor,
+  sanitizeTerminalTheme,
+  cleanSettings,
+  clampedLogTotalMb,
+  clampedZoom,
+  cleanOpacity,
+  SETTING_THEMES,
+  SETTING_FONT_SIZES,
   CREDENTIAL_SECRET_MAX,
   RECENT_LIMIT,
   LOG_TOTAL_DEFAULT_MB,

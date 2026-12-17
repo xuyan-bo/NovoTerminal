@@ -6,10 +6,28 @@
  * 背景色则由 preset 给出，这样新增配色只需要往表里加一行。
  */
 
+import { ref } from 'vue';
+
 /** 深/浅两套文本与强调色的兜底值，预设只负责背景系 */
 const BASE_TEXT = {
-  dark: { text: '#e6edf3', text2: '#8b9bb0', text3: '#5c6b80' },
-  light: { text: '#303133', text2: '#606266', text3: '#909399' },
+  dark: { text: '#eceef1', text2: '#9aa3ae', text3: '#666f7b' },
+  light: { text: '#171a1f', text2: '#5a6472', text3: '#8b94a1' },
+};
+
+/** 阴影刻度按明暗各一套：浅色靠「极浅投影」，深色靠深投影，卡片不再依赖外描边 */
+const SHADOWS = {
+  dark: {
+    s1: '0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05)',
+    s2: '0 10px 28px rgba(0, 0, 0, 0.48)',
+    s3: '0 32px 80px rgba(0, 0, 0, 0.62)',
+    hl: 'rgba(255, 255, 255, 0.05)',
+  },
+  light: {
+    s1: '0 1px 2px rgba(16, 24, 40, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9)',
+    s2: '0 10px 24px rgba(16, 24, 40, 0.1)',
+    s3: '0 28px 64px rgba(16, 24, 40, 0.18)',
+    hl: 'rgba(255, 255, 255, 0.9)',
+  },
 };
 
 /**
@@ -18,31 +36,31 @@ const BASE_TEXT = {
  */
 export const BG_PRESETS = [
   // 深色 9 套（配合「自定义」正好排满两行，每行 5 个）
-  { id: 'night', zh: '深空', en: 'Deep Space', mode: 'dark', accent: '#409eff', bgApp: '#0f1419', bgPanel: '#151b23', bgElevated: '#1c2430', bgHover: '#243041', border: '#2a3544' },
-  { id: 'ink', zh: '曜石', en: 'Obsidian', mode: 'dark', accent: '#6ea8fe', bgApp: '#0a0a0b', bgPanel: '#121214', bgElevated: '#1a1a1d', bgHover: '#232328', border: '#2d2d33' },
-  { id: 'graphite', zh: '碳灰', en: 'Carbon', mode: 'dark', accent: '#8b9bb0', bgApp: '#14171a', bgPanel: '#1b1f23', bgElevated: '#24292e', bgHover: '#2e353b', border: '#3a424a' },
-  { id: 'navy', zh: '深海', en: 'Abyss', mode: 'dark', accent: '#4c9aff', bgApp: '#0c1a2b', bgPanel: '#12233a', bgElevated: '#19304c', bgHover: '#21405f', border: '#2b4f73' },
-  { id: 'indigo', zh: '星河', en: 'Nebula', mode: 'dark', accent: '#7b8cf0', bgApp: '#141529', bgPanel: '#1b1d35', bgElevated: '#242845', bgHover: '#2e3454', border: '#3b416b' },
-  { id: 'plum', zh: '桑葚', en: 'Mulberry', mode: 'dark', accent: '#b57bd6', bgApp: '#1a1220', bgPanel: '#241a2c', bgElevated: '#301f38', bgHover: '#3d2746', border: '#4e3159' },
-  { id: 'teal', zh: '松林', en: 'Pine', mode: 'dark', accent: '#2fbfa0', bgApp: '#0e1f1c', bgPanel: '#132b26', bgElevated: '#1b3a33', bgHover: '#234a41', border: '#2d5d51' },
-  { id: 'forest', zh: '苔原', en: 'Tundra', mode: 'dark', accent: '#5aa86a', bgApp: '#101a13', bgPanel: '#16231a', bgElevated: '#1e2f22', bgHover: '#273d2c', border: '#334f39' },
-  { id: 'scarlet', zh: '铁锈', en: 'Rust', mode: 'dark', accent: '#e06a6a', bgApp: '#1f1112', bgPanel: '#2a1618', bgElevated: '#371c1f', bgHover: '#452427', border: '#553033' },
+  { id: 'night', zh: '深空', en: 'Deep Space', mode: 'dark', accent: '#5b8cff', bgApp: '#0a0b0d', bgPanel: '#131619', bgElevated: '#1a1e23', bgHover: '#22272e', border: '#23282f' },
+  { id: 'ink', zh: '曜石', en: 'Obsidian', mode: 'dark', accent: '#6ea8fe', bgApp: '#0b0c0e', bgPanel: '#121316', bgElevated: '#191b1f', bgHover: '#202329', border: '#282c33' },
+  { id: 'graphite', zh: '碳灰', en: 'Carbon', mode: 'dark', accent: '#9aa7b8', bgApp: '#14161a', bgPanel: '#1a1d22', bgElevated: '#21252b', bgHover: '#282d34', border: '#333941' },
+  { id: 'navy', zh: '深海', en: 'Abyss', mode: 'dark', accent: '#4c9aff', bgApp: '#0c1622', bgPanel: '#111d2b', bgElevated: '#182636', bgHover: '#1f3044', border: '#2a4058' },
+  { id: 'indigo', zh: '星河', en: 'Nebula', mode: 'dark', accent: '#7b8cf0', bgApp: '#121327', bgPanel: '#191b33', bgElevated: '#21243f', bgHover: '#292d4c', border: '#373c60' },
+  { id: 'plum', zh: '桑葚', en: 'Mulberry', mode: 'dark', accent: '#b57bd6', bgApp: '#18111e', bgPanel: '#211826', bgElevated: '#2b1f31', bgHover: '#35273c', border: '#452f4d' },
+  { id: 'teal', zh: '松林', en: 'Pine', mode: 'dark', accent: '#2fbfa0', bgApp: '#0d1a18', bgPanel: '#12221f', bgElevated: '#182d29', bgHover: '#1f3833', border: '#2a4a43' },
+  { id: 'forest', zh: '苔原', en: 'Tundra', mode: 'dark', accent: '#5aa86a', bgApp: '#0f1811', bgPanel: '#141f16', bgElevated: '#1b2a1d', bgHover: '#223426', border: '#2f4533' },
+  { id: 'scarlet', zh: '铁锈', en: 'Rust', mode: 'dark', accent: '#e06a6a', bgApp: '#1c1011', bgPanel: '#251416', bgElevated: '#30191c', bgHover: '#3b2024', border: '#4b2a2e' },
 
   // 浅色 9 套
-  { id: 'bright', zh: '象牙', en: 'Ivory', mode: 'light', accent: '#409eff', bgApp: '#f5f7fa', bgPanel: '#ffffff', bgElevated: '#f0f3f8', bgHover: '#e8eef6', border: '#dcdfe6' },
-  { id: 'snow', zh: '宣纸', en: 'Paper', mode: 'light', accent: '#409eff', bgApp: '#fbfcfd', bgPanel: '#ffffff', bgElevated: '#f4f7fa', bgHover: '#eaeff5', border: '#dde4ec' },
-  { id: 'silver', zh: '雾霾', en: 'Haze', mode: 'light', accent: '#5c6b80', bgApp: '#f4f5f7', bgPanel: '#fcfcfd', bgElevated: '#eceef1', bgHover: '#e3e6ea', border: '#d7dbe1' },
-  { id: 'sky', zh: '冰川', en: 'Glacier', mode: 'light', accent: '#2f7fd1', bgApp: '#eef5fd', bgPanel: '#f9fcff', bgElevated: '#e3eefb', bgHover: '#d5e5f8', border: '#c3d9f4' },
-  { id: 'mint', zh: '薄荷', en: 'Mint', mode: 'light', accent: '#1f9b8e', bgApp: '#eefaf7', bgPanel: '#f8fefc', bgElevated: '#e1f5ef', bgHover: '#d1ece5', border: '#bee3da' },
-  { id: 'emerald', zh: '嫩芽', en: 'Sprout', mode: 'light', accent: '#2f9e63', bgApp: '#f1faf4', bgPanel: '#fbfefc', bgElevated: '#e7f4ec', bgHover: '#d9ecdf', border: '#c7e0cf' },
-  { id: 'gold', zh: '奶油', en: 'Cream', mode: 'light', accent: '#c99a13', bgApp: '#fdf8e9', bgPanel: '#fffdf6', bgElevated: '#fbf1d6', bgHover: '#f6e7c0', border: '#efdca8' },
-  { id: 'rose', zh: '珊瑚', en: 'Coral', mode: 'light', accent: '#d94f6a', bgApp: '#fdeef1', bgPanel: '#fff8fa', bgElevated: '#fbe1e7', bgHover: '#f7d0da', border: '#f0c0cb' },
-  { id: 'violet', zh: '薰衣草', en: 'Lavender', mode: 'light', accent: '#7a5bd6', bgApp: '#f5f1fd', bgPanel: '#fbf9ff', bgElevated: '#ede5fa', bgHover: '#e1d6f6', border: '#d3c4f1' },
+  { id: 'bright', zh: '象牙', en: 'Ivory', mode: 'light', accent: '#3b6fe0', bgApp: '#f4f5f7', bgPanel: '#ffffff', bgElevated: '#f7f8fa', bgHover: '#eceff3', border: '#e3e7ed' },
+  { id: 'snow', zh: '宣纸', en: 'Paper', mode: 'light', accent: '#3b6fe0', bgApp: '#f7f8fa', bgPanel: '#ffffff', bgElevated: '#f1f4f8', bgHover: '#e7ecf4', border: '#dde3ec' },
+  { id: 'silver', zh: '雾霾', en: 'Haze', mode: 'light', accent: '#55637a', bgApp: '#f2f3f5', bgPanel: '#fbfbfc', bgElevated: '#eaecef', bgHover: '#e1e4e9', border: '#d6dae1' },
+  { id: 'sky', zh: '冰川', en: 'Glacier', mode: 'light', accent: '#2f7fd1', bgApp: '#eaf2fc', bgPanel: '#f7fbff', bgElevated: '#dfeefa', bgHover: '#d2e5f8', border: '#c0d8f2' },
+  { id: 'mint', zh: '薄荷', en: 'Mint', mode: 'light', accent: '#1f9b8e', bgApp: '#eaf8f4', bgPanel: '#f6fdfb', bgElevated: '#ddf2ec', bgHover: '#cfe9e2', border: '#bae0d6' },
+  { id: 'emerald', zh: '嫩芽', en: 'Sprout', mode: 'light', accent: '#2f9e63', bgApp: '#edf8f1', bgPanel: '#f9fefa', bgElevated: '#e3f2e9', bgHover: '#d5e9dc', border: '#c2ddcb' },
+  { id: 'gold', zh: '奶油', en: 'Cream', mode: 'light', accent: '#b4830f', bgApp: '#faf4e6', bgPanel: '#fffdf7', bgElevated: '#f8eed6', bgHover: '#f3e4c0', border: '#ecd9a6' },
+  { id: 'rose', zh: '珊瑚', en: 'Coral', mode: 'light', accent: '#d94f6a', bgApp: '#fbeaee', bgPanel: '#fff7f9', bgElevated: '#f9dfe5', bgHover: '#f4ced8', border: '#eebdc8' },
+  { id: 'violet', zh: '薰衣草', en: 'Lavender', mode: 'light', accent: '#7a5bd6', bgApp: '#f3eefc', bgPanel: '#faf7ff', bgElevated: '#ebe3fa', bgHover: '#dfd3f6', border: '#d0c0f0' },
 ];
 
 /** 用户自定义背景色：由底色亮度推出面板/悬浮层/描边，深浅文本色跟着亮度走 */
 export function buildCustomPreset(hex) {
-  const base = normalizeHex(hex) || '#151b23';
+  const base = normalizeHex(hex) || '#131619';
   const { r, g, b } = hexToRgb(base);
   const light = (0.299 * r + 0.587 * g + 0.114 * b) > 140;
   return {
@@ -62,7 +80,6 @@ export function buildCustomPreset(hex) {
 /**
  * 主题色候选：按明暗各给一套推荐色，与背景预设同构（名称同 BG_PRESETS 不走 i18n 表）。
  * 深色背景上要够亮才看得清，浅色背景上要够深才压得住，所以两套不是同一批色值。
- * 每套 9 个，加上末尾的自定义入口正好排满两行。
  */
 export const ACCENT_PRESETS = [
   { hex: '#3fb950', zh: '青绿', en: 'Green', mode: 'dark' },
@@ -83,8 +100,10 @@ export const ACCENT_PRESETS = [
   { hex: '#db2777', zh: '玫红', en: 'Rose', mode: 'light' },
   { hex: '#dc2626', zh: '朱红', en: 'Red', mode: 'light' },
   { hex: '#8a6a3f', zh: '沙棕', en: 'Sand', mode: 'light' },
-  { hex: '#6b7280', zh: '石墨', en: 'Graphite', mode: 'light' },
 ];
+
+/** 自定义主题色的初值：不在推荐表里，选中后能与内置色明确区分 */
+export const CUSTOM_ACCENT_DEFAULT = '#8b5cf6';
 
 export const UI_OPACITY_MIN = 0;
 
@@ -148,6 +167,29 @@ export function systemPrefersLight() {
   return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
 }
 
+/**
+ * 系统明暗的版本号：Electron 的 prefers-color-scheme 由主进程的 nativeTheme.themeSource 决定，
+ * 从「深色」切到「跟随系统」要等主进程改完 themeSource 才翻转。只在切换那一刻读一次拿到的是旧值
+ * （设置页的推荐列表会停在另一套明暗上），所以系统明暗必须是可监听的引用。
+ */
+export const systemThemeTick = ref(0);
+
+/** 订阅系统明暗变化，返回取消函数；命中 system 主题时靠它把外观按新明暗重贴一遍 */
+export function watchSystemTheme(onChange) {
+  const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)');
+  if (!mq || (!mq.addEventListener && !mq.addListener)) return () => {};
+  const handler = () => {
+    systemThemeTick.value += 1;
+    if (onChange) onChange(!!mq.matches);
+  };
+  if (mq.addEventListener) mq.addEventListener('change', handler);
+  else mq.addListener(handler);
+  return () => {
+    if (mq.removeEventListener) mq.removeEventListener('change', handler);
+    else if (mq.removeListener) mq.removeListener(handler);
+  };
+}
+
 /** 纯地址形式：<el-image> 的 src 直接用它，CSS 里再包一层 url() */
 export function backgroundImageSrc(name) {
   const file = String(name || '').trim();
@@ -163,12 +205,21 @@ export function backgroundImageUrl(name) {
   return src ? `url("${src}")` : '';
 }
 
+/** 最近一次应用的外观设置：系统明暗翻转时按新明暗原地重贴，不用调用方再传一份 */
+let lastApplied = null;
+
+/** 系统明暗变化后重贴最近一次的外观：跟随系统与设置页未保存的预览都靠它回到正确的一套 */
+export function reapplyAppearance() {
+  if (lastApplied) applyAppearance(lastApplied);
+}
+
 /**
  * 应用外观。返回实际生效的 { light, preset, accent }，设置页预览与启动恢复共用这一条路径。
  * 不落盘、不广播，调用方负责决定是临时预览还是保存后生效。
  */
 export function applyAppearance(settings) {
   const s = settings || {};
+  lastApplied = s;
   const root = document.documentElement;
   const theme = s.theme === 'light' || s.theme === 'dark' ? s.theme : 'system';
   const light = theme === 'light' || (theme === 'system' && systemPrefersLight());
@@ -202,16 +253,27 @@ export function applyAppearance(settings) {
   root.style.setProperty('--bg-panel', hexToRgba(preset.bgPanel, alpha));
   root.style.setProperty('--bg-elevated', hexToRgba(preset.bgElevated, alpha));
   root.style.setProperty('--bg-hover', hexToRgba(preset.bgHover, alpha));
+  // 凹陷区（输入框、终端外框）：比画布再退一档，深色向白、浅色向黑各混 3%
+  root.style.setProperty('--bg-sunken', mixHex(preset.bgApp, preset.mode === 'light' ? '#000000' : '#ffffff', 0.03));
   // 浮层（弹窗、下拉、气泡）不跟随不透明度，始终用不透明底色，否则内容会透过弹窗看到主界面
   root.style.setProperty('--bg-app-solid', preset.bgApp);
   root.style.setProperty('--bg-panel-solid', preset.bgPanel);
   root.style.setProperty('--bg-elevated-solid', preset.bgElevated);
   root.style.setProperty('--border', preset.border);
+  // 强描边：基础描边再往前景色方向走一档，只用在表格头、浮层外框这类需要硬边界的位置
+  root.style.setProperty('--border-strong', mixHex(preset.border, preset.mode === 'light' ? '#000000' : '#ffffff', 0.1));
   root.style.setProperty('--text', text.text);
   root.style.setProperty('--text-2', text.text2);
   root.style.setProperty('--text-3', text.text3);
   root.style.setProperty('--accent', accent);
   root.style.setProperty('--accent-soft', hexToRgba(accent, preset.mode === 'light' ? 0.12 : 0.15));
+
+  // 阴影与顶部高光按明暗整套切换：浅色靠极浅投影，深色靠深投影 + 1px 顶高光
+  const shadow = SHADOWS[preset.mode] || SHADOWS.dark;
+  root.style.setProperty('--shadow-1', shadow.s1);
+  root.style.setProperty('--shadow-2', shadow.s2);
+  root.style.setProperty('--shadow-3', shadow.s3);
+  root.style.setProperty('--panel-highlight', shadow.hl);
 
   // Element Plus 的主色系是它自己的变量，不跟着 --accent 走，必须逐个映射
   root.style.setProperty('--el-color-primary', accent);

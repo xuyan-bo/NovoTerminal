@@ -13,8 +13,12 @@
  */
 
 const fs = require('fs');
+const { redactToolOutput } = require('../logs/logStore');
+const { normalizeRows, normalizeWorkflow, normalizeJob } = require('./aiOps');
 const fsp = require('fs/promises');
 const path = require('path');
+const { normalizeRules } = require('./aiPermission');
+const { attachmentIds } = require('./aiAttachments');
 
 const ROOT_DIR = 'ai-sessions';
 const INDEX_FILE = 'index.list';
@@ -32,6 +36,8 @@ const CONTEXT_PARTS = 8;
 const ANSWER_CHARS = 200000;
 const CONTEXT_ARGS_CHARS = 4000;
 const CONTEXT_CALLS = 8;
+const AGENT_ENTRIES = 300;
+const PERMISSION_VALUES = ['ask', 'auto', 'full'];
 
 function str(v, max) {
   return typeof v === 'string' ? v.slice(0, max) : '';
@@ -73,6 +79,33 @@ function normalizeContentParts(list) {
   return out;
 }
 
+/** 会话引用的目标资产（多机范围）：只留合法资产 id 与展示名，重启后面板据此重连。 */
+function normalizeTargetAssets(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const t of list.slice(0, 16)) {
+    if (!t || typeof t !== 'object') continue;
+    const id = str(t.assetId, 64);
+    if (!ASSET_KEY.test(id)) continue;
+    if (out.some((x) => x.assetId === id)) continue;
+    out.push({ assetId: id, assetName: str(t.assetName, 120) });
+  }
+  return out.length ? out : null;
+}
+
+/** 会话级审批级别与模型覆盖：只留合法值，未知/损坏字段一律丢弃，读取端按「未覆盖」回落默认。 */
+function normalizeOverrides(src) {
+  const out = {};
+  if (src && PERMISSION_VALUES.includes(src.permission)) out.permission = src.permission;
+  const m = src && src.modelRef;
+  if (m && typeof m === 'object') {
+    const serviceId = str(m.serviceId, 64).trim();
+    const modelId = str(m.modelId, 120).trim();
+    if (serviceId && modelId) out.modelRef = { serviceId, modelId };
+  }
+  return out;
+}
+
 function summaryOf(rec) {
   let preview = '';
   for (let i = rec.messages.length - 1; i >= 0; i -= 1) {
@@ -82,9 +115,17 @@ function summaryOf(rec) {
       break;
     }
   }
+  // 只认最后一条整轮统计：这一轮成功就没标记，失败才留错误码，下一轮成功即自动消掉。
+  // 手动停止留下的 AI_CANCELED 不算异常，旧记录里带着它也不能把会话标成失败。
+  let lastTurn = null;
+  for (let i = rec.messages.length - 1; i >= 0; i -= 1) {
+    if (rec.messages[i].role === 'turn') { lastTurn = rec.messages[i]; break; }
+  }
+  const lastError = lastTurn && lastTurn.error && lastTurn.error !== 'AI_CANCELED' ? lastTurn.error : '';
   return {
     id: rec.id,
     title: rec.title,
+    pinned: !!rec.pinned,
     createdAt: rec.createdAt,
     updatedAt: rec.updatedAt,
     assetId: rec.assetId,
@@ -92,6 +133,7 @@ function summaryOf(rec) {
     protocol: rec.protocol,
     host: rec.host,
     port: rec.port,
+    lastError,
     // 与面板里「未归档」那一行同口径：提问与正文算消息，命令/审批/反问算步骤，否则同一段对话两处数字对不上
     messages: rec.messages.filter((m) => m.role === 'user' || m.role === 'ai').length,
     steps: rec.messages.filter((m) => m.role === 'step' || m.role === 'approval' || m.role === 'choice').length,
@@ -180,6 +222,9 @@ class AiSessionStore {
     const file = this.fileOf(record.assetId, record.protocol, record.id);
     const prev = this._readFile(file);
     const context = record.context && Array.isArray(record.context.messages) ? normalizeContext(record.context) : null;
+    // touch=false 表示「内容没变、只换了标题」的写回（AI 自动命名）：沿用原来的 updatedAt，
+    // 否则列表排序与未读标记都会被这次纯展示性的写盘搅乱。
+    const keepTime = record.touch === false && prev;
     const rec = {
       version: 2,
       id: record.id,
@@ -190,10 +235,32 @@ class AiSessionStore {
       port: Number.isInteger(record.port) ? record.port : 0,
       title: str(record.title, 120),
       createdAt: prev ? prev.createdAt : record.createdAt || Date.now(),
-      updatedAt: Date.now(),
+      updatedAt: keepTime ? (Number(prev.updatedAt) || Date.now()) : Date.now(),
+      // 置顶标记不在归档链路里传：只认磁盘上的现值，后续每轮覆盖写不会把它洗掉
+      pinned: prev ? !!prev.pinned : false,
       messages: (record.messages || []).map(normalizeMessage).filter(Boolean),
       context,
     };
+    const targets = normalizeTargetAssets(record.targetAssets);
+    const workflows = record.workflows ?? prev?.workflows;
+    if (Array.isArray(workflows)) rec.workflows = workflows.slice(-12).map((item) => normalizeWorkflow(item, redactToolOutput)).filter(Boolean);
+    const jobs = record.jobs ?? prev?.jobs;
+    if (Array.isArray(jobs)) rec.jobs = jobs.slice(-24).map((item) => normalizeJob(item, redactToolOutput)).filter(Boolean);
+    if (targets) rec.targetAssets = targets;
+    // 会话覆盖项随记录落盘：只有调用方显式给了字段才覆盖，没给时沿用旧值，
+    // 避免某条只写正文的归档路径把磁盘上的审批级别/模型选择洗掉
+    const ov = normalizeOverrides({
+      permission: record.permission === undefined ? prev?.permission : record.permission,
+      modelRef: record.modelRef === undefined ? prev?.modelRef : record.modelRef,
+    });
+    if (ov.permission) rec.permission = ov.permission;
+    if (ov.modelRef) rec.modelRef = ov.modelRef;
+    const rules = record.permissionRules ?? prev?.permissionRules;
+    if (Array.isArray(rules)) rec.permissionRules = normalizeRules(rules);
+    const draft = typeof record.draft === 'string' ? record.draft : prev?.draft;
+    if (typeof draft === 'string' && draft) rec.draft = draft;
+    const draftIds = attachmentIds(record.draftAttachmentIds ?? prev?.draftAttachmentIds);
+    if (draftIds.length) rec.draftAttachmentIds = draftIds;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // 先写临时文件再改名：中途崩溃不会留下半截 JSON
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
@@ -204,6 +271,7 @@ class AiSessionStore {
     return summary;
   }
 
+  /** 改名只改标题，不动 updatedAt：改个名字不该把会话顶到最前，也不该让它变成「未读」。 */
   rename(assetId, protocol, id, title) {
     const file = this.fileOf(assetId, protocol, id);
     const rec = this._readFile(file);
@@ -211,7 +279,22 @@ class AiSessionStore {
     const next = str(title, 120).trim();
     if (!next) throw this.error('AI_REQUEST', 'empty title');
     rec.title = next;
-    rec.updatedAt = Date.now();
+    fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+    const summary = summaryOf(rec);
+    this._indexPut(path.dirname(file), path.basename(file), file, summary);
+    return summary;
+  }
+
+  /**
+   * 置顶/取消置顶：只改标记不动 updatedAt——置顶不应该把会话在时间排序里顶到最新，
+   * 顺序由读取端（Pinned 分组优先）决定。
+   */
+  pin(assetId, protocol, id, pinned) {
+    const file = this.fileOf(assetId, protocol, id);
+    const rec = this._readFile(file);
+    if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
+    rec.pinned = !!pinned;
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
     fs.renameSync(file + '.tmp', file);
     const summary = summaryOf(rec);
@@ -225,6 +308,60 @@ class AiSessionStore {
     this._indexDrop(path.dirname(file), path.basename(file));
     this.log && this.log.info('ai', 'ai session deleted', { sessionId: id, assetId });
     return { ok: true };
+  }
+
+  /**
+   * 只更新目标范围清单，不动 updatedAt——用户增删目标资产不该把会话顶到列表最前。
+   * 空清单 = 删除字段（回到「全部资产」语义）；记录不存在则报 AI_SESSION_GONE。
+   */
+  setTargetAssets(assetId, protocol, id, targets) {
+    const file = this.fileOf(assetId, protocol, id);
+    const rec = this._readFile(file);
+    if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
+    const norm = normalizeTargetAssets(targets);
+    if (norm) rec.targetAssets = norm;
+    else delete rec.targetAssets;
+    fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+    const summary = summaryOf(rec);
+    this._indexPut(path.dirname(file), path.basename(file), file, summary);
+    return summary;
+  }
+
+  /**
+   * 只更新会话级覆盖项（审批级别 / 模型选择），不动 updatedAt——改偏好不该把会话顶到列表最前。
+   * 传入对象里出现了哪个键就改哪个；非法值按清除处理。记录不存在报 AI_SESSION_GONE。
+   */
+  setOverrides(assetId, protocol, id, patch) {
+    const file = this.fileOf(assetId, protocol, id);
+    const rec = this._readFile(file);
+    if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
+    const src = patch && typeof patch === 'object' ? patch : {};
+    if (Object.prototype.hasOwnProperty.call(src, 'permission')) {
+      const ov = normalizeOverrides({ permission: src.permission });
+      if (ov.permission) rec.permission = ov.permission;
+      else delete rec.permission;
+    }
+    if (Object.prototype.hasOwnProperty.call(src, 'modelRef')) {
+      const ov = normalizeOverrides({ modelRef: src.modelRef });
+      if (ov.modelRef) rec.modelRef = ov.modelRef;
+      else delete rec.modelRef;
+    }
+    if (typeof src.draft === 'string') {
+      if (src.draft) rec.draft = src.draft;
+      else delete rec.draft;
+    }
+    if (Array.isArray(src.draftAttachmentIds)) {
+      const ids = attachmentIds(src.draftAttachmentIds);
+      if (ids.length) rec.draftAttachmentIds = ids;
+      else delete rec.draftAttachmentIds;
+    }
+    if (Array.isArray(src.permissionRules)) rec.permissionRules = normalizeRules(src.permissionRules);
+    fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
+    fs.renameSync(file + '.tmp', file);
+    const summary = summaryOf(rec);
+    this._indexPut(path.dirname(file), path.basename(file), file, summary);
+    return summary;
   }
 
   /**
@@ -386,10 +523,51 @@ class AiSessionStore {
   _parseRecord(parsed, skipContext) {
     if (!parsed || !Array.isArray(parsed.messages) || typeof parsed.id !== 'string') return null;
     parsed.messages = parsed.messages.map(normalizeMessage).filter(Boolean);
+    if (Array.isArray(parsed.workflows)) {
+      parsed.workflows = parsed.workflows.slice(-12).map((item) => normalizeWorkflow(item, redactToolOutput)).filter(Boolean);
+    }
+    if (Array.isArray(parsed.jobs)) parsed.jobs = parsed.jobs.slice(-24).map((item) => normalizeJob(item, redactToolOutput)).filter(Boolean);
     parsed.title = str(parsed.title, 120);
+    const ov = normalizeOverrides(parsed);
+    delete parsed.permission;
+    delete parsed.modelRef;
+    if (ov.permission) parsed.permission = ov.permission;
+    if (ov.modelRef) parsed.modelRef = ov.modelRef;
     parsed.context = !skipContext && parsed.context && Array.isArray(parsed.context.messages) ? normalizeContext(parsed.context) : null;
     return parsed;
   }
+}
+
+/** 子代理过程流的单条：思考 / 正文 / 步骤各留面板要用的字段，未知类型直接丢掉。 */
+function normalizeAgentEntry(e) {
+  if (!e || typeof e !== 'object') return null;
+  if (e.k === 'think' || e.k === 'say') {
+    const text = str(e.text, TEXT_CHARS);
+    if (!text) return null;
+    const out = { k: e.k, text };
+    if (e.k === 'think') {
+      out.running = !!e.running;
+      out.ms = numOrNull(e.ms);
+      out.open = !!e.open;
+      if (Number.isFinite(e.startedAt)) out.startedAt = e.startedAt;
+    }
+    return out;
+  }
+  if (e.k === 'step') {
+    const out = {
+      k: 'step',
+      tool: str(e.tool, 60),
+      label: str(e.label, 200),
+      out: str(redactToolOutput(e.out), OUTPUT_CHARS),
+      failed: !!e.failed,
+      elapsed: numOrNull(e.elapsed),
+      exitCode: Number.isInteger(e.exitCode) ? e.exitCode : null,
+      state: ['running', 'done', 'failed'].includes(e.state) ? e.state : 'done',
+      open: !!e.open,
+    };
+    return out;
+  }
+  return null;
 }
 
 /** 记录条目只保留面板要消费的字段，多余内容一律丢掉，避免旧文件结构变化把渲染端带崩。 */
@@ -419,9 +597,22 @@ function normalizeMessage(m) {
       reason: str(m.reason, 1000),
       readOnly: !!m.readOnly,
       // 读不懂的结论按「未允许」处理：脏记录不能伪装成用户点过允许。
-      decision: ['allow', 'deny', 'canceled', 'ended'].includes(m.decision) ? m.decision : 'deny',
+      decision: ['allow', 'always', 'deny', 'canceled', 'ended'].includes(m.decision) ? m.decision : 'deny',
     };
+    const hosts = normalizeHostRows(m.hosts);
+    if (hosts) out.hosts = hosts;
     return out;
+  }
+  if (m.role === 'todo') {
+    // 计划卡只服务回放：内容短、条数有限，状态白名单之外一律按待办处理
+    const todos = (Array.isArray(m.todos) ? m.todos : [])
+      .map((t) => ({
+        content: str(t && t.content, 200).trim(),
+        status: ['pending', 'in_progress', 'completed'].includes(t && t.status) ? t.status : 'pending',
+      }))
+      .filter((t) => t.content)
+      .slice(0, 12);
+    return todos.length ? { role: 'todo', todos } : null;
   }
   if (m.role === 'think') {
     const text = str(m.text, ANSWER_CHARS).trim();
@@ -450,26 +641,69 @@ function normalizeMessage(m) {
     if (m.clipped) out.clipped = true;
     const model = str(m.model, 120);
     if (model) out.model = model;
+    // 失败那轮的错码：列表摘要据此给出异常标记，成功轮不带这个字段
+    const error = str(m.error, 40);
+    if (error) out.error = error;
     return out;
   }
   if (m.role === 'compress') {
     // 展示行只留「这里压过一次」的数字，备忘正文在 context 段里，不重复存一遍
     return { role: 'compress', moved: numOrNull(m.moved), from: numOrNull(m.from), to: numOrNull(m.to) };
   }
+  if (m.role === 'agent') {
+    // 子代理卡：过程流与结论一起落盘，否则重启后卡片整张消失。字段逐条清洗，状态走白名单。
+    const entries = (Array.isArray(m.entries) ? m.entries : [])
+      .map(normalizeAgentEntry).filter(Boolean).slice(-AGENT_ENTRIES);
+    const out = {
+      role: 'agent',
+      agentId: str(m.agentId, 60),
+      // 任务提示是用户/主助手决定的完整输入，和用户消息同档，不按过程文本的长度砍
+      task: str(m.task, ANSWER_CHARS),
+      steps: Number.isInteger(m.steps) && m.steps >= 0 ? m.steps : 0,
+      entries,
+      state: ['done', 'failed', 'canceled', 'running'].includes(m.state) ? m.state : 'done',
+      summary: str(m.summary, ANSWER_CHARS),
+      ms: numOrNull(m.ms),
+    };
+    return out;
+  }
   if (m.role === 'step') {
-    return {
+    const out = {
       role: 'step',
       name: str(m.name, 60),
       command: str(m.command, TEXT_CHARS),
       channel: str(m.channel, 20),
-      state: ['done', 'denied', 'failed', 'stopped'].includes(m.state) ? m.state : 'done',
+      state: ['done', 'denied', 'failed', 'stopped', 'background', 'unknown'].includes(m.state) ? m.state : 'done',
       exitCode: Number.isInteger(m.exitCode) ? m.exitCode : null,
       ms: Number.isFinite(m.ms) ? m.ms : null,
       auto: !!m.auto,
-      output: str(m.output, OUTPUT_CHARS),
+      output: str(redactToolOutput(m.output), OUTPUT_CHARS),
     };
+    if (Array.isArray(m.rows)) out.rows = normalizeRows(m.rows, redactToolOutput);
+    // 多机命令卡按主机逐条落盘，hosts 行带资产名，回放时才能继续按资产名标注
+    const hosts = normalizeHostRows(m.hosts);
+    if (hosts) out.hosts = hosts;
+    return out;
   }
   return null;
+}
+
+/** 命令/审批卡的逐台主机行：只留展示要用的字段，状态枚举白名单，脏记录直接整组丢弃。 */
+function normalizeHostRows(list) {
+  if (!Array.isArray(list) || !list.length) return null;
+  const out = [];
+  for (const h of list.slice(0, 8)) {
+    if (!h || typeof h !== 'object') continue;
+    const row = {
+      sessionId: str(h.sessionId, 100),
+      host: str(h.host, 200),
+      assetName: str(h.assetName, 120),
+      state: ['done', 'failed', 'stopped', 'background', 'unknown', 'denied'].includes(h.state) ? h.state : 'done',
+    };
+    if (Number.isInteger(h.exitCode)) row.exitCode = h.exitCode;
+    out.push(row);
+  }
+  return out.length ? out : null;
 }
 
 /** 上下文里的单条消息：只认模型序列用得上的四种角色，其余一律丢弃。 */
@@ -512,4 +746,4 @@ function normalizeContext(ctx) {
   };
 }
 
-module.exports = { AiSessionStore };
+module.exports = { AiSessionStore, normalizeTargetAssets };

@@ -51,7 +51,7 @@ function sweep(dir, now) {
     if (!ID_RE.test(id)) continue;
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      if (now - (Number(meta.createdAt) || 0) <= TTL_MS) continue;
+      if (meta.draftOwner || now - (Number(meta.createdAt) || 0) <= TTL_MS) continue;
       fs.rmSync(fileOf(path.dirname(dir), id, meta), { force: true });
       fs.rmSync(path.join(dir, name), { force: true });
     } catch (_) { /* 单个损坏的临时文件不挡住其余清理 */ }
@@ -128,6 +128,41 @@ function stageInlineImage(name, dataUrl, dataDir, log) {
   const ext = match[1] === 'jpeg' ? 'jpg' : match[1];
   const buf = Buffer.from(match[2], 'base64');
   return stageBuffer(buf, String(name || 'pasted.' + ext), true, dataDir, log);
+}
+
+function attachmentIds(ids) {
+  return Array.isArray(ids) ? [...new Set(ids.filter((id) => typeof id === 'string' && ID_RE.test(id)))].slice(0, MAX_FILES) : [];
+}
+
+function draftAttachments(ids, dataDir) {
+  const dir = path.join(dataDir, DIR_NAME);
+  return attachmentIds(ids).flatMap((id) => {
+    try {
+      const { name, kind, mime, size, preview } = readMeta(dir, id);
+      if (!fs.existsSync(fileOf(dataDir, id))) return [];
+      return [{ id, name, kind, mime, size, preview: preview || '' }];
+    } catch (_) {
+      return [];
+    }
+  });
+}
+
+function retainDraftAttachment(id, owner, keep, dataDir) {
+  const dir = path.join(dataDir, DIR_NAME);
+  const file = path.join(dir, id + '.json');
+  if (!fs.existsSync(file)) return;
+  const meta = readMeta(dir, id);
+  if (keep) {
+    if (meta.draftOwner === owner) return;
+    if (meta.draftOwner) throw attachError('AI_ATTACH_ID', 'attachment belongs to another draft');
+    meta.draftOwner = owner;
+  } else {
+    if (meta.draftOwner !== owner) return;
+    delete meta.draftOwner;
+    meta.createdAt = Date.now();
+  }
+  fs.writeFileSync(file + '.tmp', JSON.stringify(meta));
+  fs.renameSync(file + '.tmp', file);
 }
 
 function readMany(ids, dataDir) {
@@ -233,4 +268,4 @@ async function pickFiles(parent, lang, dataDir, log) {
   return stagePaths(r.filePaths, dataDir, log);
 }
 
-module.exports = { fileOf, pickFiles, stagePaths, stageImages, stageTexts, readMany, removeMany, MAX_FILES };
+module.exports = { fileOf, pickFiles, stagePaths, stageImages, stageTexts, readMany, removeMany, draftAttachments, retainDraftAttachment, attachmentIds, MAX_FILES };

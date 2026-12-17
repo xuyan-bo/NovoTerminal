@@ -242,7 +242,7 @@ export default {
       { title: '主机密钥校验', body: '首次询问、自动接受、严格校验三档，拒绝静默信任。' },
       { title: '模型与数据边界', body: 'API Key 仅主进程使用；接本地模型时对话不出本机。' },
     ],
-    note: 'Linux 的系统认证由用户确认后跳过，界面会明确提示，不伪装成已验证身份。',
+    note: 'Windows 使用 Hello / 账号密码，macOS 使用本地认证组件，Linux 使用 polkit / pkexec；任一平台认证失败都不会放行。',
   },
   download: {
     eyebrow: 'DOWNLOAD',
@@ -260,19 +260,19 @@ export default {
     os: {
       win: {
         name: 'Windows',
-        meta: ['Windows 10 及以上', 'NSIS 安装包 / ZIP 绿色包'],
+        meta: ['Windows 10 及以上', 'NSIS 安装包'],
         arch: 'x64 · arm64',
         button: '下载 Windows 版',
       },
       mac: {
         name: 'macOS',
-        meta: ['macOS 11 及以上', 'DMG / ZIP / Universal PKG'],
+        meta: ['macOS 11 及以上', 'DMG / ZIP'],
         arch: 'Apple Silicon · Intel',
         button: '下载 macOS 版',
       },
       linux: {
         name: 'Linux',
-        meta: ['主流发行版', 'DEB / RPM / AppImage / tar.xz'],
+        meta: ['主流发行版', 'AppImage / tar.xz'],
         arch: 'x64 · arm64',
         button: '下载 Linux 版',
       },
@@ -280,14 +280,14 @@ export default {
     table: {
       head: ['平台', '最低系统版本', '安装包格式', '架构'],
       rows: [
-        ['Windows', 'Windows 10', 'NSIS 安装程序、ZIP', 'x64 / arm64'],
-        ['macOS', 'macOS 11', 'DMG、ZIP、Universal PKG', 'Apple Silicon / Intel'],
-        ['Linux', '主流发行版', 'DEB、RPM、AppImage、tar.xz', 'x64 / arm64'],
+        ['Windows', 'Windows 10', 'NSIS 安装程序', 'x64 / arm64'],
+        ['macOS', 'macOS 11', 'DMG、ZIP', 'Apple Silicon / Intel'],
+        ['Linux', '主流发行版', 'AppImage、tar.xz', 'x64 / arm64'],
       ],
     },
-    foot: 'macOS 的用户认证组件已随安装包签名分发，无需本地编译工具链；RDP 使用外部客户端时，需另行安装 mstsc（Windows 自带）或 FreeRDP。',
+    foot: 'macOS 的用户认证组件已随安装包签名分发，无需本地编译工具链；Linux 系统认证依赖 polkit 认证代理；RDP 使用外部客户端时，需另行安装 mstsc（Windows 自带）或 FreeRDP。',
     stackLabel: '技术栈',
-    stack: ['Electron 33', 'Vue 3', 'Vite', 'xterm.js', 'ssh2', 'IronRDP (WASM)', 'noVNC'],
+    stack: ['Electron 45', 'Vue 3', 'Vite', 'xterm.js', 'ssh2', 'IronRDP (WASM)', 'noVNC'],
   },
   faq: {
     eyebrow: 'FAQ',

@@ -125,6 +125,7 @@
               v-if="aiEver"
               ref="aiPanel"
               :session-id="liveSessionId || ''"
+              :tab-id="sessionId"
               :connected="status === 'ready'"
               :host-text="title"
               :cwd="oscCwd"
@@ -244,10 +245,9 @@ export default {
       const layout = store.layout;
       return !layout || layout.type === 'group';
     },
-    /** 设置里关掉助手就收起半圆按钮；未定义按开启处理，避免旧配置没有 ai 段时按钮消失。 */
+    /** 「启用助手」开关已取消：助手恒可用，旧配置里存过 enabled:false 的也按开启处理。 */
     aiEnabled() {
-      const ai = (store.snapshot.settings || {}).ai;
-      return !ai || ai.enabled !== false;
+      return true;
     },
     /** 全局终端配色：设置保存或其它窗口广播回来后，靠它触发终端重贴主题 */
     terminalTheme() {
@@ -258,10 +258,10 @@ export default {
       const raw = Number((store.snapshot.settings || {}).uiOpacity);
       return Number.isFinite(raw) ? raw : 1;
     },
-    /** 右键菜单里的 AI 项只在助手开启且配置了模型服务时出现。 */
+    /** 右键菜单里的 AI 项只在配置了模型服务时出现。 */
     aiConfigured() {
       const ai = (store.snapshot.settings || {}).ai;
-      if (!ai || ai.enabled === false || !Array.isArray(ai.services)) return false;
+      if (!ai || !Array.isArray(ai.services)) return false;
       return ai.services.some((s) => s && Array.isArray(s.models) && s.models.length > 0);
     },
     /** 监控与 AI 共用右侧这一列，任一打开就占宽，避免把终端挤两次。 */
@@ -486,7 +486,7 @@ export default {
       if (tint) tint.style.backgroundColor = bg;
       if (this.term) {
         try {
-          // xterm 5.5: assigning options.theme triggers a repaint; setOption('theme') does not
+          // xterm 6: assigning options.theme triggers a repaint; setOption('theme') does not
           const xt = this.xtermTheme(theme);
           // 全屏时底色由 xterm 画，这里不能又还原成透明
           if (this.isFullscreen) xt.background = bg;
@@ -962,9 +962,32 @@ export default {
               this.term.scrollToBottom();
             } catch (_) {}
           }
+          this.resyncViewport();
         });
       };
       requestAnimationFrame(() => step(attempts));
+    },
+
+    /**
+     * 隐藏期间 xterm 量不到视口高度（display:none 时 offsetHeight 为 0），会把滚动区域高度
+     * 按 0 视口算小一截并缓存下来；切回来若行列恰好没变，它就不再有触发点重算，
+     * 于是滚动条短一截、拖到底也只能看到中间的内容，直到又有输出把它刷一次才恢复。
+     * 这里在布局收敛后强制它按当前尺寸重算一次，并把 DOM 的滚动位置钉回底部。
+     */
+    resyncViewport() {
+      const term = this.term;
+      if (!term) return;
+      try {
+        // Viewport 没进 xterm 的公开 API，但 syncScrollArea 是它唯一的重算入口
+        const viewport = term.viewport;
+        if (viewport && typeof viewport.syncScrollArea === 'function') viewport.syncScrollArea(true);
+      } catch (_) {}
+      const el = term.element;
+      const buf = term.buffer.active;
+      if (!el || !buf || buf.viewportY < buf.baseY) return;
+      // display:none 回来浏览器会把 scrollTop 归零，贴底时把滚动位置也钉到底，滚动条才不会停在半路。
+      // xterm 6 的滚动由内部 scrollable element 接管，直接写 DOM scrollTop 不再生效，改走公开 API。
+      term.scrollToBottom();
     },
 
     doFit(force = false) {
@@ -1135,8 +1158,8 @@ export default {
     },
 
     /**
-     * 输出到达时如果页签没在看（切到别的页签、所在区域没显示、窗口失焦），把页签状态点标成「有变动」。
-     * 用户切回来、点它或窗口重新聚焦即清除；只改点的颜色，不加感叹号。
+     * 输出到达时如果页签没在显示（切到了别的页签、所在区域未激活），把页签状态点标成「有变动」。
+     * 用户切回来、点它即清除；只改点的颜色，不加感叹号。
      */
     markTabActivity() {
       const tab = store.tabs.find((t) => t.id === this.sessionId);
@@ -1144,7 +1167,11 @@ export default {
       tab.activity = true;
     },
 
-    /** 判定「正在看」要读一次 DOM 可见性，每个数据分片都读会打断渲染，按 250ms 缓存结果。 */
+    /**
+     * 判定「正在看」只看这条终端是否真的显示在屏幕上，不看窗口焦点：
+     * 页签显示着的时候即使去点了别的软件，屏幕上照样能看到新输出，不该被算成「没看到的内容」。
+     * 读 DOM 可见性会打断渲染，按 250ms 缓存结果。
+     */
     isWatched() {
       const now = Date.now();
       if (this._watchAt && now - this._watchAt < 250) return this._watched;
@@ -1152,8 +1179,35 @@ export default {
       const el = this.$el;
       // v-show 隐藏与所在区域未激活时都没有 client rect；fixed 定位的全屏根节点仍有，所以不用 offsetParent
       const shown = !!(el && el.getClientRects && el.getClientRects().length);
-      this._watched = shown && document.hasFocus();
+      this._watched = shown;
       return this._watched;
+    },
+
+    /**
+     * 页签点亮只认「真的有新内容」，不认「有字节到达」：窗口尺寸一变，远端 shell 会把提示符
+     * 原地重画一遍，字节到了但屏幕上并没有多出任何东西，这时不该点蓝。
+     * 记下写入前光标所在行的绝对行号与那一行的文本，写完再比一次。
+     */
+    activityMark() {
+      const buf = this.term && this.term.buffer.active;
+      if (!buf) return null;
+      const absY = buf.baseY + buf.cursorY;
+      return { baseY: buf.baseY, absY, line: this.lineTextAt(absY) };
+    },
+
+    lineTextAt(absY) {
+      const buf = this.term && this.term.buffer.active;
+      const line = buf && buf.getLine(absY);
+      return line ? line.translateToString(true) : '';
+    },
+
+    commitActivity(mark) {
+      if (!mark || this._disposed || !this.term) return;
+      const buf = this.term.buffer.active;
+      const absY = buf.baseY + buf.cursorY;
+      // 只有内容真的滚进回滚区（baseY 增长）或当前行被改写才算新输出；原地重绘两者都不变
+      if (buf.baseY <= mark.baseY && absY === mark.absY && this.lineTextAt(absY) === mark.line) return;
+      this.markTabActivity();
     },
 
     clearTabActivity() {
@@ -1169,13 +1223,25 @@ export default {
     },
 
     /** Subscribe before the shell starts so the first output cannot be lost. */
-    bindSession(sid, isCurrent) {
+    bindSession(sid, isCurrent, replayId = null) {
+      let awaitingReplay = replayId !== null;
       this.offData = api.onSshData(sid, (payload) => {
         if (!isCurrent() || !this.term) return;
+        if (Array.isArray(payload?.chunks)) {
+          if (awaitingReplay && payload.replayId === replayId) {
+            awaitingReplay = false;
+            this.writeReplay(payload.chunks);
+            this.status = payload.ready ? 'ready' : 'connecting';
+          }
+          return;
+        }
+        if (awaitingReplay) return;
         const chunk = this.chunkToWrite(payload);
         if (chunk == null) return;
-        this.term.write(chunk);
-        this.markTabActivity();
+        // 没在显示的终端才需要分辨「有没有新内容」：写之前记一份指纹，解析完再比
+        const mark = this.isWatched() ? null : this.activityMark();
+        if (mark) this.term.write(chunk, () => this.commitActivity(mark));
+        else this.term.write(chunk);
       });
       this.offState = api.onSshState((ev) => {
         if (!isCurrent() || !ev || ev.sessionId !== sid) return;
@@ -1194,8 +1260,8 @@ export default {
     },
 
     /**
-     * Take over a session that stays open in the main process (tab ⇄ detached window). The tail is
-     * what the previous instance already rendered, so the user keeps the screen they had.
+     * Take over a session that stays open in the main process (tab ⇄ detached window).
+     * The output stream starts with a replay of the recent terminal history.
      */
     async attachTo(sid) {
       if (this._disposed) return;
@@ -1215,16 +1281,15 @@ export default {
 
       const isCurrent = () => !this._disposed && this._connectVersion === version && this.liveSessionId === sid;
       try {
-        this.bindSession(sid, isCurrent);
+        const replayId = crypto.randomUUID();
+        this.bindSession(sid, isCurrent, replayId);
         this.doFit();
         const cols = (this.term && this.term.cols) || 120;
         const rows = (this.term && this.term.rows) || 32;
-        const r = unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows }));
+        unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows, replayId }));
         if (!isCurrent()) return;
         this._sentCols = cols;
         this._sentRows = rows;
-        if (this.term && r.tail) this.writeReplay(r.tail);
-        this.status = r.ready ? 'ready' : 'connecting';
         // 换宿主不换 runner：它的 client 还是同一个，广播目标 ownerId 已随 ssh:attach 转移
         await this.applyMonitorUi();
         if (!isCurrent()) return;
@@ -1682,21 +1747,21 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-elevated-solid, var(--bg-elevated)) 92%, transparent);
+  border: 1px solid var(--border-strong);
   color: var(--text-2);
   font-size: calc(12px * var(--fs-scale));
   pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-2);
 }
 .fs-hint kbd {
   padding: 1px 7px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   background: var(--bg-hover);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
   color: var(--text);
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(11px * var(--fs-scale));
 }
 .fs-hint-enter-active,
@@ -1713,7 +1778,7 @@ export default {
   align-items: center;
   gap: 7.5px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg-panel, #151b24);
   flex: 0 0 auto;
   overflow: hidden;
@@ -1723,15 +1788,16 @@ export default {
   margin-left: 0;
 }
 .gear-icon-btn.is-danger {
-  color: #f56c6c;
-  border-color: rgba(245, 108, 108, 0.55);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
 }
 .gear-icon-btn.is-danger:hover:not(:disabled) {
-  color: #f56c6c;
-  border-color: #f56c6c;
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .ssh-meta {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2, #9aa7b8);
   flex: 1;
@@ -1745,14 +1811,14 @@ export default {
   white-space: nowrap;
 }
 .ssh-status.ready {
-  color: #67c23a;
+  color: var(--success);
 }
 .ssh-status.connecting {
-  color: #e6a23c;
+  color: var(--warning);
 }
 .ssh-status.error,
 .ssh-status.ended {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .ssh-term {
   flex: 1;
@@ -1792,7 +1858,7 @@ export default {
   flex: 0 0 6px;
   cursor: col-resize;
   background: var(--bg-panel, #151b23);
-  border-right: 1px solid var(--border, #2a3544);
+  border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1804,9 +1870,9 @@ export default {
 .monitor-splitter .grip {
   width: 2px;
   height: 26px;
-  border-radius: 1px;
-  background: var(--border, #2a3544);
-  transition: background 0.15s ease;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: background var(--dur-1) var(--ease);
 }
 /* Semicircular monitor toggle: flat edge flush with the terminal's right side, bulges left */
 .monitor-toggle {
@@ -1818,10 +1884,10 @@ export default {
   height: 44px;
   /* 左侧圆弧吃掉视觉空间，图标略向右偏才在 D 形里显居中 */
   padding: 0 0 0 5px;
-  border: 1px solid var(--border, #2a3544);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   border-right: none;
   border-radius: 22px 0 0 22px;
-  background: rgba(21, 27, 35, 0.55);
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
   backdrop-filter: blur(2px);
   color: var(--accent, #409eff);
   font-size: calc(15px * var(--fs-scale));
@@ -1830,18 +1896,18 @@ export default {
   justify-content: center;
   cursor: pointer;
   opacity: 0.55;
-  transition: opacity 0.18s ease, background 0.18s ease;
+  transition: opacity var(--dur-2) var(--ease), background var(--dur-2) var(--ease);
 }
 .monitor-toggle:focus {
   outline: none;
 }
 .monitor-toggle:hover {
   opacity: 1;
-  background: rgba(28, 36, 48, 0.9);
+  background: var(--bg-elevated-solid, var(--bg-elevated));
 }
 .monitor-toggle.active {
   opacity: 1;
-  background: var(--bg-elevated, #1c2430);
+  background: var(--bg-elevated-solid, var(--bg-elevated));
   color: var(--text, #e6edf3);
 }
 /* AI 半圆沿用监控半圆的尺寸与悬停语义，只是贴在它下面 */
@@ -1873,9 +1939,9 @@ export default {
   min-width: 13px;
   height: 13px;
   padding: 0 3px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--danger, #f56c6c);
-  color: #fff;
+  color: var(--on-solid);
   font-size: calc(9px * var(--fs-scale));
   line-height: 13px;
   text-align: center;
@@ -1898,8 +1964,8 @@ export default {
   flex: 0 0 5px;
   cursor: row-resize;
   background: var(--bg-panel, #151b23);
-  border-top: 1px solid var(--border, #2a3544);
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1907,9 +1973,9 @@ export default {
 .side-hsplit i {
   width: 26px;
   height: 2px;
-  border-radius: 1px;
-  background: var(--border, #2a3544);
-  transition: background 0.15s ease;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: background var(--dur-1) var(--ease);
 }
 .side-hsplit:hover i {
   background: var(--accent, #409eff);
@@ -1924,15 +1990,35 @@ export default {
   padding: 4px 6px 6px;
   background: transparent;
 }
-.ssh-term :deep(.xterm-viewport) {
+.ssh-term :deep(.xterm .xterm-viewport) {
   overflow-y: auto !important;
   overflow-x: hidden !important;
-  background-color: transparent;
+  /* xterm 自带一条 .xterm .xterm-viewport 的黑底，权重与本组件同级时会被它压回去，
+     这里抬高选择器权重并加 !important，保证终端半透明底色不被黑底盖掉 */
+  background-color: transparent !important;
+}
+/* xterm 6 把滚动条换成 VS Code 风格的覆盖式元素（不再是原生滚动条）：
+   宽度按仓库统一的细滚动条约定收敛，并强制常显——原来的原生滚动条一直是可见的，
+   默认的「悬停才出现 + pointer-events:none」会让用户以为滚动条丢了、也拖不动 */
+.ssh-term :deep(.xterm-scrollable-element > .scrollbar) {
+  width: 6px !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+.ssh-term :deep(.xterm-scrollable-element > .scrollbar > .slider) {
+  width: 6px !important;
+  border-radius: 3px;
 }
 /* 全屏时 xterm 铺满整个终端区域：底色由 xterm 的 viewport 按主题画一层，
    fit 取整的余量与网格区同属这一层，不会再出现"终端上面空一块"的色差 */
 .ssh-term.fs-fill :deep(.xterm) {
   height: 100%;
+}
+/* 全屏时 .fs-tint 已隐藏，xterm 只给自身内容盒铺底色，.xterm 的 4/6px 内边距
+   （padding: 4px 6px 6px）会透出下层 .fs-bg 的窗口底色，浅色主题下就是一圈白边。
+   给终端容器补上同一份终端底色，让内边距环与终端网格同色。 */
+.ssh-term.fs-fill {
+  background: var(--ssh-bg, #000000);
 }
 .ssh-term :deep(.xterm-screen) {
   background: transparent;
@@ -1951,10 +2037,10 @@ export default {
   gap: 4px;
   height: 30px;
   padding: 0 6px;
-  background: var(--bg-elevated, #1c2430);
-  border: 1px solid var(--border, #2a3544);
-  border-radius: 4px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  background: var(--bg-elevated-solid, var(--bg-elevated));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-2);
 }
 .find-input {
   box-sizing: border-box;
@@ -1962,22 +2048,24 @@ export default {
   height: 22px;
   padding: 0 6px;
   background: transparent;
-  border: 1px solid var(--border, #2a3544);
-  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
   color: var(--text, #e6edf3);
   font-size: calc(12px * var(--fs-scale));
   outline: none;
 }
 .find-input:focus {
-  border-color: var(--accent, #409eff);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .find-input.no-match {
-  border-color: var(--danger, #f56c6c);
+  border-color: color-mix(in srgb, var(--danger) 65%, var(--border));
 }
 .find-count {
   min-width: 52px;
   text-align: center;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
+  font-variant-numeric: tabular-nums;
   color: var(--text-3, #5c6b80);
   user-select: none;
 }
@@ -1993,7 +2081,7 @@ export default {
   padding: 0;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--r-ctl);
   color: var(--text-2, #8b9bb0);
   font-size: calc(12px * var(--fs-scale));
   cursor: pointer;
@@ -2006,12 +2094,12 @@ export default {
 .find-btn.active {
   color: var(--accent, #409eff);
   background: var(--accent-soft, rgba(64, 158, 255, 0.15));
-  border-color: var(--accent, #409eff);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 .find-sep {
   width: 1px;
   height: 16px;
-  background: var(--border, #2a3544);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
   margin: 0 2px;
 }
 </style>

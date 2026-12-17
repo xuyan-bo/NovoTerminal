@@ -234,7 +234,8 @@ export function normalizeLayout(list) {
   const seen = new Set();
   for (const raw of Array.isArray(list) ? list : []) {
     const id = raw && raw.id;
-    if (!DASH_WIDGETS[id] || seen.has(id)) continue;
+    // 备份包的布局 id 是外部数据：constructor 这类原型链属性不能被当成合法组件
+    if (!Object.prototype.hasOwnProperty.call(DASH_WIDGETS, id) || seen.has(id)) continue;
     seen.add(id);
     const limits = limitsOf(id);
     const legacy = !Number.isFinite(Number(raw.x)) || !Number.isFinite(Number(raw.w));

@@ -128,7 +128,7 @@ export default {
   color: var(--text-3, #6b7789);
   margin: 10px 0 8px;
   padding-bottom: 4px;
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-bottom: 1px solid color-mix(in srgb, var(--border, #2a3544) 70%, transparent);
 }
 .theme-row {
   display: flex;
@@ -142,9 +142,10 @@ export default {
   color: var(--text, #d7dde8);
 }
 .theme-row-hex {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-3, #6b7789);
+  font-variant-numeric: tabular-nums;
 }
 .ansi-grid {
   display: grid;
@@ -158,15 +159,16 @@ export default {
   gap: 2px;
 }
 .ansi-idx {
-  font-family: Consolas, monospace;
-  font-size: calc(10px * var(--fs-scale));
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3, #6b7789);
 }
 .theme-preview {
-  border: 1px solid rgba(128, 128, 128, 0.3);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--border-strong, #343d49) 85%, transparent);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-2);
   padding: 10px 12px;
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(13px * var(--fs-scale));
   line-height: 1.6;
 }
@@ -183,6 +185,6 @@ export default {
 .preview-swatch {
   flex: 1;
   height: 14px;
-  border-radius: 3px;
+  border-radius: 2px;
 }
 </style>

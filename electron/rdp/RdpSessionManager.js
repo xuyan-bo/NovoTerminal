@@ -25,9 +25,7 @@ class RdpSessionManager {
       host: (payload && payload.host) || (rec && rec.host),
       port: (payload && payload.port) || (rec && rec.port),
     };
-    if (type === 'connected') {
-      this.log.info('rdp', 'rdp connected', meta);
-    } else if (type === 'error') {
+    if (type === 'error') {
       this.log.error('rdp', 'rdp error', {
         ...meta,
         code: payload && payload.code,
@@ -95,6 +93,16 @@ class RdpSessionManager {
       this._emit(sessionId, 'error', { code: err.code, message: err.message, host, port });
       throw err;
     }
+  }
+
+  noteHandshake(sessionId, ownerId) {
+    const rec = this.sessions.get(sessionId);
+    if (!rec || rec.ownerId !== ownerId) return { ok: false };
+    if (!rec.reported) {
+      rec.reported = true;
+      this.log && this.log.info('rdp', 'rdp connected', { sessionId, host: rec.host, port: rec.port });
+    }
+    return { ok: true };
   }
 
   disconnect(sessionId, ownerId) {

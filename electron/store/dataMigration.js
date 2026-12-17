@@ -7,21 +7,24 @@ const AI_DIR = 'ai-sessions';
 const LOG_DIR = 'logs';
 
 /** 递归列出文件（相对路径 + 字节数），目录本身不参与搬运统计 */
-async function listFiles(root, rel = '') {
+async function listFiles(root, errors, rel = '') {
   const out = [];
   let entries;
   try {
     entries = await fsp.readdir(path.join(root, rel), { withFileTypes: true });
-  } catch (_) {
+  } catch (error) {
+    if (error.code !== 'ENOENT' || rel) errors.push({ file: path.join(root, rel), reason: error.message });
     return out;
   }
   for (const e of entries) {
     const next = rel ? path.join(rel, e.name) : e.name;
-    if (e.isDirectory()) out.push(...(await listFiles(root, next)));
+    if (e.isDirectory()) out.push(...(await listFiles(root, errors, next)));
     else if (e.isFile()) {
       try {
         out.push({ rel: next, size: (await fsp.stat(path.join(root, next))).size });
-      } catch (_) {}
+      } catch (error) {
+        errors.push({ file: path.join(root, next), reason: error.message });
+      }
     }
   }
   return out;
@@ -30,7 +33,7 @@ async function listFiles(root, rel = '') {
 /** 复制并逐文件校验字节数；只有校验通过的才算搬成功 */
 async function copyVerified(src, dst) {
   await fsp.mkdir(path.dirname(dst), { recursive: true });
-  await fsp.copyFile(src, dst);
+  await fsp.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
   const [a, b] = await Promise.all([fsp.stat(src), fsp.stat(dst)]);
   if (a.size !== b.size) {
     try {
@@ -68,7 +71,7 @@ async function removeIfEmpty(dir) {
 /** AI 会话记录：整树搬运，目标已有同名文件时跳过并保留源文件 */
 async function moveTree(srcDir, dstDir, errors) {
   const stat = { files: 0, bytes: 0, skipped: 0 };
-  const todo = await listFiles(srcDir);
+  const todo = await listFiles(srcDir, errors);
   if (!todo.length) return stat;
   await fsp.mkdir(dstDir, { recursive: true });
   const copied = [];
@@ -122,8 +125,7 @@ function mtimeOf(file) {
 }
 
 /**
- * 日志：两条链按「新在前」拼接后只保留窗口内的文件，其余留在原处并上报，
- * 不做删除——超出保留策略的文件该由用户自己处置。
+ * 日志按「新在前」合并到活动链。超出窗口的源文件留在原处，目标的原始日志保存在归档目录。
  */
 async function moveLogs(srcDir, dstDir, window, errors) {
   const stat = { files: 0, bytes: 0, dropped: 0, merged: false };
@@ -160,33 +162,41 @@ async function moveLogs(srcDir, dstDir, window, errors) {
   const keep = entries.slice(0, window);
   stat.dropped = entries.length - keep.length;
 
-  // 两阶段改名：参与拼接的文件先挪到中转名，最终名才不会被旧文件占着
-  const staged = [];
-  for (let i = 0; i < keep.length; i++) {
-    const tmp = path.join(dstDir, '.mig-' + i);
-    const fromSrc = src.includes(keep[i]);
-    try {
-      if (fromSrc) {
-        if (!(await copyVerified(keep[i], tmp))) {
-          errors.push({ file: path.basename(keep[i]), reason: 'size-mismatch' });
-          continue;
-        }
-      } else {
-        await fsp.rename(keep[i], tmp);
-      }
-      staged.push({ tmp, index: i, src: fromSrc ? keep[i] : '', size: (await fsp.stat(tmp)).size });
-    } catch (e) {
-      errors.push({ file: path.basename(keep[i]), reason: e.message });
+  const archiveDir = await fsp.mkdtemp(path.join(dstDir, 'pre-migration-'));
+  stat.archiveDir = archiveDir;
+  const archived = new Map();
+  try {
+    for (const file of dst) {
+      const archivePath = path.join(archiveDir, path.basename(file));
+      await fsp.rename(file, archivePath);
+      archived.set(file, archivePath);
     }
+  } catch (e) {
+    errors.push({ file: dstDir, reason: e.message });
+    for (const [file, archivePath] of archived) {
+      try {
+        if (!(await copyVerified(archivePath, file))) {
+          errors.push({ file: archivePath, reason: 'size-mismatch' });
+        }
+      } catch (error) {
+        errors.push({ file: archivePath, reason: error.message });
+      }
+    }
+    return stat;
   }
-  for (const item of staged) {
-    const name = item.index === 0 ? 'app.log' : 'app.log.' + item.index;
+
+  for (const [index, file] of keep.entries()) {
+    const original = archived.get(file) || file;
+    const name = index === 0 ? 'app.log' : 'app.log.' + index;
     try {
-      await fsp.rename(item.tmp, path.join(dstDir, name));
+      const size = (await fsp.stat(original)).size;
+      if (!(await copyVerified(original, path.join(dstDir, name)))) {
+        errors.push({ file: original, reason: 'size-mismatch' });
+        continue;
+      }
       stat.files++;
-      stat.bytes += item.size;
-      // 校验通过的那份才删源；源里超出窗口的文件原地保留，交给用户处置
-      if (item.src) await fsp.rm(item.src, { force: true });
+      stat.bytes += size;
+      if (!archived.has(file)) await fsp.rm(file, { force: true });
     } catch (e) {
       errors.push({ file: name, reason: e.message });
     }
@@ -200,25 +210,31 @@ async function moveLogs(srcDir, dstDir, window, errors) {
  * 「存储位置」变更后把附带数据搬到新目录：AI 会话记录整树、日志链按窗口拼接。
  * 只在数据真的换了目录时调用；目标目录原本已有数据文件时由调用方决定是否调用。
  */
-async function migrateSideData({ fromDir, toDir, logFiles = 4, log } = {}) {
-  const result = { aiSessions: null, logs: null, errors: [] };
+async function migrateSideData({ fromDir, toDir, logStore }) {
+  const result = { aiSessions: null, attachments: null, backgrounds: null, logs: null, errors: [] };
   if (!fromDir || !toDir) return result;
   if (path.resolve(fromDir) === path.resolve(toDir)) return result;
   result.aiSessions = await moveTree(path.join(fromDir, AI_DIR), path.join(toDir, AI_DIR), result.errors);
-  result.logs = await moveLogs(path.join(fromDir, LOG_DIR), path.join(toDir, LOG_DIR), Math.max(1, logFiles), result.errors);
-  if (log) {
-    log.info('settings', 'side data migrated', {
-      from: fromDir,
-      to: toDir,
-      aiFiles: result.aiSessions.files,
-      aiBytes: result.aiSessions.bytes,
-      aiSkipped: result.aiSessions.skipped,
-      logFiles: result.logs.files,
-      logBytes: result.logs.bytes,
-      logDropped: result.logs.dropped,
-      errors: result.errors.length,
-    });
-  }
+  result.attachments = await moveTree(path.join(fromDir, 'ai-uploads'), path.join(toDir, 'ai-uploads'), result.errors);
+  result.backgrounds = await moveTree(path.join(fromDir, 'backgrounds'), path.join(toDir, 'backgrounds'), result.errors);
+  const logDir = path.join(toDir, LOG_DIR);
+  result.logs = await logStore.moveDir(logDir, () =>
+    moveLogs(path.join(fromDir, LOG_DIR), logDir, 1 + logStore.keepBackups, result.errors)
+  );
+  logStore.info('settings', 'side data migrated', {
+    from: fromDir,
+    to: toDir,
+    aiFiles: result.aiSessions.files,
+    aiBytes: result.aiSessions.bytes,
+    aiSkipped: result.aiSessions.skipped,
+    attachments: result.attachments.files,
+    backgrounds: result.backgrounds.files,
+    logFiles: result.logs.files,
+    logBytes: result.logs.bytes,
+    logDropped: result.logs.dropped,
+    logArchiveDir: result.logs.archiveDir,
+    errors: result.errors.length,
+  });
   return result;
 }
 

@@ -16,6 +16,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
+const { pipeline } = require('node:stream/promises');
 
 const PROGRESS_INTERVAL_MS = 250;
 const UPDATE_DIR = path.join(os.tmpdir(), 'novoterminal-update');
@@ -24,6 +25,7 @@ let send = () => {};
 let logger = null;
 /** 下载好的安装器路径；非空时 install() 直接执行它 */
 let pendingInstaller = '';
+let installing;
 
 function mode() {
   if (!app.isPackaged) return 'manual';
@@ -50,15 +52,18 @@ function emit(payload) {
 /** 从发行版资产里挑当前平台/架构的安装器；挑不到返回 null */
 function pickInstallerAsset(assets) {
   const list = Array.isArray(assets) ? assets : [];
-  const archHit = (name) =>
-    process.arch === 'arm64' ? /(arm64|aarch64)/i.test(name) : /(x64|amd64|x86_64)/i.test(name);
+  const archPatterns = {
+    arm64: /arm64|aarch64/i,
+    x64: /x64|amd64|x86_64/i,
+    ia32: /ia32|x86(?!_64)/i,
+  };
+  const archHit = (name) => archPatterns[process.arch]?.test(name);
   /** 先按模式取候选，再优先同架构；没有架构后缀的通用包排在后面 */
   const pick = (pattern) => {
     const hits = list.filter((a) => a && a.name && pattern.test(a.name));
     return (
       hits.find((a) => archHit(a.name)) ||
-      hits.find((a) => !/(arm64|aarch64|x64|amd64|x86_64|ia32)/i.test(a.name)) ||
-      hits[0] ||
+      hits.find((a) => !Object.values(archPatterns).some((pattern) => pattern.test(a.name))) ||
       null
     );
   };
@@ -68,39 +73,30 @@ function pickInstallerAsset(assets) {
   return null;
 }
 
-/** 带进度地下载一个文件；总长与 Content-Length 不符视为传输中断 */
-async function downloadFile(url, dest, onProgress) {
-  const res = await net.fetch(url, { signal: AbortSignal.timeout(30 * 60 * 1000) });
-  if (!res.ok || !res.body) {
-    throw new Error('download HTTP ' + res.status);
-  }
-  const total = Number(res.headers.get('content-length')) || 0;
+/** 发行资产大小优先用于核对完整性，镜像未提供资产大小时使用响应长度。 */
+async function downloadFile(url, dest, expectedSize, onProgress) {
+  const signal = AbortSignal.timeout(30 * 60 * 1000);
+  const res = await net.fetch(url, { signal });
+  if (!res.ok || !res.body) throw new Error('download HTTP ' + res.status);
+  const contentLength = Number(res.headers.get('content-length')) || 0;
+  const total = expectedSize || contentLength;
   let transferred = 0;
   let lastAt = 0;
-  const out = fs.createWriteStream(dest);
-  const reader = res.body.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      transferred += value.length;
-      if (!out.write(Buffer.from(value))) {
-        await new Promise((resolve) => out.once('drain', resolve));
-      }
+  await pipeline(res.body, async function* (source) {
+    for await (const chunk of source) {
+      transferred += chunk.length;
       const now = Date.now();
       if (now - lastAt >= PROGRESS_INTERVAL_MS) {
         lastAt = now;
-        onProgress(total ? (transferred / total) * 100 : 0, transferred, total);
+        onProgress(total ? Math.min(99, (transferred / total) * 100) : 0, transferred, total);
       }
+      yield chunk;
     }
-  } finally {
-    await new Promise((resolve) => out.end(resolve));
-  }
-  if (total && transferred !== total) {
+  }, fs.createWriteStream(dest, { flags: 'wx' }), { signal });
+  if (!transferred || (total && transferred !== total)) {
     throw new Error(`incomplete download (${transferred}/${total})`);
   }
   onProgress(100, transferred, total);
-  return dest;
 }
 
 /**
@@ -113,11 +109,20 @@ async function downloadInstaller(asset) {
     throw Object.assign(new Error('no installer asset'), { code: 'UPDATE_UNAVAILABLE' });
   }
   await fsp.mkdir(UPDATE_DIR, { recursive: true });
-  const dest = path.join(UPDATE_DIR, path.basename(String(asset.name || 'novoterminal-installer')));
-  emit({ type: 'start', version: '', size: Number(asset.size) || 0 });
-  await downloadFile(asset.url, dest, (percent, transferred, total) => {
-    emit({ type: 'progress', percent, transferred, total, bytesPerSecond: 0 });
-  });
+  const downloadDir = await fsp.mkdtemp(path.join(UPDATE_DIR, 'release-'));
+  const dest = path.join(downloadDir, path.basename(String(asset.name || 'novoterminal-installer')));
+  const size = Number(asset.size);
+  const expectedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
+  emit({ type: 'start', version: '', size: expectedSize });
+  try {
+    await downloadFile(asset.url, dest, expectedSize, (percent, transferred, total) => {
+      emit({ type: 'progress', percent, transferred, total, bytesPerSecond: 0 });
+    });
+  } catch (error) {
+    logger && logger.error('update', 'installer download failed', { code: error.code, message: error.message });
+    await fsp.rm(downloadDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
   logger && logger.info('update', 'installer downloaded', { file: dest, source: asset.url });
 
   if (process.platform === 'darwin') {
@@ -131,8 +136,26 @@ async function downloadInstaller(asset) {
   return { file: dest };
 }
 
+async function startInstaller(command, args, file) {
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+      child.once('error', reject);
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    });
+  } catch (error) {
+    logger && logger.error('update', 'installer launch failed', { file, code: error.code, message: error.message });
+    throw Object.assign(new Error(error.message, { cause: error }), { code: 'UPDATE_LAUNCH_FAILED' });
+  }
+  logger && logger.info('update', 'installer started', { file });
+  setImmediate(() => app.quit());
+}
+
 /** Windows：启动 NSIS 安装器后退出；Linux：等本进程退出后再替换 AppImage 并重启 */
-async function install() {
+async function runInstall() {
   if (mode() === 'manual') {
     throw Object.assign(new Error('install not supported in this build'), { code: 'UPDATE_UNAVAILABLE' });
   }
@@ -142,8 +165,7 @@ async function install() {
   }
   logger && logger.info('update', 'running installer', { file });
   if (process.platform === 'win32') {
-    spawn(file, [], { detached: true, stdio: 'ignore' }).unref();
-    setImmediate(() => app.quit());
+    await startInstaller(file, [], file);
     return { file };
   }
   const target = process.env.APPIMAGE;
@@ -163,12 +185,16 @@ async function install() {
   }
   // 替换失败时也要把旧版拉起来，不能把用户晾在"应用已退出"的状态
   const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; if mv -f "$3" "$2"; then chmod +x "$2"; else rm -f "$3"; fi; nohup "$2" >/dev/null 2>&1 &';
-  spawn('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], {
-    detached: true,
-    stdio: 'ignore',
-  }).unref();
-  setImmediate(() => app.quit());
+  await startInstaller('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], file);
   return { file: target };
+}
+
+function install() {
+  installing ??= runInstall().catch((error) => {
+    installing = undefined;
+    throw error;
+  });
+  return installing;
 }
 
 /** 清理上次残留的安装包，避免临时目录堆积；启动时调用一次即可 */

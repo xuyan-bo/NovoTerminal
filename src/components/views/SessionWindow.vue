@@ -1,6 +1,6 @@
 <template>
   <section class="main group-root">
-    <pane-layout v-if="layout" :node="layout" root />
+    <pane-layout v-if="layout" :node="layout" root titlebar-tabs />
   </section>
 </template>
 

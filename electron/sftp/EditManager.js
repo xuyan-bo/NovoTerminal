@@ -123,9 +123,26 @@ class EditManager {
     const existing = this.edits.get(key);
     if (existing) {
       existing.ownerId = ownerId;
-      await this._launch(existing.tempPath, cmd);
+      if (existing.opening) await existing.opening;
+      else await this._launch(existing.tempPath, cmd);
       return { ok: true, reused: true };
     }
+    const rec = { key, ownerId, connId, remotePath, uploading: false, uploadTaskId: null, timer: null };
+    this.edits.set(key, rec);
+    rec.opening = this._openRemoteCopy(rec, cmd);
+    try {
+      await rec.opening;
+      return { ok: true };
+    } catch (error) {
+      this._stop(rec);
+      throw error;
+    } finally {
+      rec.opening = null;
+    }
+  }
+
+  async _openRemoteCopy(rec, cmd) {
+    const { key, connId, remotePath } = rec;
     this._sweep();
     const st = await this.sftp.stat(connId, remotePath);
     if (!st.exists) throw fail('SFTP_EDIT_MISSING');
@@ -136,31 +153,25 @@ class EditManager {
     fs.mkdirSync(dir, { recursive: true });
     try {
       await this.sftp.fetchToLocal({ connId, remotePath, localPath: tempPath });
+      if (this.edits.get(key) !== rec) throw fail('SFTP_CANCELED');
+      const copy = fs.statSync(tempPath);
+      rec.tempPath = tempPath;
+      rec.base = { mtimeMs: copy.mtimeMs, size: copy.size };
       await this._launch(tempPath, cmd);
     } catch (e) {
       fs.rmSync(dir, { recursive: true, force: true });
       throw e;
     }
-    const copy = fs.statSync(tempPath);
-    const rec = {
-      key,
-      ownerId,
-      connId,
-      remotePath,
-      tempPath,
-      base: { mtimeMs: copy.mtimeMs, size: copy.size },
-      uploadTaskId: null,
-      timer: setInterval(() => this._tick(key), EDIT_POLL_MS),
-    };
-    this.edits.set(key, rec);
+    if (this.edits.get(key) !== rec) throw fail('SFTP_CANCELED');
+    rec.timer = setInterval(() => this._tick(key), EDIT_POLL_MS);
     this.log &&
-      this.log.info('sftp', 'sftp edit opened', { connId, remotePath, editor: cmd, size: copy.size });
-    return { ok: true };
+      this.log.info('sftp', 'sftp edit opened', { connId, remotePath, editor: cmd, size: rec.base.size });
   }
 
   _tick(key) {
     const rec = this.edits.get(key);
     if (!rec) return;
+    if (rec.uploading) return;
     if (rec.uploadTaskId) return this._checkUpload(rec);
     let cur;
     try {
@@ -172,35 +183,35 @@ class EditManager {
     this._startUpload(rec, cur);
   }
 
-  _startUpload(rec, cur) {
+  async _startUpload(rec, cur) {
+    rec.uploading = true;
     rec.base = { mtimeMs: cur.mtimeMs, size: cur.size };
-    this.sftp
-      .upload({ connId: rec.connId, localPath: rec.tempPath, remotePath: rec.remotePath })
-      .then((r) => {
-        rec.uploadTaskId = (r && r.taskId) || null;
-        this.log &&
-          this.log.info('sftp', 'sftp edit upload queued', {
-            connId: rec.connId,
-            remotePath: rec.remotePath,
-            size: cur.size,
-          });
-      })
-      .catch((e) => {
-        // 任务根本没建起来（连接已断或副本被外部删掉），编辑会话已经无法继续
-        this._abandon(rec, e);
+    try {
+      const { taskId } = await this.sftp.upload({
+        connId: rec.connId, localPath: rec.tempPath, remotePath: rec.remotePath,
       });
+      rec.uploadTaskId = taskId;
+      this.log &&
+        this.log.info('sftp', 'sftp edit upload queued', {
+          connId: rec.connId,
+          remotePath: rec.remotePath,
+          size: cur.size,
+        });
+    } catch (e) {
+      // 任务根本没建起来（连接已断或副本被外部删掉），编辑会话已经无法继续
+      this._abandon(rec, e);
+    } finally {
+      rec.uploading = false;
+    }
   }
 
   _checkUpload(rec) {
     const task = this.sftp.tasks.get(rec.uploadTaskId);
+    if (task && (task.status === 'queued' || task.status === 'running' || task.status === 'paused')) return;
     rec.uploadTaskId = null;
     if (!task) {
       // 任务被取消或被回收：保留副本，用户下一次保存会重新排队
       this.log && this.log.warn('sftp', 'sftp edit upload task vanished', { remotePath: rec.remotePath });
-      return;
-    }
-    if (task.status === 'running' || task.status === 'paused') {
-      rec.uploadTaskId = task.taskId;
       return;
     }
     if (task.status === 'done') {
@@ -230,7 +241,7 @@ class EditManager {
   _stop(rec) {
     clearInterval(rec.timer);
     rec.timer = null;
-    this.edits.delete(rec.key);
+    if (this.edits.get(rec.key) === rec) this.edits.delete(rec.key);
   }
 
   /** 连接没了才放弃这条编辑会话：副本留在原地，等下次启动清扫，不当场丢掉用户改动。 */

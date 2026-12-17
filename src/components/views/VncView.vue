@@ -156,7 +156,7 @@ export default {
   methods: {
     async connect() {
       this.disconnectNow(true);
-      const version = ++this._connectVersion;
+      const version = this._connectVersion;
       this.status = 'connecting';
       this.statusDetail = '';
       this.desktopName = '';
@@ -172,6 +172,7 @@ export default {
         const auth = unwrap(
           await api.sessionAuth({ assetId: this.assetId, methodId: this.methodId, reask: this._reask })
         );
+        if (this._disposed || version !== this._connectVersion) return;
         const password = auth.password || '';
         // RA2ne/ARD/MSLogonII 这几类安全类型必须带用户名，标准 VNC 认证会忽略它
         const username = auth.username || '';
@@ -183,13 +184,11 @@ export default {
           })
         );
 
-        this.liveSessionId = r.sessionId;
-
-        // 关页签时握手还没回来：这条会话已经没有人接管，立刻释放，不能留下无人管理的代理。
         if (this._disposed || version !== this._connectVersion) {
-          this.disconnectNow(true);
+          await api.vncDisconnect(r.sessionId);
           return;
         }
+        this.liveSessionId = r.sessionId;
 
         this.offState = api.onVncState((ev) => {
           if (!ev || ev.sessionId !== this.liveSessionId) return;
@@ -297,6 +296,7 @@ export default {
 
         refresh().catch(() => {});
       } catch (e) {
+        if (this._disposed || version !== this._connectVersion) return;
         // 代理已建立或订阅已挂上时失败要就地释放，不能留到组件销毁才清
         this.disconnectNow(true);
         this.status = 'error';
@@ -475,6 +475,7 @@ export default {
     },
 
     disconnectNow(silent) {
+      this._connectVersion++;
       const sid = this.liveSessionId;
       this.liveSessionId = null;
       if (this.offState) {
@@ -527,21 +528,22 @@ export default {
   align-items: center;
   gap: 7.5px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border, #2a3544);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   background: var(--bg-panel, #151b24);
   flex: 0 0 auto;
   overflow: hidden;
 }
 .gear-icon-btn.is-danger {
-  color: #f56c6c;
-  border-color: rgba(245, 108, 108, 0.55);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
 }
 .gear-icon-btn.is-danger:hover:not(:disabled) {
-  color: #f56c6c;
-  border-color: #f56c6c;
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .vnc-meta {
-  font-family: Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2, #9aa7b8);
   flex: 1;
@@ -555,14 +557,14 @@ export default {
   white-space: nowrap;
 }
 .vnc-status.ready {
-  color: #67c23a;
+  color: var(--success);
 }
 .vnc-status.connecting {
-  color: #e6a23c;
+  color: var(--warning);
 }
 .vnc-status.error,
 .vnc-status.ended {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .vnc-screen {
   flex: 1;
@@ -587,21 +589,21 @@ export default {
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(20, 28, 38, 0.92);
-  border: 1px solid var(--border, #2a3544);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-elevated-solid, var(--bg-elevated)) 92%, transparent);
+  border: 1px solid var(--border-strong);
   color: var(--text-2, #9aa7b8);
   font-size: calc(12px * var(--fs-scale));
   pointer-events: none;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-2);
 }
 .fs-hint kbd {
   padding: 1px 7px;
-  border-radius: 4px;
-  background: #2a3544;
-  border: 1px solid #3a4657;
-  color: #d7dde8;
-  font-family: Consolas, monospace;
+  border-radius: var(--r-ctl);
+  background: var(--bg-hover);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  color: var(--text);
+  font-family: var(--font-mono);
   font-size: calc(11px * var(--fs-scale));
 }
 .fs-hint-enter-active,

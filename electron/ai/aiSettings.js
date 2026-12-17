@@ -4,9 +4,13 @@
  * API Key 只在进程内使用，任何返回值都不带 key 之外的派生副本，也不得进日志。
  */
 
+const { normalizeRules } = require('./aiPermission');
+
 const AI_DEFAULTS = Object.freeze({
   enabled: true,
   permission: 'auto',
+  // 用户级审批规则（「始终允许」沉淀的条目）：先内置默认规则、后用户规则，最后一条匹配者生效
+  permissionRules: [],
   readScreen: true,
   commandTimeoutSec: 300,
   maxTurns: 80,
@@ -27,7 +31,7 @@ const SEARCH_PROVIDERS = ['tavily', 'brave', 'bocha', 'exa', 'bailian'];
  */
 const CONTEXT_MIN = 64 * 1000;
 const CONTEXT_MAX = 1024 * 1000;
-const CONTEXT_DEFAULT = 128 * 1000;
+const CONTEXT_DEFAULT = 256 * 1000;
 
 /** 显式输出上限的收敛范围；0 表示不配置，由 aiManager 按窗口自行推导。 */
 const OUTPUT_MAX = 1024 * 1000;
@@ -35,7 +39,7 @@ const OUTPUT_MAX = 1024 * 1000;
 /**
  * 主流模型的窗口初值（k token），与 `src/constants.js` 的 `AI_CONTEXT_PRESETS` 必须一致：
  * 设置页用它预填新行，这里用它补旧记录缺的 contextTokens。两处不同步就会出现
- * 「界面显示 1000k、引擎按 128k 预算」这种两套口径的 bug。改一处必须改两处。
+ * 界面显示和引擎预算不一致。改一处必须改两处。
  */
 const CONTEXT_PRESETS = [
   ['gpt-4.1', 1000],
@@ -71,7 +75,7 @@ const clampTemp = (value, fallback) => {
   return Number.isFinite(n) ? Math.min(0.5, Math.max(0, n)) : fallback;
 };
 
-/** 按模型 ID 前缀猜窗口（k token），命中不了用 128k 的保守默认。 */
+/** 按模型 ID 前缀猜窗口（k token），未命中用通用默认值。 */
 function presetContextK(modelId) {
   const key = String(modelId || '').toLowerCase();
   const hit = CONTEXT_PRESETS.find(([prefix]) => key.startsWith(prefix));
@@ -92,7 +96,9 @@ function normalizeModel(raw) {
   const src = raw || {};
   const id = str(src.id, 120);
   if (!id) return null;
-  const contextTokens = int(src.contextTokens, CONTEXT_MIN, CONTEXT_MAX, presetContextK(id) * 1000);
+  const context = Number(src.contextTokens);
+  const contextTokens = int(context > 0 ? context : undefined,
+    CONTEXT_MIN, CONTEXT_MAX, presetContextK(id) * 1000);
   const outputTokens = int(src.outputTokens, 0, OUTPUT_MAX, 0);
   // 旧记录缺 supportImages 按支持收：历史行为就是所有模型都能传图，收敛不能悄悄把入口关掉
   const supportImages = bool(src.supportImages, true);
@@ -148,8 +154,10 @@ function normalize(raw) {
   const refService = ref && services.find((s) => s.id === ref.serviceId) || null;
   const defaultRef = refService && refService.models.some((m) => m.id === ref.modelId) ? ref : null;
   return {
-    enabled: bool(src.enabled, AI_DEFAULTS.enabled),
+    // 「启用助手」开关已取消：读取时恒置 true，旧配置里存过 false 的也一并纠正
+    enabled: true,
     permission,
+    permissionRules: normalizeRules(src.permissionRules),
     readScreen: bool(src.readScreen, AI_DEFAULTS.readScreen),
     commandTimeoutSec: int(src.commandTimeoutSec, 10, 1800, AI_DEFAULTS.commandTimeoutSec),
     maxTurns: int(src.maxTurns, 3, 300, AI_DEFAULTS.maxTurns),

@@ -39,6 +39,9 @@ const api = {
   browseCredentialKey: () => ipcRenderer.invoke('credential:browse-key'),
   getSettings: () => ipcRenderer.invoke('store:settings'),
   updateSettings: (patch) => ipcRenderer.invoke('store:update-settings', patch),
+  /** 网络代理：读取当前系统代理用于展示、测试草稿配置，改动本身走 updateSettings */
+  proxyStatus: () => ipcRenderer.invoke('net:proxy-status'),
+  proxyTest: (network) => ipcRenderer.invoke('net:proxy-test', network),
   /** 设置页的主题预览：只切外观不落盘，取消时再用已保存的值调一次 */
   previewTheme: (theme) => ipcRenderer.invoke('theme:preview', theme),
   /** 外观预览：主题色/背景预设/不透明度/背景图一起预览，payload = { theme, appearance } */
@@ -68,6 +71,14 @@ const api = {
   // 快捷键用到的窗口级操作：最小化当前窗口、在多窗口之间循环、按步长调整页面缩放
   appMinimize: () => ipcRenderer.invoke('app:minimize-window'),
   toggleMaximize: () => ipcRenderer.invoke('app:toggle-maximize'),
+  // 自绘标题栏：取初始状态、关闭当前窗口（关闭会走主窗口的页签确认）、订阅状态广播
+  windowState: () => ipcRenderer.invoke('app:window-state'),
+  closeWindow: () => ipcRenderer.invoke('app:close-window'),
+  onWindowState: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('app:window-state', handler);
+    return () => ipcRenderer.removeListener('app:window-state', handler);
+  },
   cycleWindow: (dir) => ipcRenderer.invoke('app:cycle-window', dir),
   zoomStep: (payload) => ipcRenderer.invoke('app:zoom-step', payload),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
@@ -135,6 +146,8 @@ const api = {
     ipcRenderer.on('ssh:state', handler);
     return () => ipcRenderer.removeListener('ssh:state', handler);
   },
+  /** AI 后台 SSH 通道不建页签，自动重连只用已保存且已信任的连接配置。 */
+  aiTargetConnect: (assetId, automatic) => ipcRenderer.invoke('ai:target-connect', assetId, automatic),
 
   // SSH server monitor (per-session stats pushed to the owning window)
   monitorStart: (sessionId, intervalSec) => ipcRenderer.invoke('monitor:start', sessionId, intervalSec),
@@ -181,12 +194,17 @@ const api = {
   aiSessionOpen: (req) => ipcRenderer.invoke('ai:session-open', req),
   aiSessionRename: (req) => ipcRenderer.invoke('ai:session-rename', req),
   aiSessionDelete: (req) => ipcRenderer.invoke('ai:session-delete', req),
+  aiSessionPin: (req) => ipcRenderer.invoke('ai:session-pin', req),
+  aiSessionTargets: (req) => ipcRenderer.invoke('ai:session-targets', req),
+  aiWorkspaceDraft: (req) => ipcRenderer.invoke('ai:workspace-draft', req),
+  aiSessionExport: (req) => ipcRenderer.invoke('ai:session-export', req),
   aiSetPermission: (req) => ipcRenderer.invoke('ai:permission', req),
   aiHistory: (req) => ipcRenderer.invoke('ai:history', req),
   aiScreenReply: (req) => ipcRenderer.invoke('ai:screen-reply', req),
   aiTest: (req) => ipcRenderer.invoke('ai:test', req),
   aiSearchTest: (req) => ipcRenderer.invoke('ai:search-test', req),
   aiModels: (req) => ipcRenderer.invoke('ai:models', req),
+  aiSetModel: (req) => ipcRenderer.invoke('ai:model', req),
   onAiEvent: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('ai:event', handler);
@@ -205,6 +223,7 @@ const api = {
 
   // RDP embedded sessions (IronRDP-WASM via RDCleanPath WebSocket proxy)
   rdpConnect: (req) => ipcRenderer.invoke('rdp:connect', req),
+  rdpHandshake: (sessionId) => ipcRenderer.invoke('rdp:handshake', sessionId),
   rdpDisconnect: (sessionId) => ipcRenderer.invoke('rdp:disconnect', sessionId),
   onRdpState: (cb) => {
     const handler = (_e, payload) => cb(payload);
@@ -310,6 +329,11 @@ const api = {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('session:tab-focus', handler);
     return () => ipcRenderer.removeListener('session:tab-focus', handler);
+  },
+  onSessionDockStart: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('session:dock-start', handler);
+    return () => ipcRenderer.removeListener('session:dock-start', handler);
   },
   onSessionDockClear: (cb) => {
     const handler = (_e, payload) => cb(payload);

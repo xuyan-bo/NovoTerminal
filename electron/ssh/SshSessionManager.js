@@ -99,10 +99,11 @@ class SshSessionManager {
         const text = decoder.write(Buffer.from(data));
         if (text) this._emitOutput(rec, sessionId, text);
       };
+      const { cols, rows } = rec;
       await Promise.race([
         new Promise((resolve, reject) => {
           rec.shellTimer = setTimeout(() => reject(Object.assign(new Error('SSH shell request timed out'), { code: 'SSH_SHELL_TIMEOUT' })), 20000);
-          client.shell({ term: adv.term, cols: rec.cols, rows: rec.rows }, rec.x11 ? { x11: rec.x11.options } : {}, (err, channel) => {
+          client.shell({ term: adv.term, cols, rows }, rec.x11 ? { x11: rec.x11.options } : {}, (err, channel) => {
             clearTimeout(rec.shellTimer);
             rec.shellTimer = null;
             if (rec.closedError || this.sessions.get(sessionId) !== rec) {
@@ -129,6 +130,7 @@ class SshSessionManager {
       ]);
       if (rec.closedError) throw rec.closedError;
       if (this.sessions.get(sessionId) !== rec) throw canceled();
+      if (rec.cols !== cols || rec.rows !== rows) rec.stream.setWindow(rec.rows, rec.cols, 0, 0);
       rec.ready = true;
       this._emit(sessionId, 'ready', { term: adv.term });
       return { sessionId, host: rec.host, port: rec.port, charset: adv.charset, term: adv.term };
@@ -208,7 +210,7 @@ class SshSessionManager {
     if (cols === rec.cols && rows === rec.rows) return true;
     /**
      * shell 还没建立（连接中就被拆到别的窗口，新宿主按自己的尺寸来 attach）：
-     * 把尺寸记在会话上，client.shell() 建通道时直接按它开档，不然后果是远端 PTY 永久停在旧尺寸。
+     * 把尺寸记在会话上，client.shell() 已发出时由建连回调补发最新尺寸。
      */
     if (!rec.stream) {
       rec.cols = cols;

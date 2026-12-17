@@ -228,6 +228,7 @@ function createSession(meta, id, seq) {
     progressFlush: null,
     ignoredXferIds: new Set(),
     standaloneById: new Map(),
+    pendingTransfers: new Set(),
     pendingDone: new Set(),
     pruneTimer: null,
     refreshDirs: null,
@@ -1209,8 +1210,8 @@ export default {
   display: flex;
   align-items: stretch;
   background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
-  border-radius: 8px 8px 0 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--r-panel) var(--r-panel) 0 0;
 }
 .sftp-tabbar {
   flex: 1 1 auto;
@@ -1254,12 +1255,12 @@ export default {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  border-radius: 8px;
+  border-radius: var(--r-panel);
   background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
 }
 .sftp-session-error .err-text {
   font-size: calc(12px * var(--fs-scale));
-  color: #f56c6c;
+  color: var(--danger);
   max-width: 70%;
   text-align: center;
 }
@@ -1287,8 +1288,8 @@ export default {
   top: 12px;
   bottom: 12px;
   width: 2px;
-  border-radius: 1px;
-  background: var(--border);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
 }
 .splitter-h::after {
   content: '';
@@ -1297,8 +1298,8 @@ export default {
   right: 12px;
   top: 3px;
   height: 2px;
-  border-radius: 1px;
-  background: var(--border);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
 }
 .splitter:hover::after {
   background: var(--accent);
@@ -1313,33 +1314,33 @@ export default {
 .conn-host {
   margin-left: 6px;
   font-weight: 400;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 .conn-tag {
   margin-left: 8px;
   font-weight: 400;
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
 }
 .conn-tag.ready {
-  color: #67c23a;
+  color: var(--success);
 }
 .conn-tag.connecting {
-  color: #e6a23c;
+  color: var(--warning);
 }
 .conn-tag.error {
-  color: #f56c6c;
+  color: var(--danger);
 }
 .sftp-ctx {
   position: fixed;
   z-index: 3000;
   min-width: 120px;
   background: var(--bg-elevated-solid, #1c2430);
-  border: 1px solid var(--border, #2a3544);
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
   padding: 4px 0;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-3);
 }
 .sftp-ctx-item {
   display: flex;
@@ -1359,8 +1360,8 @@ export default {
   color: var(--accent);
 }
 .sftp-ctx-item.danger:hover {
-  color: #f56c6c;
-  background: rgba(245, 108, 108, 0.12);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 .sftp-ctx-item.disabled {
   color: var(--text-3);

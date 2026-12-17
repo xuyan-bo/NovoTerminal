@@ -4,7 +4,7 @@
 
 # NovoTerminal v1.0.0
 
-会思考的运维终端 · SSH / RDP / VNC / SFTP · An ops terminal that thinks
+会思考的运维终端 · SSH / Telnet / RDP / VNC / SFTP · An ops terminal that thinks
 
 [![license](https://img.shields.io/badge/license-Apache--2.0-green)](./LICENSE)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
@@ -18,7 +18,7 @@
 
 ### 一、简介
 
-平时项目开发过程中各种类型的服务器资源杂乱，需要用多种工具协同管理，一直想做一个能够统一管理的终端工具，于是便有了 NovoTerminal，支持个性化资产管理，凭证管理，访问方式灵活配置，目前支持SSH，RDP，VNC，SFTP等四种协议访问，SSH内置Agent运维助手、服务器监控面板，同时支持个性化调色盘，与服务器有关的一切都可以交给它。后续会增加更多新的协议支持与功能，敬请期待。
+平时项目开发过程中各种类型的服务器资源杂乱，需要用多种工具协同管理，一直想做一个能够统一管理的终端工具，于是便有了 NovoTerminal，支持个性化资产管理，凭证管理，访问方式灵活配置，目前支持 SSH、Telnet、RDP、VNC、SFTP 五种访问方式，SSH内置Agent运维助手、服务器监控面板，同时支持个性化调色盘，与服务器有关的一切都可以交给它。后续会增加更多新的协议支持与功能，敬请期待。
 
 **技术栈**
 
@@ -35,7 +35,7 @@
 
 #### 1. 首页与个性化
 
-首页目前有资产统计和最近连接两个组件，能够直观浏览目前资产情况，快捷进行资产连接，支持浅色和深色两种主题自由切换，内置多种字体可供选择。
+首页是可拖拽、可缩放的看板，默认摆放资产总览、最近连接、本机信息、模型用量统计与资产性能监控五个卡片，卡片库另有操作审计可随时加入；支持浅色和深色两种主题自由切换，内置多种字体可供选择。
 
 <div align="center">
   <img src="screenshots/home-dark.png" alt="深色主题首页" width="49%" />
@@ -69,7 +69,7 @@
 
 #### 5. SSH 协议
 
-支持自定义终端配色，内置监控面板及 Agent 运维助手。
+支持自定义终端配色，内置监控面板及 Agent 运维助手。Telnet 与 SSH 共用同一套终端视图与配色。
 
 <div align="center">
   <img src="screenshots/ssh-2.png" alt="SSH 监控面板" width="49%" />
@@ -138,11 +138,12 @@ Linux 共享桌面。
 
 | 项目 | 要求 |
 | --- | --- |
-| Node.js | 18 及以上（Electron 33 / Vite 5） |
+| Node.js | 22.12 及以上（Electron 45 / Vite 8） |
 | 包管理 | npm（随 Node.js 发行） |
-| 操作系统 | Windows 10 及以上、macOS 11 及以上、主流 Linux 发行版；x64 与 arm64 |
+| 操作系统 | Windows 10 及以上、macOS 13 及以上、主流 Linux 发行版；x64 与 arm64 |
 | macOS 额外 | Xcode Command Line Tools（编译系统身份认证组件） |
-| Linux 打包额外 | `apt-get install -y binutils rpm`；打 AppImage 还需 `mksquashfs` |
+| Linux 认证额外 | 查看凭证、导入/导出备份需 polkit / pkexec 及可用的认证代理 |
+| Linux 打包额外 | `apt-get install -y binutils`；打 AppImage 还需 `mksquashfs` |
 
 **本地运行**
 
@@ -161,12 +162,12 @@ npm start
 **打包发布**
 
 ```bash
-npm run pack:win     # Windows：nsis + zip，x64 与 arm64 各一份
-npm run pack:mac     # macOS：dmg + zip（arm64 / x64）+ universal pkg，需在 macOS 执行
-npm run pack:linux   # Linux：deb + rpm + AppImage + tar.xz（x64 / arm64），需在 Linux 执行
+npm run pack:win     # Windows：nsis，x64 与 arm64 各一份
+npm run pack:mac     # macOS：dmg + zip（arm64 / x64），需在 macOS 执行
+npm run pack:linux   # Linux：AppImage + tar.xz（x64 / arm64），需在 Linux 执行
 ```
 
-产物输出到 `release/`（已 gitignore，不入库）。仓库不配置 CI，三个平台都在对应的物理机或虚拟机上手工打包并人工验证；发新版时在 GitHub 创建发行版、上传安装包，标签用 `x.y.z`，同时把 `package.json` 的 `version` 升到同一版本。
+产物输出到 `release/`（已 gitignore，不入库）。CI（`.github/workflows/ci.yml`）在每次 push 与 PR 时用 Node 24 + `npm ci` 跑 `npm run lint` 与 `npm test`；三个平台的安装包仍由维护者在对应物理机或虚拟机上手工打包并人工验证，CI 不打包、不发布。发新版时在 GitHub 创建发行版、上传安装包，标签用 `x.y.z`，同时把 `package.json` 的 `version` 升到同一版本。
 
 国内网络安装 Electron 或 electron-builder 二进制慢时，先设置镜像：
 
@@ -181,7 +182,8 @@ export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-b
 | --- | --- |
 | `npm run build:renderer` | 生产渲染构建，会生成 `dist/`，不是轻量语法检查 |
 | `npm run build:auth:mac` | 仅在 macOS 编译认证组件到 `build/auth` |
-| `npm run lint` | 当前只打印占位消息，不能作为静态检查通过的证据 |
+| `npm run lint` | ESLint 10 静态检查，覆盖 `.js`/`.cjs`/`.mjs`（`.vue` 不在范围内，其语法由 `vue/compiler-sfc` 在构建时检查） |
+| `npm test` | Vitest 单元测试，覆盖渲染端纯函数与主进程的 AI、资产存储模块 |
 
 改代码前请阅读根目录 [`AGENTS.md`](./AGENTS.md)；本 README 与代码不一致时以代码为准。
 
@@ -191,7 +193,7 @@ export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-b
 
 ### 1. Introduction
 
-Server resources scattered across projects are messy and usually need several tools side by side. We wanted one terminal that manages them all, so NovoTerminal was born: personalised asset management, credential management, flexibly configured access methods, and four protocols today — SSH, RDP, VNC and SFTP. SSH ships with a built-in Agent ops assistant and a server monitoring panel, plus a customisable colour palette, so anything related to a server can be handed over to it. More protocols and features are coming — stay tuned.
+Server resources scattered across projects are messy and usually need several tools side by side. We wanted one terminal that manages them all, so NovoTerminal was born: personalised asset management, credential management, flexibly configured access methods, and five ways in today — SSH, Telnet, RDP, VNC and SFTP. SSH ships with a built-in Agent ops assistant and a server monitoring panel, plus a customisable colour palette, so anything related to a server can be handed over to it. More protocols and features are coming — stay tuned.
 
 **Technology stack**
 
@@ -208,7 +210,7 @@ Server resources scattered across projects are messy and usually need several to
 
 #### 1. Home & personalisation
 
-The home screen offers two widgets — asset statistics and recent connections — so you can survey your assets at a glance and reconnect quickly. Switch freely between light and dark themes, with several built-in fonts to choose from.
+The home screen is a draggable, resizable dashboard that starts with five widgets — asset overview, recent connections, local machine info, model usage and asset performance monitoring — plus an audit-log widget available from the card library. Switch freely between light and dark themes, with several built-in fonts to choose from.
 
 <div align="center">
   <img src="screenshots/home-dark.png" alt="Home, dark theme" width="49%" />
@@ -242,7 +244,7 @@ An asset's credential can be entered manually or referenced from credential mana
 
 #### 5. SSH
 
-Custom terminal colour schemes, plus a built-in monitoring panel and the Agent ops assistant.
+Custom terminal colour schemes, plus a built-in monitoring panel and the Agent ops assistant. Telnet shares the same terminal view and colour schemes.
 
 <div align="center">
   <img src="screenshots/ssh-2.png" alt="SSH monitoring panel" width="49%" />
@@ -311,11 +313,12 @@ Every operation is recorded, and log data is scrubbed — passwords and credenti
 
 | Item | Requirement |
 | --- | --- |
-| Node.js | 18 or newer (Electron 33 / Vite 5) |
+| Node.js | 22.12 or newer (Electron 45 / Vite 8) |
 | Package manager | npm (ships with Node.js) |
-| OS | Windows 10+, macOS 11+, mainstream Linux distros; x64 and arm64 |
+| OS | Windows 10+, macOS 13+, mainstream Linux distros; x64 and arm64 |
 | macOS extra | Xcode Command Line Tools (builds the system authentication helper) |
-| Linux packaging extra | `apt-get install -y binutils rpm`; `mksquashfs` for AppImage |
+| Linux authentication extra | polkit / pkexec with an available authentication agent to reveal credentials or import/export backups |
+| Linux packaging extra | `apt-get install -y binutils`; `mksquashfs` for AppImage |
 
 **Run locally**
 
@@ -334,12 +337,12 @@ npm start
 **Package**
 
 ```bash
-npm run pack:win     # Windows: nsis + zip, one per arch (x64 and arm64)
-npm run pack:mac     # macOS: dmg + zip per arch, plus one universal pkg — must run on macOS
-npm run pack:linux   # Linux: deb + rpm + AppImage + tar.xz, x64 and arm64 — must run on Linux
+npm run pack:win     # Windows: nsis, one per arch (x64 and arm64)
+npm run pack:mac     # macOS: dmg + zip per arch — must run on macOS
+npm run pack:linux   # Linux: AppImage + tar.xz, x64 and arm64 — must run on Linux
 ```
 
-Artifacts land in the git-ignored `release/` directory. There is no CI pipeline: each platform is packaged by hand on its own physical machine or VM and verified manually. To ship a release, create it on GitHub with a plain `x.y.z` tag, attach the installers and bump `package.json`'s `version` to match.
+Artifacts land in the git-ignored `release/` directory. CI (`.github/workflows/ci.yml`) runs `npm run lint` and `npm test` with Node 24 + `npm ci` on every push and PR; it does not package or publish. Installers for each platform are still packaged by hand on the maintainer's own physical machine or VM and verified manually. To ship a release, create it on GitHub with a plain `x.y.z` tag, attach the installers and bump `package.json`'s `version` to match.
 
 **Other commands**
 
@@ -347,7 +350,8 @@ Artifacts land in the git-ignored `release/` directory. There is no CI pipeline:
 | --- | --- |
 | `npm run build:renderer` | Production renderer build, generates `dist/`; not a syntax check |
 | `npm run build:auth:mac` | Compiles the authentication helper into `build/auth`, macOS only |
-| `npm run lint` | Prints a placeholder message only — not evidence that static checks passed |
+| `npm run lint` | ESLint 10 static checks over `.js`/`.cjs`/`.mjs` (`.vue` is out of scope; its syntax is checked by `vue/compiler-sfc` at build time) |
+| `npm test` | Vitest unit tests covering renderer pure functions plus the main-process AI and asset-store modules |
 
 Read [`AGENTS.md`](./AGENTS.md) in the repository root before changing code; where this README and the code disagree, the code wins.
 

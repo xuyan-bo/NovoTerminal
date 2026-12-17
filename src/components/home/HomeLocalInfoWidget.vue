@@ -334,9 +334,10 @@ export default {
 }
 
 .card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   background: var(--bg-elevated);
+  box-shadow: var(--shadow-1);
   padding: 10px 12px;
 }
 
@@ -347,10 +348,10 @@ export default {
 }
 
 .os-badge {
-  font-size: calc(10px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   font-weight: 600;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
   background: var(--bg-hover);
   color: var(--accent);
 }
@@ -358,7 +359,7 @@ export default {
 .sys-main {
   flex: 1;
   min-width: 0;
-  font-size: calc(10.5px * var(--fs-scale));
+  font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -367,6 +368,8 @@ export default {
 
 .uptime-hero {
   margin: 6px 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: calc(21px * var(--fs-scale));
   font-weight: 700;
   line-height: 1.2;
@@ -490,6 +493,8 @@ export default {
 }
 
 .dc-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: clamp(16px, 11cqb, 30px);
   font-weight: 700;
   line-height: 1;
