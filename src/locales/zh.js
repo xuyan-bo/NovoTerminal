@@ -227,7 +227,7 @@ export default {
   'settings.proxyNone': '不使用代理',
   'settings.proxySystem': '跟随系统',
   'settings.proxyManual': '手动',
-  'settings.proxySystemCurrent': '系统代理（GitHub）',
+  'settings.proxySystemCurrent': '系统代理',
   'settings.proxySystemNone': '直连',
   'settings.proxyBypass': '例外地址',
   'settings.proxyBypassSystem': '跟随系统代理规则',

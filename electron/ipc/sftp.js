@@ -187,15 +187,14 @@ module.exports = function registerSftpIpc(ctx) {
   };
   const sftpLocalPathOrHome = (p) => (p == null || p === '' ? p : sftpLocalPath(p));
   const sftpLocalName = (name) => {
-    const s = String(name == null ? '' : name).trim();
-    if (!s || s === '.' || s === '..') throw sftpBadPath();
+    if (typeof name !== 'string' || !name || name === '.' || name === '..') throw sftpBadPath();
     /**
      * '/' 在任何平台都是分隔符，一律拒绝——下载扫描会把服务器可控的名字传进来，
      * 放行就等于让对端越过目标目录写文件。反斜杠只有 Windows 是分隔符，POSIX 下是合法字符。
      */
-    if (s.indexOf('/') >= 0) throw sftpBadPath();
-    if (process.platform === 'win32' && s.indexOf('\\') >= 0) throw sftpBadPath();
-    return s;
+    if (name.includes('/') || name.includes('\0')) throw sftpBadPath();
+    if (process.platform === 'win32' && (name.includes('\\') || /[. ]$/.test(name))) throw sftpBadPath();
+    return name;
   };
 
   handle('sftp:open', async (sender, req) => {

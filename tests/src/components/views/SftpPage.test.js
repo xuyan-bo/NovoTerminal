@@ -68,6 +68,18 @@ it('远端批量删除使用开始操作时的连接和目录', async () => {
   expect(api.sftpList).not.toHaveBeenCalled();
 });
 
+it('删除远端名称以反斜杠结尾的文件时保留原名', async () => {
+  const item = { name: 'report\\', isDir: false };
+  view.ctx = { side: 'remote', item };
+  view.selItems = () => [item];
+  view.goRemote = vi.fn();
+  api.sftpUnlink.mockResolvedValue({ ok: true });
+
+  await view.runCtx({ act: 'delete' });
+
+  expect(api.sftpUnlink).toHaveBeenCalledExactlyOnceWith(session.connId, '/old/report\\', false);
+});
+
 it('取消下载目录选择时不提交传输', async () => {
   view.ctx.side = 'remote';
   api.sftpPickLocalDir.mockResolvedValue(null);

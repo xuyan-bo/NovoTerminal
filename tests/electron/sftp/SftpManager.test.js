@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { SftpManager } = require('../../../electron/sftp/SftpManager');
@@ -33,9 +33,50 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+it('创建本地下载目录时保留有效空格并拒绝无法按原名创建的目录', () => {
+  const load = Module._load;
+  let registerSftpIpc;
+  try {
+    Module._load = function (name, parent, ...args) {
+      if (name === 'electron' && path.basename(parent?.filename || '') === 'sftp.js') return {};
+      return load.call(this, name, parent, ...args);
+    };
+    registerSftpIpc = require('../../../electron/ipc/sftp');
+  } finally {
+    Module._load = load;
+  }
+  const handlers = new Map();
+  registerSftpIpc({ handle: (channel, fn) => handlers.set(channel, fn), sftpManager: manager });
+  const mkdir = handlers.get('sftp:local-mkdir');
+
+  mkdir(null, root, ' draft');
+  expect(fs.readdirSync(root)).toContain(' draft');
+  expect(() => mkdir(null, root, '../other')).toThrow(expect.objectContaining({ code: 'LOCAL_PATH' }));
+  if (process.platform === 'win32') {
+    expect(() => mkdir(null, root, 'draft ')).toThrow(expect.objectContaining({ code: 'LOCAL_PATH' }));
+  } else {
+    mkdir(null, root, 'draft ');
+    expect(fs.readdirSync(root)).toContain('draft ');
+  }
+  expect(fs.readdirSync(root)).not.toContain('draft');
+});
+
+it('递归删除时使用正斜杠拼接反斜杠结尾的远端目录', async () => {
+  const remoteDir = '/folder\\';
+  conn.sftp.lstat = vi.fn((_name, cb) => cb(null, { isDirectory: () => true }));
+  conn.sftp.readdir = vi.fn((_name, cb) => cb(null, [{ filename: 'note.txt' }]));
+  conn.sftp.rmdir = vi.fn((_name, cb) => cb());
+
+  await manager.unlink(conn.connId, remoteDir, true);
+
+  expect(conn.sftp.unlink).toHaveBeenCalledExactlyOnceWith(remoteDir + '/note.txt', expect.any(Function));
+  expect(conn.sftp.rmdir).toHaveBeenCalledExactlyOnceWith(remoteDir, expect.any(Function));
+});
+
 it.each(['current', 'batch'])('取消等待远端 OPEN 的上传后删除半截文件，关会话会等清理完成 (%s)', async (mode) => {
   vi.useFakeTimers();
-  const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt' });
+  const onSettled = vi.fn(() => fs.unlinkSync(localPath));
+  const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt', onSettled });
   const [part, , reply] = conn.sftp.open.mock.calls[0];
   const canceled = mode === 'current' ? manager.markCanceled(taskId) : manager.cancelTasks([taskId]);
   const closing = manager.closeSession(conn.connId);
@@ -50,6 +91,7 @@ it.each(['current', 'batch'])('取消等待远端 OPEN 的上传后删除半截�
   await Promise.all([closing, closingAgain]);
   expect(conn.sftp.close).toHaveBeenCalledExactlyOnceWith(handle, expect.any(Function));
   expect(conn.sftp.write).not.toHaveBeenCalled();
+  expect(onSettled).toHaveBeenCalledOnce();
   expect(part).toMatch(/^\/target\.txt\..+\.part$/);
   expect(conn.sftp.unlink).toHaveBeenCalledExactlyOnceWith(part, expect.any(Function));
   expect(conn.sftp.unlink.mock.invocationCallOrder[0]).toBeLessThan(conn.connection.close.mock.invocationCallOrder[0]);
@@ -72,11 +114,13 @@ it('未取消的上传在目录缓存失效后重试，再将完整副本改名�
   conn.dirs.add('/folder');
   conn.sftp.mkdir = vi.fn((name, cb) => cb());
   conn.sftp.ext_openssh_rename = vi.fn((from, to, cb) => cb());
-  const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: targetPath });
+  const onSettled = vi.fn(() => fs.unlinkSync(localPath));
+  const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: targetPath, onSettled });
   const firstReply = conn.sftp.open.mock.calls[0][2];
   firstReply(Object.assign(new Error('no such file'), { code: 2 }));
   await vi.advanceTimersByTimeAsync(0);
   expect(conn.sftp.mkdir).toHaveBeenCalledExactlyOnceWith('/folder', expect.any(Function));
+  expect(onSettled).not.toHaveBeenCalled();
 
   const [part, , retryReply] = conn.sftp.open.mock.calls[1];
   retryReply(null, Buffer.from('mock handle'));
@@ -88,6 +132,7 @@ it('未取消的上传在目录缓存失效后重试，再将完整副本改名�
   expect(conn.sftp.ext_openssh_rename).toHaveBeenCalledExactlyOnceWith(part, targetPath, expect.any(Function));
   expect(manager.tasks.get(taskId).status).toBe('done');
   await manager.closeSession(conn.connId);
+  expect(onSettled).toHaveBeenCalledOnce();
 });
 
 it.each(['single', 'batch'])('改名已发出时等待结果，且不把上传标成已取消 (%s)', async (mode) => {

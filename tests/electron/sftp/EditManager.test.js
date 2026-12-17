@@ -71,16 +71,21 @@ it('回传任务排队、运行或暂停时保留同一任务，完成后才回�
   const rec = manager.edits.values().next().value;
   const task = { taskId: 'first', status: 'queued' };
   const queued = Promise.withResolvers();
-  sftp.upload.mockReturnValueOnce(queued.promise);
+  const started = Promise.withResolvers();
+  sftp.upload.mockImplementationOnce(() => {
+    started.resolve();
+    return queued.promise;
+  });
   sftp.tasks.set(task.taskId, task);
   fs.appendFileSync(rec.tempPath, ' first save');
-  await manager._tick(rec.key);
+  const saving = manager._tick(rec.key);
+  await started.promise;
 
   fs.appendFileSync(rec.tempPath, ' second save');
   await manager._tick(rec.key);
   expect(sftp.upload).toHaveBeenCalledOnce();
   queued.resolve({ taskId: task.taskId });
-  await Promise.resolve();
+  await saving;
 
   for (const status of ['queued', 'running', 'paused']) {
     task.status = status;
@@ -92,6 +97,61 @@ it('回传任务排队、运行或暂停时保留同一任务，完成后才回�
   task.status = 'done';
   await manager._tick(rec.key);
   expect(sftp.upload).toHaveBeenCalledTimes(2);
+  expect(fs.readFileSync(sftp.upload.mock.calls[1][0].localPath, 'utf8')).toBe('original first save second save');
+});
+
+it('排队的回传内容保持不变，即使编辑器后来改变并恢复同一版本', async () => {
+  await manager.openRemote(request);
+  const rec = manager.edits.values().next().value;
+  fs.writeFileSync(rec.tempPath, 'B');
+  await manager._tick(rec.key);
+
+  const { localPath, onSettled } = sftp.upload.mock.calls[0][0];
+  expect(localPath).not.toBe(rec.tempPath);
+  fs.writeFileSync(rec.tempPath, 'C');
+  expect(fs.readFileSync(localPath, 'utf8')).toBe('B');
+  fs.writeFileSync(rec.tempPath, 'B');
+  sftp.tasks.set('next', { status: 'done' });
+  onSettled();
+  await manager._tick(rec.key);
+
+  expect(sftp.upload).toHaveBeenCalledOnce();
+  expect(fs.existsSync(path.dirname(localPath))).toBe(false);
+  expect(fs.readFileSync(rec.tempPath, 'utf8')).toBe('B');
+});
+
+it('任务入队失败时清理上传快照并保留编辑副本', async () => {
+  await manager.openRemote(request);
+  const rec = manager.edits.values().next().value;
+  sftp.upload.mockRejectedValueOnce(Object.assign(new Error('closed'), { code: 'SFTP_NO_CONN' }));
+  fs.writeFileSync(rec.tempPath, 'unsent');
+  await manager._tick(rec.key);
+
+  const { localPath } = sftp.upload.mock.calls[0][0];
+  expect(fs.existsSync(path.dirname(localPath))).toBe(false);
+  expect(fs.readFileSync(rec.tempPath, 'utf8')).toBe('unsent');
+  expect(manager.edits.has(rec.key)).toBe(false);
+});
+
+it('编辑器在复制快照时改写内容，下一轮按最新内容重做快照', async () => {
+  await manager.openRemote(request);
+  const rec = manager.edits.values().next().value;
+  const copyFile = fs.promises.copyFile;
+  const copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce((from, to) => {
+    fs.writeFileSync(from, 'second');
+    return copyFile(from, to);
+  });
+  try {
+    fs.writeFileSync(rec.tempPath, 'first');
+    await manager._tick(rec.key);
+    expect(sftp.upload).not.toHaveBeenCalled();
+    expect(fs.readdirSync(path.dirname(rec.tempPath))).toEqual([path.basename(rec.tempPath)]);
+    await manager._tick(rec.key);
+    expect(sftp.upload).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(sftp.upload.mock.calls[0][0].localPath, 'utf8')).toBe('second');
+  } finally {
+    copy.mockRestore();
+  }
 });
 
 it('保存后时间和大小相同时仍回传真正的内容变化', async () => {
@@ -110,9 +170,10 @@ it('保存后时间和大小相同时仍回传真正的内容变化', async () =
   fs.utimesSync(rec.tempPath, stamp, stamp);
   expect(fs.statSync(rec.tempPath)).toMatchObject({ size: before.size, mtimeMs: before.mtimeMs });
   await Promise.all([manager._tick(rec.key), manager._tick(rec.key)]);
-  expect(sftp.upload).toHaveBeenCalledExactlyOnceWith({
-    connId: request.connId, localPath: rec.tempPath, remotePath: request.remotePath,
-  });
+  expect(sftp.upload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    connId: request.connId, remotePath: request.remotePath,
+  }));
+  expect(fs.readFileSync(sftp.upload.mock.calls[0][0].localPath, 'utf8')).toBe('new data');
 });
 
 it('退出发生在轮询回传前，编辑副本在退出和下次打开文件后仍保留', async () => {

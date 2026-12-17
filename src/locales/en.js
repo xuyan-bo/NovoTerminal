@@ -227,7 +227,7 @@ export default {
   'settings.proxyNone': 'No proxy',
   'settings.proxySystem': 'Follow system',
   'settings.proxyManual': 'Manual',
-  'settings.proxySystemCurrent': 'System proxy (GitHub)',
+  'settings.proxySystemCurrent': 'System proxy',
   'settings.proxySystemNone': 'Direct connection',
   'settings.proxyBypass': 'Bypass list',
   'settings.proxyBypassSystem': 'Use system proxy rules',

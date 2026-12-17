@@ -33,18 +33,19 @@ describe('formatSize', () => {
 });
 
 describe('joinRemote', () => {
-  it('拼接远端路径并去掉目标名尾部分隔符', () => {
+  it('拼接远端路径并仅去掉文件名尾部的正斜杠', () => {
     expect(joinRemote('/home', 'file.txt')).toBe('/home/file.txt');
     expect(joinRemote('/home/', 'file.txt')).toBe('/home/file.txt');
     expect(joinRemote('/home', 'dir/')).toBe('/home/dir');
     expect(joinRemote('/C:/Users', 'x')).toBe('/C:/Users/x');
+    expect(joinRemote('/home', 'report\\')).toBe('/home/report\\');
   });
 
   it('根目录不为盘符补前导斜杠', () => {
     expect(joinRemote('/', 'file.txt')).toBe('/file.txt');
     expect(joinRemote('', 'file.txt')).toBe('/file.txt');
     expect(joinRemote('/', 'C:')).toBe('C:');
-    expect(joinRemote('/', 'C:\\')).toBe('C:');
+    expect(joinRemote('/', 'C:\\')).toBe('/C:\\');
   });
 
   it('没有名字时停在根目录', () => {
@@ -75,6 +76,7 @@ describe('normalizeRemotePath', () => {
 
   it('普通路径和非字符串原样返回', () => {
     expect(normalizeRemotePath('/home/user')).toBe('/home/user');
+    expect(normalizeRemotePath('/C:\\')).toBe('/C:\\');
     expect(normalizeRemotePath('C:/Users')).toBe('C:/Users');
     expect(normalizeRemotePath(null)).toBe(null);
   });
@@ -101,6 +103,7 @@ describe('joinLocal', () => {
     expect(joinLocal('/home/', 'a.txt')).toBe('/home/a.txt');
     expect(joinLocal('C:\\Users', 'a.txt')).toBe('C:\\Users\\a.txt');
     expect(joinLocal('\\\\server\\share', 'a.txt')).toBe('\\\\server\\share\\a.txt');
+    expect(joinLocal('/home/dir\\', 'a.txt')).toBe('/home/dir\\/a.txt');
   });
 
   it('空目录直接返回名字', () => {
@@ -120,6 +123,8 @@ describe('parentLocal', () => {
   it('POSIX 与 Windows 路径都能回到上一级', () => {
     expect(parentLocal('/home/user')).toBe('/home');
     expect(parentLocal('/home/')).toBe('/');
+    expect(parentLocal('/home/dir\\/a.txt')).toBe('/home/dir\\');
+    expect(parentLocal('/home/dir\\with-backslash')).toBe('/home');
     expect(parentLocal('C:\\Users\\x')).toBe('C:\\Users');
   });
 

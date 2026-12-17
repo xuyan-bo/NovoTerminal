@@ -18,7 +18,7 @@ function isBinaryHead(head) {
 
 /** 副本只影响传输队列里的显示名：远端文件名在本机非法时收敛成安全名。 */
 function safeTempName(remotePath) {
-  const base = String(remotePath || '').split(/[\\/]/).pop() || '';
+  const base = String(remotePath || '').split('/').pop() || '';
   const clean = base
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .replace(/^\.+$/, '')
@@ -121,7 +121,7 @@ class EditManager {
       return { ok: true, reused: true };
     }
     const rec = {
-      key, ownerId, connId, remotePath, checking: false, uploading: false, uploadTaskId: null, timer: null,
+      key, ownerId, connId, remotePath, checking: false, uploadTaskId: null, timer: null,
       abort: new AbortController(),
     };
     this.edits.set(key, rec);
@@ -167,15 +167,14 @@ class EditManager {
 
   async _tick(key) {
     const rec = this.edits.get(key);
-    if (!rec || rec.checking || rec.uploading) return;
+    if (!rec || rec.checking) return;
     if (rec.uploadTaskId && !this._checkUpload(rec)) return;
     rec.checking = true;
     try {
       const cur = await fingerprint(rec.tempPath, rec.abort.signal);
       if (this.edits.get(key) !== rec || !cur) return;
+      if (cur.digest !== rec.base.digest) await this._startUpload(rec, cur);
       rec.readErrorCode = '';
-      if (cur.digest === rec.base.digest) return;
-      this._startUpload(rec, cur);
     } catch (error) {
       const code = error.code || 'LOCAL_READ';
       if (code !== 'ENOENT' && this.edits.get(key) === rec && rec.readErrorCode !== code) {
@@ -188,24 +187,39 @@ class EditManager {
   }
 
   async _startUpload(rec, cur) {
-    rec.uploading = true;
-    rec.base = cur;
-    try {
-      const { taskId } = await this.sftp.upload({
-        connId: rec.connId, localPath: rec.tempPath, remotePath: rec.remotePath,
-      });
-      rec.uploadTaskId = taskId;
-      this.log &&
-        this.log.info('sftp', 'sftp edit upload queued', {
-          connId: rec.connId,
-          remotePath: rec.remotePath,
-          size: cur.size,
+    const dir = await fs.promises.mkdtemp(path.join(path.dirname(rec.tempPath), 'upload-'));
+    const localPath = path.join(dir, path.basename(rec.tempPath));
+    const cleanup = () => {
+      try {
+        fs.rmSync(localPath, { force: true });
+        fs.rmdirSync(dir);
+      } catch (error) {
+        this.log?.warn('sftp', 'sftp edit upload snapshot cleanup failed', {
+          connId: rec.connId, remotePath: rec.remotePath, code: error.code,
         });
-    } catch (e) {
-      // 任务根本没建起来（连接已断或副本被外部删掉），编辑会话已经无法继续
-      this._abandon(rec, e);
+      }
+    };
+    let queued = false;
+    try {
+      // 编辑器可能在复制时写入文件。只回传与刚检测到的内容一致的副本。
+      await fs.promises.copyFile(rec.tempPath, localPath);
+      const snapshot = await fingerprint(localPath, rec.abort.signal);
+      if (this.edits.get(rec.key) !== rec || snapshot?.digest !== cur.digest) return;
+      try {
+        const { taskId } = await this.sftp.upload({
+          connId: rec.connId, localPath, remotePath: rec.remotePath, onSettled: cleanup,
+        });
+        queued = true;
+        rec.uploadTaskId = taskId;
+        rec.base = snapshot;
+        this.log?.info('sftp', 'sftp edit upload queued', {
+          connId: rec.connId, remotePath: rec.remotePath, size: snapshot.size,
+        });
+      } catch (error) {
+        if (this.edits.get(rec.key) === rec) this._abandon(rec, error);
+      }
     } finally {
-      rec.uploading = false;
+      if (!queued) cleanup();
     }
   }
 

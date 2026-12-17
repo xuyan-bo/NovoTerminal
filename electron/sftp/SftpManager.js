@@ -19,8 +19,8 @@ function formatSpeed(bps) {
 
 /** Remote paths are POSIX-style; Windows servers still accept forward slashes under a drive root. */
 function joinRemotePath(dir, name) {
-  if (!dir || dir === '/') return '/' + name;
-  return /[\\/]$/.test(dir) ? dir + name : dir + '/' + name;
+  if (!dir) return '/' + name;
+  return dir.endsWith('/') ? dir + name : dir + '/' + name;
 }
 
 /** Chunk requests one SFTP channel may have outstanding; running transfers share this budget. */
@@ -127,6 +127,9 @@ class SftpManager {
     };
     if (!task._removeAfterPlacement) this.send('sftp:progress', progress);
     if (settled) {
+      const onSettled = task._onSettled;
+      task._onSettled = null;
+      onSettled?.();
       if (task.status === 'done') {
         this.log &&
           this.log.info('sftp', 'sftp transfer done', {
@@ -805,7 +808,7 @@ class SftpManager {
     }
   }
 
-  upload({ connId, localPath, remotePath, taskId }) {
+  upload({ connId, localPath, remotePath, taskId, onSettled }) {
     let c;
     try {
       c = this._conn(connId);
@@ -840,6 +843,7 @@ class SftpManager {
       targetPath: remotePath,
       connId,
     });
+    task._onSettled = onSettled;
     this._queueTask(c, task, () => this._runUpload(c, task));
     return Promise.resolve({ taskId: task.taskId, status: task.status });
   }
@@ -891,8 +895,8 @@ class SftpManager {
           code: task.errorCode,
           message: task.error,
         });
-      this._progress(task);
       release();
+      this._progress(task);
     };
 
     if (task.status === 'canceled') return;
