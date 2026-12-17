@@ -127,7 +127,7 @@ class EditManager {
       else await this._launch(existing.tempPath, cmd);
       return { ok: true, reused: true };
     }
-    const rec = { key, ownerId, connId, remotePath, uploadTaskId: null, timer: null };
+    const rec = { key, ownerId, connId, remotePath, uploading: false, uploadTaskId: null, timer: null };
     this.edits.set(key, rec);
     rec.opening = this._openRemoteCopy(rec, cmd);
     try {
@@ -171,6 +171,7 @@ class EditManager {
   _tick(key) {
     const rec = this.edits.get(key);
     if (!rec) return;
+    if (rec.uploading) return;
     if (rec.uploadTaskId) return this._checkUpload(rec);
     let cur;
     try {
@@ -182,23 +183,26 @@ class EditManager {
     this._startUpload(rec, cur);
   }
 
-  _startUpload(rec, cur) {
+  async _startUpload(rec, cur) {
+    rec.uploading = true;
     rec.base = { mtimeMs: cur.mtimeMs, size: cur.size };
-    this.sftp
-      .upload({ connId: rec.connId, localPath: rec.tempPath, remotePath: rec.remotePath })
-      .then((r) => {
-        rec.uploadTaskId = (r && r.taskId) || null;
-        this.log &&
-          this.log.info('sftp', 'sftp edit upload queued', {
-            connId: rec.connId,
-            remotePath: rec.remotePath,
-            size: cur.size,
-          });
-      })
-      .catch((e) => {
-        // 任务根本没建起来（连接已断或副本被外部删掉），编辑会话已经无法继续
-        this._abandon(rec, e);
+    try {
+      const { taskId } = await this.sftp.upload({
+        connId: rec.connId, localPath: rec.tempPath, remotePath: rec.remotePath,
       });
+      rec.uploadTaskId = taskId;
+      this.log &&
+        this.log.info('sftp', 'sftp edit upload queued', {
+          connId: rec.connId,
+          remotePath: rec.remotePath,
+          size: cur.size,
+        });
+    } catch (e) {
+      // 任务根本没建起来（连接已断或副本被外部删掉），编辑会话已经无法继续
+      this._abandon(rec, e);
+    } finally {
+      rec.uploading = false;
+    }
   }
 
   _checkUpload(rec) {

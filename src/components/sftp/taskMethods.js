@@ -429,8 +429,7 @@ export default {
       if (!s.alive || !s.pendingAdd.length) return;
       const adding = s.pendingAdd;
       s.pendingAdd = [];
-      // 已在缓冲期就完成并被 prune 的行不再入表
-      const fresh = adding.filter((r) => !r._doneNoted && !this.isTaskFinished(r));
+      const fresh = adding.filter((r) => r.status !== 'done' && r.status !== 'canceled');
       if (fresh.length) s.tasks.unshift(...fresh);
     }, PROGRESS_FLUSH_MS);
   },

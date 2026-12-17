@@ -73,12 +73,13 @@ function pickInstallerAsset(assets) {
   return null;
 }
 
-/** 带进度地下载一个文件；总长与 Content-Length 不符视为传输中断 */
-async function downloadFile(url, dest, onProgress) {
+/** 发行资产大小优先用于核对完整性，镜像未提供资产大小时使用响应长度。 */
+async function downloadFile(url, dest, expectedSize, onProgress) {
   const signal = AbortSignal.timeout(30 * 60 * 1000);
   const res = await net.fetch(url, { signal });
   if (!res.ok || !res.body) throw new Error('download HTTP ' + res.status);
-  const total = Number(res.headers.get('content-length')) || 0;
+  const contentLength = Number(res.headers.get('content-length')) || 0;
+  const total = expectedSize || contentLength;
   let transferred = 0;
   let lastAt = 0;
   await pipeline(res.body, async function* (source) {
@@ -92,7 +93,7 @@ async function downloadFile(url, dest, onProgress) {
       yield chunk;
     }
   }, fs.createWriteStream(dest, { flags: 'wx' }), { signal });
-  if (total && transferred !== total) {
+  if (!transferred || (total && transferred !== total)) {
     throw new Error(`incomplete download (${transferred}/${total})`);
   }
   onProgress(100, transferred, total);
@@ -110,9 +111,11 @@ async function downloadInstaller(asset) {
   await fsp.mkdir(UPDATE_DIR, { recursive: true });
   const downloadDir = await fsp.mkdtemp(path.join(UPDATE_DIR, 'release-'));
   const dest = path.join(downloadDir, path.basename(String(asset.name || 'novoterminal-installer')));
-  emit({ type: 'start', version: '', size: Number(asset.size) || 0 });
+  const size = Number(asset.size);
+  const expectedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
+  emit({ type: 'start', version: '', size: expectedSize });
   try {
-    await downloadFile(asset.url, dest, (percent, transferred, total) => {
+    await downloadFile(asset.url, dest, expectedSize, (percent, transferred, total) => {
       emit({ type: 'progress', percent, transferred, total, bytesPerSecond: 0 });
     });
   } catch (error) {

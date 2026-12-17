@@ -1,6 +1,6 @@
 /**
  * 会话通道：SSH/Telnet/VNC/RDP 连接与输入、监控、拆分窗与页签搬运
- * 由 electron/main.js 的 registerIpc 拆出，通道、参数与返回形状与拆分前完全一致。
+ * 由 electron/main.js 的 registerIpc 调用。
  */
 const path = require('path');
 const { BrowserWindow, dialog, screen } = require('electron');
@@ -284,11 +284,13 @@ module.exports = function registerSessionIpc(ctx) {
       throw Object.assign(new Error('Terminal session no longer exists'), { code: 'SSH_GONE' });
     }
     mgr.transferOwner(sid, sender.id);
+    const tail = mgr.tail(sid);
+    // 回放与实时输出走同一通道，先前已转发的输出包含在快照中，后续输出排在回放之后。
+    sender.send('ssh:data:' + sid, { replayId: req.replayId, chunks: tail.chunks, ready: tail.ready });
     const cols = Number(req.cols), rows = Number(req.rows);
     mgr.resize(sid, cols, rows);
-    const tail = mgr.tail(sid);
     logger.info('ssh', 'terminal session re-hosted', { sessionId: sid, tabId, detached: groupOf(tabId) !== null, tailChunks: tail.chunks.length });
-    return { ok: true, sessionId: sid, ready: tail.ready, tail: tail.chunks };
+    return { ok: true, sessionId: sid };
   }, true);
 
   // ---- VNC terminal (noVNC via WebSocket proxy) ----

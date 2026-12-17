@@ -263,11 +263,11 @@ module.exports = function registerSftpIpc(ctx) {
   }, true);
   handle('sftp:upload', (sender, req) => {
     const connId = sftpConnOwner(sender, req && req.connId);
-    return sftpManager.upload({ connId, localPath: sftpLocalPath(req.localPath), remotePath: sftpRemotePath(req.remotePath) });
+    return sftpManager.upload({ connId, localPath: sftpLocalPath(req.localPath), remotePath: sftpRemotePath(req.remotePath), taskId: req.taskId });
   }, true);
   handle('sftp:download', (sender, req) => {
     const connId = sftpConnOwner(sender, req && req.connId);
-    return sftpManager.download({ connId, remotePath: sftpRemotePath(req.remotePath), localPath: sftpLocalPath(req.localPath) });
+    return sftpManager.download({ connId, remotePath: sftpRemotePath(req.remotePath), localPath: sftpLocalPath(req.localPath), taskId: req.taskId });
   }, true);
   handle('sftp:pause', (sender, taskId, pause) => sftpManager.pauseTask(sftpTaskOwner(sender, taskId)[0], !!pause), true);
   handle('sftp:cancel', (sender, taskId) => sftpManager.markCanceled(sftpTaskOwner(sender, taskId)[0]), true);

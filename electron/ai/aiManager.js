@@ -1281,7 +1281,7 @@ class AiManager {
    * 备份与换机搬迁会一并带走。写入前读原始 ai 对象再合并，不能拿 normalize 后的快照回写，
    * 否则未来新增字段会被悄悄丢掉。
    */
-  _rememberRules(rules, conv) {
+  async _rememberRules(rules, conv) {
     const list = Array.isArray(rules) ? rules : [];
     if (!list.length) return;
     try {
@@ -1298,7 +1298,7 @@ class AiManager {
       const raw = this.store.getSettings() || {};
       const ai = raw.ai && typeof raw.ai === 'object' ? raw.ai : {};
       const merged = appendRules(ai.permissionRules, list);
-      this.store.updateSettings({ ai: { ...ai, permissionRules: merged } });
+      await this.store.updateSettings({ ai: { ...ai, permissionRules: merged } });
       this.log && this.log.info('ai', 'ai permission rules saved', { added: list.length, total: merged.length });
     } catch (error) {
       this.log && this.log.warn('ai', 'ai permission rules save failed', { message: error.message });

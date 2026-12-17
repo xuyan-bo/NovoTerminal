@@ -90,10 +90,34 @@ export default {
       Array.from({ length: Math.min(FOLDER_SUBMIT_CONCURRENCY, jobs.length) }, worker)
     );
   },
+  async submitFolderFile(s, root, state, row, direction) {
+    if (!(await this.allowFolderTarget(s, root, row, direction))) return;
+    if (state.canceled || !s.alive || row.dropped) return;
+    const connId = s.connId;
+    const taskId = 't-ui-' + crypto.randomUUID();
+    // 先绑定 ID，删除操作可在上传或下载的提交回包到来前取消同一条任务。
+    this.bindTransfer(s, row, taskId);
+    const upload = direction === 'upload';
+    const request = {
+      connId, taskId,
+      localPath: upload ? row.sourcePath : row.targetPath,
+      remotePath: upload ? row.targetPath : row.sourcePath,
+    };
+    try {
+      unwrap(await (upload ? api.sftpUpload(request) : api.sftpDownload(request)));
+    } catch (error) {
+      if (state.canceled || !s.alive || row.dropped || s.connId !== connId) return;
+      s.rowByXferId.delete(taskId);
+      row.xferId = null;
+      row.status = 'error';
+      row.error = error.message || String(error);
+      row.errorCode = error.code || '';
+    }
+  },
   /** 同一路径可能已经在某棵文件夹树里传：进度事件会按 source|target 命中那一行，两条任务不能各建一份。 */
   rowByKeyHit(s, sourcePath, targetPath) {
     const row = s.rowByKey && s.rowByKey.get(`${sourcePath}|${targetPath}`);
-    if (!row || row.status === 'done' || row.status === 'error') return null;
+    if (!row || this.isTaskFinished(row)) return null;
     return row;
   },
   async confirmOverwrite(s, direction, name) {
@@ -254,25 +278,7 @@ export default {
         }
         files.push({
           row,
-          run: async () => {
-            // 行可能在排队期间被移除或用户拒绝覆盖，提交前当场复查，不能照常上传
-            if (!(await this.allowFolderTarget(s, root, row, 'upload'))) return;
-            if (!state || state.canceled || !s.alive || row.dropped) return;
-            try {
-              const r = unwrap(
-                await api.sftpUpload({
-                  connId: s.connId,
-                  localPath: row.sourcePath,
-                  remotePath: row.targetPath,
-                })
-              );
-              if (r && r.taskId) this.bindTransfer(s, row, r.taskId);
-            } catch (e) {
-              row.status = 'error';
-              row.error = e.message || String(e);
-              row.errorCode = e.code || '';
-            }
-          },
+          run: () => this.submitFolderFile(s, root, state, row, 'upload'),
         });
       }
       await this.submitFolderBatch(s, root, files);
@@ -352,111 +358,66 @@ export default {
         }
         files.push({
           row,
-          run: async () => {
-            if (!(await this.allowFolderTarget(s, root, row, 'download'))) return;
-            if (!state || state.canceled || !s.alive || row.dropped) return;
-            try {
-              const r = unwrap(
-                await api.sftpDownload({
-                  connId: s.connId,
-                  remotePath: row.sourcePath,
-                  localPath: row.targetPath,
-                })
-              );
-              if (r && r.taskId) this.bindTransfer(s, row, r.taskId);
-            } catch (e) {
-              row.status = 'error';
-              row.error = e.message || String(e);
-              row.errorCode = e.code || '';
-            }
-          },
+          run: () => this.submitFolderFile(s, root, state, row, 'download'),
         });
       }
       await this.submitFolderBatch(s, root, files);
     }
   },
-  async startUpload(s, localPath, remotePath) {
-    // Folder path must not go through file upload (EISDIR)
-    if (api.sftpLocalExists) {
-      try {
-        const lst = unwrap(await api.sftpLocalExists(localPath));
-        if (lst && lst.exists && lst.isDir) {
-          const remoteDir = parentRemote(remotePath) || s.remotePath;
-          await this.transferFolderUpload(s, localPath, remoteDir);
-          return;
-        }
-      } catch (_) {}
-    }
-    const dup =
-      s.tasks.find(
-        (x) =>
-          x.sourcePath === localPath &&
-          x.targetPath === remotePath &&
-          (x.status === 'running' || x.status === 'paused' || x.status === 'queued')
-      ) || this.rowByKeyHit(s, localPath, remotePath);
-    if (dup) return;
-    const name = remotePath.split('/').filter(Boolean).pop() || localPath;
-    if (api.sftpStat && s.connId) {
-      try {
-        const st = unwrap(await api.sftpStat(s.connId, remotePath));
-        if (st && st.exists && !st.isDir) {
-          const ok = await this.confirmOverwrite(s, 'upload', name);
-          if (!ok) return;
-        }
-      } catch (_) {}
-    }
-    const r = unwrap(await api.sftpUpload({ connId: s.connId, localPath, remotePath }));
-    // 上传也要立刻建一行，否则排队中的任务在队列里根本看不见，去重也扫不到它
-    if (r && r.taskId) {
-      this.mergeTask(s, {
-        taskId: r.taskId,
-        name,
-        size: 0,
-        transferred: 0,
-        percent: 0,
-        sizeText: '—',
-        speedText: '—',
-        direction: 'upload',
-        sourcePath: localPath,
-        targetPath: remotePath,
-        status: r.status || 'queued',
-      });
-    }
+  startUpload(s, localPath, remotePath) {
+    return this.startFileTransfer(s, 'upload', localPath, remotePath);
   },
-  async startDownload(s, remotePath, localPath) {
-    const dup =
-      s.tasks.find(
-        (x) =>
-          x.sourcePath === remotePath &&
-          x.targetPath === localPath &&
-          (x.status === 'running' || x.status === 'paused' || x.status === 'queued')
-      ) || this.rowByKeyHit(s, remotePath, localPath);
-    if (dup) return;
-    const name = localPath.split(/[\\/]/).pop() || remotePath;
-    if (api.sftpLocalExists) {
-      try {
-        const st = unwrap(await api.sftpLocalExists(localPath));
-        if (st && st.exists && !st.isDir) {
-          const ok = await this.confirmOverwrite(s, 'download', name);
-          if (!ok) return;
-        }
-      } catch (_) {}
+  startDownload(s, remotePath, localPath) {
+    return this.startFileTransfer(s, 'download', localPath, remotePath);
+  },
+  async startFileTransfer(s, direction, localPath, remotePath) {
+    if (!s || !s.alive || !s.connId) return;
+    const connId = s.connId;
+    const upload = direction === 'upload';
+    const sourcePath = upload ? localPath : remotePath;
+    const targetPath = upload ? remotePath : localPath;
+    const key = JSON.stringify([connId, direction, localPath, remotePath]);
+    if (s.pendingTransfers.has(key) || this.rowByKeyHit(s, sourcePath, targetPath)) return;
+    for (const row of s.standaloneById.values()) {
+      if (row.direction === direction && row.sourcePath === sourcePath && row.targetPath === targetPath
+        && !this.isTaskFinished(row)) return;
     }
-    const r = unwrap(await api.sftpDownload({ connId: s.connId, remotePath, localPath }));
-    if (r && r.taskId) {
+    s.pendingTransfers.add(key);
+    try {
+      let local;
+      try {
+        if (api.sftpLocalExists) local = unwrap(await api.sftpLocalExists(localPath));
+      } catch (_) {}
+      if (!s.alive || s.connId !== connId) return;
+      if (upload && local?.exists && local.isDir) {
+        await this.transferFolderUpload(s, localPath, parentRemote(remotePath) || s.remotePath);
+        return;
+      }
+
+      const name = upload
+        ? remotePath.split('/').filter(Boolean).pop() || localPath
+        : localPath.split(/[\\/]/).pop() || remotePath;
+      let target = upload ? null : local;
+      if (upload && api.sftpStat) {
+        try {
+          target = unwrap(await api.sftpStat(connId, remotePath));
+        } catch (_) {
+          target = null;
+        }
+      }
+      if (!s.alive || s.connId !== connId) return;
+      if (target?.exists && !target.isDir && !(await this.confirmOverwrite(s, direction, name))) return;
+      if (!s.alive || s.connId !== connId) return;
+
+      const request = { connId, localPath, remotePath };
+      const r = unwrap(await (upload ? api.sftpUpload(request) : api.sftpDownload(request)));
+      if (!s.alive || s.connId !== connId || !r?.taskId || s.standaloneById.has(r.taskId)) return;
       this.mergeTask(s, {
-        taskId: r.taskId,
-        name,
-        size: 0,
-        transferred: 0,
-        percent: 0,
-        sizeText: '—',
-        speedText: '—',
-        direction: 'download',
-        sourcePath: remotePath,
-        targetPath: localPath,
-        status: r.status || 'queued',
+        taskId: r.taskId, name, direction, sourcePath, targetPath,
+        size: 0, sizeText: '—', status: r.status || 'queued',
       });
+    } finally {
+      s.pendingTransfers.delete(key);
     }
   },
   async uploadPaths(s, localPaths, remoteDir) {

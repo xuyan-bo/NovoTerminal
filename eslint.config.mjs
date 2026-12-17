@@ -35,9 +35,8 @@ export default [
     },
   },
   {
-    // 主进程与脚本是 CommonJS；vitest 的测试文件仍是 ESM，用 ignores 排除这条覆盖
+    // 主进程与脚本是 CommonJS；tests/ 下的 vitest 测试文件是 ESM，不在这条覆盖范围内
     files: ['electron/**/*.js', 'scripts/**/*.cjs'],
-    ignores: ['electron/**/*.test.js'],
     languageOptions: { sourceType: 'commonjs' },
   },
   {

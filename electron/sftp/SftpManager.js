@@ -688,9 +688,15 @@ class SftpManager {
   }
 
   _startTask(meta) {
-    const taskId = `t-${Date.now()}-${(++this._seq).toString(36)}`;
+    const internalId = `t-${Date.now()}-${(++this._seq).toString(36)}`;
+    const taskId = meta.taskId ?? internalId;
+    if (meta.taskId != null && (typeof taskId !== 'string'
+      || !/^t-ui-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(taskId) || this.tasks.has(taskId))) {
+      throw Object.assign(new Error('invalid or duplicate transfer ID'), { code: 'SFTP_TRANSFER' });
+    }
     const task = {
       taskId,
+      partSuffix: internalId.slice(-6),
       name: meta.name,
       size: meta.size || 0,
       transferred: 0,
@@ -799,7 +805,7 @@ class SftpManager {
     }
   }
 
-  upload({ connId, localPath, remotePath }) {
+  upload({ connId, localPath, remotePath, taskId }) {
     let c;
     try {
       c = this._conn(connId);
@@ -826,6 +832,7 @@ class SftpManager {
       );
     }
     const task = this._startTask({
+      taskId,
       name: path.basename(localPath),
       size,
       direction: 'upload',
@@ -987,7 +994,7 @@ class SftpManager {
     // ensure remote parent directory exists (avoid ENOENT / "No such file")
     const remoteParent = String(remotePath).replace(/\/[^/]*$/, '');
     // 全程写 .part，整份落完才改名到位：取消或失败都不碰远端既有文件，它不会被截成半份
-    task.partPath = remotePath + '.' + task.taskId.slice(-6) + '.part';
+    task.partPath = remotePath + '.' + task.partSuffix + '.part';
     let retried = false;
     const openRemote = async () => {
       await this._mkdirp(c, remoteParent);
@@ -1018,7 +1025,7 @@ class SftpManager {
     openRemote().catch(fail);
   }
 
-  download({ connId, remotePath, localPath }) {
+  download({ connId, remotePath, localPath, taskId }) {
     let c;
     try {
       c = this._conn(connId);
@@ -1026,6 +1033,7 @@ class SftpManager {
       return Promise.reject(e);
     }
     const task = this._startTask({
+      taskId,
       name: path.basename(remotePath),
       size: 0,
       direction: 'download',
@@ -1058,7 +1066,6 @@ class SftpManager {
       const sftp = c.sftp;
       const CHUNK = c.tune.chunkBytes;
       let queued = 0;
-      let donePos = 0;
       let inFlight = 0;
       let eof = false;
       let finished = false;
@@ -1083,6 +1090,7 @@ class SftpManager {
       task._release = release;
 
       const fail = (err) => {
+        finished = true;
         // 同上：取消后的在途读回调不能再把状态改回 error
         if (task.status === 'canceled') {
           release();
@@ -1106,7 +1114,7 @@ class SftpManager {
       if (task.status === 'canceled') return;
 
       // 与上传同一条口径：先写 .part，整份齐了才改名，取消不会毁掉本机既有同名文件
-      task.partPath = localPath + '.' + task.taskId.slice(-6) + '.part';
+      task.partPath = localPath + '.' + task.partSuffix + '.part';
       try {
         outFd = fs.openSync(task.partPath, 'w');
       } catch (e) {
@@ -1121,6 +1129,39 @@ class SftpManager {
       sftp.open(remotePath, 'r', (err, h) => {
         if (err) return fail(err);
         handle = h;
+        const readRange = (buffer, start, offset, pump) => {
+          const remaining = buffer.length - offset;
+          sftp.read(handle, buffer, offset, remaining, start + offset, (rerr, br) => {
+            if (finished) return;
+            if (task.status === 'canceled') return release();
+            if (rerr) return fail(rerr);
+            if (!br && knownSize) {
+              return fail(new Error(`remote file ended at byte ${start + offset}, expected ${task.size} bytes`));
+            }
+            if (br && knownSize && br < remaining) {
+              readRange(buffer, start, offset + br, pump);
+              return;
+            }
+            inFlight--;
+            const length = offset + br;
+            if (length > 0) {
+              try {
+                const written = fs.writeSync(outFd, buffer, 0, length, start);
+                if (written !== length) throw new Error(`wrote ${written} of ${length} downloaded bytes`);
+              } catch (error) {
+                return fail(Object.assign(error, { code: 'LOCAL_WRITE' }));
+              }
+              task.transferred += length;
+              if (!knownSize) task.size = task.transferred;
+              this._progress(task);
+            }
+            if (!knownSize) {
+              queued = start + length;
+              eof = !br;
+            }
+            pump();
+          });
+        };
         const pump = () => {
           if (finished) return;
           if (task.status === 'canceled') {
@@ -1131,36 +1172,13 @@ class SftpManager {
             task._resume = pump;
             return;
           }
-          while (inFlight < task.flight && !eof && (queued < (knownSize ? task.size : Number.MAX_SAFE_INTEGER))) {
+          // 大小未知时按实际收到的字节推进，避免短读在并行区间之间留下空洞。
+          while (!eof && (knownSize ? inFlight < task.flight && queued < task.size : inFlight === 0)) {
             const want = knownSize ? Math.min(CHUNK, task.size - queued) : CHUNK;
             const start = queued;
             queued += want;
-            const cbuf = Buffer.allocUnsafe(want);
             inFlight++;
-            sftp.read(handle, cbuf, 0, want, start, (rerr, br) => {
-              if (finished) return;
-              inFlight--;
-              if (rerr) {
-                finished = true;
-                return fail(rerr);
-              }
-              if (br > 0) {
-                try {
-                  fs.writeSync(outFd, cbuf, 0, br, start);
-                } catch (e) {
-                  finished = true;
-                  return fail(
-                    Object.assign(new Error(`${e.code || ''} ${e.message}`.trim()), { code: 'LOCAL_WRITE' })
-                  );
-                }
-                donePos = Math.max(donePos, start + br);
-                task.transferred = donePos;
-                if (!task.size) task.size = donePos;
-                this._progress(task);
-              }
-              if (!br) eof = true;
-              pump();
-            });
+            readRange(Buffer.allocUnsafe(want), start, 0, pump);
           }
           if (inFlight === 0 && (eof || (knownSize && queued >= task.size))) {
             finished = true;
@@ -1171,7 +1189,6 @@ class SftpManager {
             sftp.close(handle, (ce) => {
               handle = null;
               if (ce) return fail(ce);
-              task.transferred = task.size || donePos;
               if (task.status === 'canceled' || task.status === 'error') return;
               this._placeLocalPart(task, () => {
                 // 改名之前也可能被取消：行已经摘掉就不要把它报成完成

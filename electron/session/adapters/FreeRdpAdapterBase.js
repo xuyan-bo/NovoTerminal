@@ -91,6 +91,7 @@ class FreeRdpAdapterBase extends BaseAdapter {
 
     return new Promise((resolve, reject) => {
       const trySpawn = (idx) => {
+        if (payload.signal?.aborted) return reject(payload.signal.reason);
         if (idx >= candidates.length) {
           const e = new Error(`${this.id} not found in PATH`);
           e.code = this.notFoundCode;
@@ -120,7 +121,9 @@ class FreeRdpAdapterBase extends BaseAdapter {
           settled = true;
           child.unref();
           this.sessions.set(sessionId, { sessionId, pid: child.pid, bin, args, child });
-          this.onEvent({ type: 'connected', sessionId, pid: child.pid, embeddable: false });
+          if (!payload.signal?.aborted) {
+            this.onEvent({ type: 'connected', sessionId, pid: child.pid, embeddable: false });
+          }
           resolve({ pid: child.pid, bin, args, note: `${this.id} launched via CLI` });
         });
         child.once('exit', (code) => {

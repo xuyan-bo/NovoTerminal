@@ -53,7 +53,7 @@ function wildcard(pattern, value, ignoreCase) {
   }
   source += tail;
   try {
-    return new RegExp('^' + source + '$', ignoreCase ? 'i' : '').test(String(value));
+    return new RegExp('^' + source + '$', ignoreCase ? 'is' : 's').test(String(value));
   } catch (_) {
     // 构造不出正则（理论上不会发生，字符都已转义）时按不匹配处理，让调用方落到基础结论
     return false;
@@ -90,7 +90,10 @@ function findLastRule(rules, action, segments, whole, compound, assetId) {
     if (assetId && rule.effect === 'allow' && rule.action === action
       && (action === 'read' || action === 'edit') && rule.resource.startsWith('/') && !/[*?]/.test(rule.resource)) continue;
     // 复合命令上的通配 allow 不可信：只认与整条命令逐字相同的规则
-    if (rule.effect === 'allow' && compound && rule.resource !== whole) continue;
+    if (rule.effect === 'allow' && compound) {
+      if (rule.resource === whole) return rule;
+      continue;
+    }
     if (segments.some((value) => wildcard(rule.resource, value, ignoreCase))) return rule;
   }
   return null;
@@ -99,7 +102,7 @@ function findLastRule(rules, action, segments, whole, compound, assetId) {
 /**
  * 复合命令（管道、重定向、命令连接、子 shell、变量展开）无法用一条前缀安全概括：
  * `git status *` 的 allow 会顺带放行 `git status; rm -rf /`。这类命令只认 deny 与 ask，
- * allow 规则一律跳过；要用 allow 覆盖它们，只能整条命令精确匹配（resource 里不带 *）。
+ * allow 规则只按整条命令的字面值匹配。
  */
 function isCompoundShell(command) {
   return /[;&|<>`$(){}\n]/.test(String(command || ''));
@@ -125,10 +128,10 @@ function evaluate(input) {
   const rules = Array.isArray(src.rules) ? src.rules : [];
   const compound = action === 'shell' && isCompoundShell(resource);
   const segments = compound
-    ? resource.split(/&&|\|\||[|;]/).map((part) => part.trim()).filter(Boolean)
+    ? [resource, ...resource.split(/[&|;()`\n]/).map((part) => part.trim()).filter(Boolean)]
     : [resource];
   const chain = (mode === 'full' && action === 'read' ? rules : DEFAULT_RULES.concat(rules)).filter(Boolean);
-  const hit = findLastRule(chain, action, segments.length ? segments : [resource], resource, compound, src.assetId);
+  const hit = findLastRule(chain, action, segments, resource, compound, src.assetId);
   if (hit) return { effect: hit.effect, rule: hit };
   return { effect: baseline(mode, readOnly), rule: null };
 }

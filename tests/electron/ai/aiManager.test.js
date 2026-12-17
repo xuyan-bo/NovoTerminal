@@ -1,0 +1,941 @@
+import { describe, it, expect, vi } from 'vitest';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { compileFunction } from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const { AiManager } = require('../../../electron/ai/aiManager');
+const { AiSessionStore } = require('../../../electron/ai/sessionStore');
+const { stageTexts } = require('../../../electron/ai/aiAttachments');
+const { budget, splitForDigest, trimToFit } = require('../../../electron/ai/aiContext');
+const { normalize } = require('../../../electron/ai/aiSettings');
+
+it('同一回合回传完整文件调用，归档只保留操作结果', async () => {
+  const filename = require.resolve('../../../electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const body = 'FIXTURE_PAYLOAD\n';
+  const streamChat = vi.fn()
+    .mockResolvedValueOnce({
+      toolCalls: [{ id: 'write-1', name: 'write_file', args: { file_path: '/tmp/note', content: body } }],
+      finishReason: 'tool_calls',
+    })
+    .mockResolvedValueOnce({ text: 'Done', toolCalls: [], finishReason: 'stop' });
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
+    if (id === './aiClient') return { streamChat };
+    if (id === './aiTools') return {
+      ...localRequire(id),
+      createTools: () => ({ definitions: [], invoke: async () => ({ text: 'written', exitCode: 0 }) }),
+    };
+    return localRequire(id);
+  }, mod);
+  const write = vi.fn(() => ({ id: 'fixture', title: 'test' }));
+  const mgr = new mod.exports.AiManager({
+    ssh: { execTarget: () => null },
+    sessions: { write },
+    store: {
+      dataDir: () => os.tmpdir(),
+      getSettings: () => ({ ai: { enabled: true, services: [{
+        id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'fixture' }],
+      }] } }),
+    },
+  });
+  expect(await mgr.turn({ sessionId: 'ai-workspace', text: 'Write the fixture', title: 'test' })).toEqual({ ok: true });
+  const replay = streamChat.mock.calls[1][0].messages.find((m) => m.tool_calls);
+  expect(JSON.parse(replay.tool_calls[0].function.arguments)).toEqual({ file_path: '/tmp/note', content: body });
+  expect(JSON.stringify(write.mock.calls)).not.toContain('FIXTURE_PAYLOAD');
+  const archived = write.mock.calls.at(-1)[0].context.messages;
+  expect(archived.some((m) => m.tool_calls)).toBe(false);
+  expect(archived).toContainEqual({ role: 'assistant', content: 'write_file 历史结果：written' });
+});
+
+it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行后续项（同路径 %s）', async (samePath) => {
+  const filename = require.resolve('../../../electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const calls = ['/tmp/a', '/tmp/existing', samePath ? '/tmp/existing' : '/tmp/b'].map((file, index) => ({
+    id: 'write-' + index, name: 'write_file', args: { file_path: file, content: 'fixture' },
+  }));
+  const streamChat = vi.fn()
+    .mockResolvedValueOnce({ toolCalls: calls, finishReason: 'tool_calls' })
+    .mockResolvedValueOnce({ text: 'Done', toolCalls: [], finishReason: 'stop' });
+  const invoke = vi.fn(async (call) => call.id === 'write-1'
+    ? { text: '需要版本', code: 'AI_FILE_VERSION', failed: true }
+    : { text: 'written', exitCode: 0 });
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
+    if (id === './aiClient') return { streamChat };
+    if (id === './aiTools') return { ...localRequire(id), createTools: () => ({ definitions: [], invoke }) };
+    return localRequire(id);
+  }, mod);
+  const write = vi.fn(() => ({ id: 'fixture', title: 'test' }));
+  const mgr = new mod.exports.AiManager({
+    ssh: { execTarget: () => null },
+    sessions: { write },
+    store: {
+      dataDir: () => os.tmpdir(),
+      getSettings: () => ({ ai: { enabled: true, services: [{
+        id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'fixture' }],
+      }] } }),
+    },
+  });
+  await expect(mgr.turn({ sessionId: 'ai-workspace', text: 'Run the fixture', title: 'test' })).resolves.toEqual({ ok: true });
+  expect(invoke.mock.calls.map(([call]) => call.id)).toEqual(samePath ? ['write-0', 'write-1'] : ['write-0', 'write-1', 'write-2']);
+  const steps = write.mock.calls.at(-1)[0].messages.filter((item) => item.role === 'step');
+  expect(steps.map((item) => item.state)).toEqual(['done', 'failed', samePath ? 'stopped' : 'done']);
+  if (samePath) expect(steps[2].output).toContain('未执行');
+});
+
+describe('AI 上下文压缩', () => {
+  it('默认窗口与前端一致，保留已配置的窗口和已知模型的预设', async () => {
+    const { AI_CONTEXT_DEFAULT_K, AI_CONTEXT_PRESETS } = await import('../../../src/constants.js');
+    const models = [
+      { id: 'unknown' }, { id: 'other-unknown', contextTokens: null },
+      { id: 'gpt-4o' }, { id: 'unknown-configured', contextTokens: 320000 },
+      ...AI_CONTEXT_PRESETS.map(([id]) => ({ id: id + '-fixture' })),
+    ];
+    const normalized = normalize({ services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1', models }] });
+    expect(AI_CONTEXT_DEFAULT_K).toBe(256);
+    expect(budget({}).window).toBe(256000);
+    expect(normalized.services[0].models.map((m) => m.contextTokens)).toEqual([
+      256000, 256000, 128000, 320000, ...AI_CONTEXT_PRESETS.map(([, k]) => k * 1000),
+    ]);
+  });
+
+  it('摘要原文达到上限时保留尚未覆盖的消息，并跳过系统提示词', () => {
+    const system = { role: 'system', content: 'SYSTEM_ONLY' };
+    const history = Array.from({ length: 38 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: 'message-' + i + ' ' + 'x'.repeat(1400),
+    }));
+    const question = { role: 'user', content: 'CURRENT_QUESTION' };
+    const split = splitForDigest([system, ...history, question], 0, 1);
+    expect(split.ok).toBe(true);
+    expect(split.prefix).toEqual([system]);
+    expect(split.source).not.toContain(system.content);
+    expect(split.source).not.toContain(question.content);
+    expect(split.source.length).toBeLessThanOrEqual(24000);
+    expect(split.tail[0]).toBe(history[split.head.length]);
+    expect(split.head.length).toBeLessThan(history.length);
+    expect(split.source).toContain('message-' + (split.head.length - 1) + ' ');
+  });
+
+  it('裁剪保留系统提示词、当前问题和最近一组完整工具调用', () => {
+    const system = { role: 'system', content: 'SYSTEM_ONLY' };
+    const question = { role: 'user', content: 'CURRENT_QUESTION' };
+    const toolRound = (id) => [
+      { role: 'assistant', content: '', tool_calls: [{ id, function: { name: 'lookup', arguments: '{}' } }] },
+      { role: 'tool', content: 'x'.repeat(4000), tool_call_id: id },
+    ];
+    const newest = toolRound('new');
+    const trimmed = trimToFit([
+      system, { role: 'user', content: 'OLD_QUESTION' }, question, ...toolRound('old'), ...newest,
+    ], 1100, 1);
+    expect(trimmed.messages).toEqual([system, question, ...newest]);
+  });
+
+  it.each(['stop', 'length', 'error'])('正式请求原样携带系统提示词（压缩结果 %s）', async (finishReason) => {
+    const filename = require.resolve('../../../electron/ai/aiManager');
+    const localRequire = createRequire(filename);
+    const mod = { exports: {} };
+    const client = {
+      completeOnce: vi.fn(async () => {
+        if (finishReason === 'error') throw new Error('fixture unavailable');
+        return { text: 'Condensed history', finishReason };
+      }),
+      streamChat: vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' })),
+    };
+    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+      (id) => id === './aiClient' ? client : localRequire(id), mod,
+    );
+    const mgr = new mod.exports.AiManager({
+      ssh: { execTarget: () => null },
+      store: {
+        dataDir: () => path.join(process.cwd(), 'tmp'),
+        getSettings: () => ({
+          ai: { enabled: true, services: [{
+            id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1',
+            models: [{ id: 'fixture', contextTokens: 64000 }],
+          }] },
+        }),
+      },
+    });
+    const systemPrompt = vi.spyOn(mgr, 'systemPrompt');
+    const sessionId = 'ai-workspace';
+    const conv = mgr._meta(sessionId);
+    conv.messages = mgr._contextFromRecord({ context: { messages: [
+      { role: 'system', content: '[前情摘要]Legacy digest' },
+      ...Array.from({ length: 26 }, (_, i) => ({
+        role: i % 2 ? 'assistant' : 'user', content: 'history' + i + ' ' + 'x'.repeat(12000),
+      })),
+    ] } });
+    expect(conv.messages[0].role).toBe('assistant');
+
+    await mgr.turn({ sessionId, text: 'CURRENT_QUESTION', title: 'Fixture' });
+
+    expect(client.completeOnce).toHaveBeenCalledTimes(1);
+    expect(client.streamChat).toHaveBeenCalledTimes(1);
+    const messages = client.streamChat.mock.calls[0][0].messages;
+    expect(messages.filter((m) => m.role === 'system')).toEqual([
+      { role: 'system', content: systemPrompt.mock.results[0].value },
+    ]);
+    expect(messages.at(-1)).toEqual({ role: 'user', content: 'CURRENT_QUESTION' });
+    expect(client.completeOnce.mock.calls[0][0].messages[1].content).not.toContain('CURRENT_QUESTION');
+    const digest = finishReason === 'stop' ? '[前情摘要]Condensed history' : '[前情摘要]Legacy digest';
+    expect(messages).toContainEqual({ role: 'assistant', content: digest });
+  });
+});
+
+it('并行上传逐个结束，切回会话能看到最新状态，模型回包保持调用顺序', async () => {
+  const filename = require.resolve('../../../electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const moduleUnderTest = { exports: {} };
+  const slow = Promise.withResolvers();
+  const finished = [];
+  const requests = [];
+  const calls = ['slow', 'fast'].map((id) => ({
+    id, name: 'upload_file', args: { local_path: id + '.rpm', remote_path: '/tmp/' + id + '.rpm' },
+  }));
+  const client = { streamChat: async ({ messages }) => {
+    requests.push(messages);
+    return requests.length === 1 ? { text: '', toolCalls: calls } : { text: 'Uploaded.', toolCalls: [] };
+  } };
+  const tools = { ...require('../../../electron/ai/aiTools'), createTools: (ctx) => ({
+    definitions: [],
+    async invoke(call, start) {
+      start();
+      ctx.reportProgress({ callId: call.id, done: 1, total: 1 });
+      if (call.id === 'slow') await slow.promise;
+      return { channel: 'file', exitCode: 0, text: call.id + ' uploaded' };
+    },
+  }) };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === './aiClient' ? client : id === './aiTools' ? tools : localRequire(id), moduleUnderTest,
+  );
+  const sessionId = 'ai-workspace';
+  const manager = new moduleUnderTest.exports.AiManager({
+    ssh: { execTarget: () => null },
+    store: { dataDir: () => path.join(process.cwd(), 'tmp'), getSettings: () => ({
+      ai: { enabled: true, services: [{ id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'm' }] }] },
+    }) },
+    send: (_, event) => {
+      if (event.type === 'tool' && event.state === 'done') finished.push(event.callId);
+    },
+  });
+  const turn = manager.turn({ sessionId, text: 'Upload both files', title: 'Fixture' });
+  try {
+    await vi.waitFor(() => expect(finished).toEqual(['fast']), { timeout: 500 });
+    const snapshot = manager.history({ sessionId });
+    expect(snapshot.liveNodes.filter(({ nk }) => nk === 'cmd')).toMatchObject([
+      { callId: 'slow', state: 'running', progress: { done: 1 } },
+      { callId: 'fast', state: 'done', output: 'fast uploaded' },
+    ]);
+    expect(requests).toHaveLength(1);
+  } finally {
+    slow.resolve();
+    await turn;
+  }
+  expect(requests[1].filter(({ role }) => role === 'tool').map(({ tool_call_id }) => tool_call_id)).toEqual(['slow', 'fast']);
+  expect(manager.history({ sessionId }).record.filter(({ role }) => role === 'step').map(({ output }) => output))
+    .toEqual(['slow uploaded', 'fast uploaded']);
+});
+
+it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', async (failed) => {
+  const filename = require.resolve('../../../electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const pending = Promise.withResolvers();
+  const order = [];
+  const calls = [
+    { id: 'upload', name: 'upload_file', args: { local_path: 'fixture.rpm', remote_path: '/opt/fixture.rpm' } },
+    { id: 'verify', name: 'run_command', args: { command: 'ls /opt/fixture.rpm' } },
+  ];
+  const streamChat = vi.fn()
+    .mockResolvedValueOnce({ text: '', toolCalls: calls })
+    .mockResolvedValueOnce({ text: 'Done.', toolCalls: [] });
+  const toolModule = { ...require('../../../electron/ai/aiTools'), createTools: () => ({
+    definitions: [],
+    async invoke(call) {
+      order.push(call.id);
+      if (call.id === 'upload') {
+        await pending.promise;
+        return { channel: 'file', text: failed ? 'upload failed' : 'uploaded', failed };
+      }
+      return { channel: 'exec', exitCode: 0, text: 'verified' };
+    },
+  }) };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === './aiClient' ? { streamChat } : id === './aiTools' ? toolModule : localRequire(id), mod,
+  );
+  const manager = new mod.exports.AiManager({
+    ssh: { execTarget: () => null },
+    store: {
+      dataDir: () => path.join(process.cwd(), 'tmp'),
+      getSettings: () => ({ ai: { enabled: true, services: [{ id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1',
+        models: [{ id: 'm' }] }] } }),
+    },
+  });
+  const turn = manager.turn({ sessionId: 'ai-workspace', text: 'Upload and verify', title: 'Fixture' });
+  try {
+    await vi.waitFor(() => expect(order).toEqual(['upload']));
+  } finally {
+    pending.resolve();
+    await turn;
+  }
+  expect(order).toEqual(failed ? ['upload'] : ['upload', 'verify']);
+  const verification = streamChat.mock.calls[1][0].messages.find((message) => message.tool_call_id === 'verify');
+  expect(verification.content).toContain(failed ? '未执行' : 'verified');
+});
+
+it('切换完全访问时放行默认规则等待中的文件读取', async () => {
+  const sessionId = 'ssh-read-approval';
+  const events = [];
+  const manager = new AiManager({ ssh: { execTarget: () => null }, send: (_, event) => events.push(event) });
+  const conv = manager._conversation(sessionId);
+  const ctx = { action: 'read', resource: '/opt/app/.env', readOnly: true };
+  const { evaluate } = require('../../../electron/ai/aiPermission');
+  conv.running = true;
+  conv.turnSettings = { permission: 'auto' };
+  const asked = manager._requestApproval(conv, {
+    name: 'read_file', command: ctx.resource,
+    recheck: () => evaluate({ ...ctx, mode: conv.turnSettings.permission }),
+  });
+  await vi.waitFor(() => expect(conv.approvals.size).toBe(1));
+  manager.setPermission({ sessionId, permission: 'full' });
+  await expect(asked).resolves.toEqual({ effect: 'allow' });
+  expect(conv.approvals.size).toBe(0);
+  expect(events).toContainEqual(expect.objectContaining({ type: 'approval-resolved', decision: 'allow' }));
+});
+
+it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立恢复与删除', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-workspace-regression-'));
+  const a = { sessionId: 'ai-workspace', convId: 'ws:ais-first' };
+  const b = { sessionId: 'ai-workspace', convId: 'ws:ais-second' };
+  const c = { sessionId: 'ai-workspace', convId: 'ws:ais-third' };
+  const services = [{ id: 'svc-a', name: 'Mock', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'one' }, { id: 'two' }] }];
+  let ai = { enabled: true, services, permission: 'ask', defaultRef: { serviceId: 'svc-a', modelId: 'one' } };
+  const store = { dataDir: () => dir, getSettings: () => ({ ai }) };
+  const manager = () => new AiManager({ store, ssh: { execTarget: () => null }, sessions: new AiSessionStore({ store }) });
+  try {
+    const first = manager();
+    const { files: [file] } = stageTexts([{ name: 'fixture.txt', text: 'draft attachment' }], dir);
+    first.saveWorkspaceDraft({ ...a, draft: 'A 的未发送文字\n', draftAttachmentIds: [file.id] });
+    first.saveWorkspaceDraft({ ...b, draft: 'B 的未发送文字' });
+    first.setPermission({ ...a, permission: 'auto' });
+    first.setModel({ ...a, modelRef: { serviceId: 'svc-a', modelId: 'two' } });
+    first.updateSessionTargets({ ...a, targetAssets: [{ assetId: 'a-01', assetName: 'Mock' }] });
+    const active = first.conversations.get('ai-workspace|' + a.convId);
+    first._rememberRules([{ action: 'command', resource: 'uptime', effect: 'allow' }], active);
+    active.record.push({ role: 'user', text: 'Question A' });
+    active.running = true;
+    first._archive(active);
+    const running = await first.listSessions(a);
+    expect(running.sessions.map(({ id }) => id).sort()).toEqual(['ais-first', 'ais-second']);
+    expect(running.runningConvs).toEqual({ [a.convId]: 'ais-first' });
+    expect(first.history({ ...a, open: true }).running).toBe(true);
+    first.stopOwner(999);
+    expect(first.history({ ...a, open: true }).running).toBe(true);
+
+    ai = { ...ai, permission: 'full', defaultRef: { serviceId: 'svc-a', modelId: 'two' } };
+    const restarted = manager();
+    expect(restarted.history({ ...a, open: true })).toMatchObject({
+      draft: 'A 的未发送文字\n', permissionOverride: 'auto', modelOverride: { modelId: 'two' },
+      targetAssets: [{ assetId: 'a-01' }], record: [{ role: 'user', text: 'Question A' }], running: false,
+      draftAttachments: [{ id: file.id, name: 'fixture.txt', kind: 'text' }],
+    });
+    expect(restarted.history({ ...b, open: true })).toMatchObject({
+      draft: 'B 的未发送文字', permissionOverride: 'ask', modelOverride: { modelId: 'one' }, targetAssets: null, record: [],
+    });
+    expect(restarted.sessions.read('a-workspace', 'workspace', 'ais-first').permissionRules)
+      .toMatchObject([{ action: 'command', resource: 'uptime', effect: 'allow' }]);
+    expect(restarted.sessions.read('a-workspace', 'workspace', 'ais-second').permissionRules).toEqual([]);
+    restarted.saveWorkspaceDraft({ ...c, draft: '' });
+    expect(restarted.history({ ...c, open: true })).toMatchObject({
+      draft: '', permissionOverride: 'full', modelOverride: { modelId: 'two' }, targetAssets: null, record: [],
+    });
+    restarted.saveWorkspaceDraft({ ...a, draft: '', draftAttachmentIds: [] });
+    expect(manager().history({ ...a, open: true }).draftAttachments).toEqual([]);
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'ai-uploads', file.id + '.json'), 'utf8'));
+    expect(meta).not.toHaveProperty('draftOwner');
+    restarted.updateSessionTargets({ ...a, targetAssets: [] });
+    expect(manager().history({ ...a, open: true }).targetAssets).toBeNull();
+    restarted.saveWorkspaceDraft({ ...b, draft: '' });
+    expect(manager().history({ ...b, open: true }).draft).toBe('');
+    restarted.removeSession({ ...b, id: 'ais-second' });
+    expect(() => restarted.saveWorkspaceDraft({ ...b, draft: 'late' })).toThrow();
+    expect((await manager().listSessions(a)).sessions.map(({ id }) => id).sort()).toEqual(['ais-first', 'ais-third']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('工作台会话每轮重新合并全局审批规则，并保留会话内「始终允许」追加的规则', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-rules-effect-'));
+  const filename = require.resolve('../../../electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const seen = [];
+  const streamChat = vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' }));
+  const tools = {
+    ...require('../../../electron/ai/aiTools'),
+    createTools: (ctx) => {
+      seen.push(ctx.settings.permissionRules.map((r) => ({ action: r.action, resource: r.resource, effect: r.effect })));
+      return { definitions: [], invoke: vi.fn() };
+    },
+  };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === './aiClient' ? { streamChat } : id === './aiTools' ? tools : localRequire(id), mod,
+  );
+  let ai = {
+    enabled: true,
+    permission: 'ask',
+    permissionRules: [{ action: 'shell', resource: 'git status *', effect: 'allow' }],
+    services: [{ id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'm' }] }],
+    defaultRef: { serviceId: 'svc', modelId: 'm' },
+  };
+  const store = { dataDir: () => dir, getSettings: () => ({ ai }) };
+  const manager = new mod.exports.AiManager({
+    store, ssh: { execTarget: () => null }, sessions: new AiSessionStore({ store }), send: () => {},
+  });
+  const req = { sessionId: 'ai-workspace', convId: 'ws:ais-rules', text: 'check', title: 'Rules' };
+  try {
+    await manager.turn(req);
+    expect(seen[0]).toEqual([{ action: 'shell', resource: 'git status *', effect: 'allow' }]);
+
+    // 会话内「始终允许」只写进会话记录，不改全局设置
+    const conv = manager.conversations.get('ai-workspace|' + req.convId);
+    manager._rememberRules([{ action: 'shell', resource: 'uptime', effect: 'allow' }], conv);
+    expect(ai.permissionRules).toHaveLength(1);
+
+    // 设置页修改全局规则后，已有工作台会话下一轮立即生效，会话追加的规则仍排在后面
+    ai = { ...ai, permissionRules: [{ action: 'shell', resource: 'rm *', effect: 'deny' }] };
+    await manager.turn({ ...req, text: 'again' });
+    expect(seen[1]).toEqual([
+      { action: 'shell', resource: 'rm *', effect: 'deny' },
+      { action: 'shell', resource: 'uptime', effect: 'allow' },
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * aiManager 入口层的 sessionId 校验回归：
+ * 工作台伪会话 ai-workspace 必须与普通 ssh- 会话一样放行——
+ * 这里用「错误码路径」验证：非法 id 在校验处抛 AI_REQUEST invalid sessionId，
+ * 合法 id 走到更深处抛 AI_NO_SERVICE（未配置模型），说明校验已经放行。
+ */
+function makeMgr(target = null) {
+  return new AiManager({
+    ssh: { execTarget: () => target },
+    store: {
+      dataDir: () => '/tmp/nonexistent',
+      getSettings: () => ({ ai: { enabled: true, services: [] } }),
+      findAsset: () => null,
+    },
+    sessions: null,
+    log: null,
+  });
+}
+
+const expectCode = (fn, code, msgPart) => {
+  try {
+    fn();
+  } catch (e) {
+    expect(e.code).toBe(code);
+    if (msgPart) expect(String(e.message)).toContain(msgPart);
+    return;
+  }
+  throw new Error('expected throw ' + code);
+};
+
+describe('工作台资产清单限定范围（不允许跨界）', () => {
+  const groups = [{ nodes: [
+    { id: 'a-1', name: 'web-1', host: '10.0.0.1', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+    { id: 'a-2', name: 'db-1', host: '10.0.0.2', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+    { id: 'a-3', name: 'disabled', host: '10.0.0.3', aiAccess: 'deny', methods: { ssh: { port: 22 } } },
+  ] }];
+
+  function listMgr() {
+    return new AiManager({
+      ssh: { execTarget: () => null, sessions: new Map() },
+      store: {
+        dataDir: () => '/tmp/nonexistent',
+        getSettings: () => ({ ai: { enabled: true, services: [] } }),
+        findAsset: () => null,
+        getGroups: () => groups,
+      },
+      sessions: null,
+      log: null,
+    });
+  }
+
+  it('未限定时返回全部已开启 AI 控制的资产', () => {
+    expect(listMgr()._sshAssetList().map((r) => r.id)).toEqual(['a-1', 'a-2']);
+  });
+
+  it('限定后只返回该批资产，范围外的既看不到也不可达', () => {
+    const rows = listMgr()._sshAssetList(new Set(['a-2']));
+    expect(rows.map((r) => r.id)).toEqual(['a-2']);
+    expect(rows.map((r) => r.name)).toEqual(['db-1']);
+  });
+});
+
+describe('进行中轮次的现场快照（切回会话不重播/不空白）', () => {
+  function mgrWithConv() {
+    const mgr = makeMgr();
+    const conv = mgr._meta('ai-workspace', 'ws-live:test');
+    return { mgr, conv };
+  }
+
+  it('think/delta 累积成全文节点，正文与思考分节点', () => {
+    const { mgr, conv } = mgrWithConv();
+    mgr._accumulateLive(conv, { type: 'think', state: 'delta', text: '正在检查' });
+    mgr._accumulateLive(conv, { type: 'think', state: 'delta', text: '磁盘' });
+    mgr._accumulateLive(conv, { type: 'delta', text: '结果：' });
+    mgr._accumulateLive(conv, { type: 'delta', text: '正常' });
+    expect(conv.liveNodes).toEqual([
+      { nk: 'think', text: '正在检查磁盘', running: true },
+      { nk: 'say', text: '结果：正常', closed: false },
+    ]);
+  });
+
+  it('tool 事件收口正文，后续正文另起一段', () => {
+    const { mgr, conv } = mgrWithConv();
+    mgr._accumulateLive(conv, { type: 'delta', text: '先看一眼' });
+    mgr._accumulateLive(conv, { type: 'tool', name: 'run_command', state: 'done', output: 'ok' });
+    mgr._accumulateLive(conv, { type: 'delta', text: '结论' });
+    expect(conv.liveNodes.filter((n) => n.nk === 'say').length).toBe(2);
+    expect(conv.liveNodes.find((n) => n.nk === 'cmd').output).toBe('ok');
+  });
+
+  it('history 带出 liveNodes 与 turnId，供切回还原', () => {
+    const { mgr, conv } = mgrWithConv();
+    conv.turnId = 't7';
+    mgr._accumulateLive(conv, { type: 'delta', text: '进行中正文' });
+    const h = mgr.history({ sessionId: 'ai-workspace', convId: 'ws-live:test' });
+    expect(h.turnId).toBe('t7');
+    expect(h.liveNodes).toEqual([{ nk: 'say', text: '进行中正文', closed: false }]);
+  });
+});
+
+describe('工作台会话列表的运行中标记', () => {
+  it('listSessions 只把正在后台跑的 ws: 会话 id 放进 runningIds', async () => {
+    const mgr = new AiManager({
+      ssh: { execTarget: () => null },
+      store: {
+        dataDir: () => '/tmp/nonexistent',
+        getSettings: () => ({ ai: { enabled: true, services: [] } }),
+        findAsset: () => null,
+      },
+      sessions: { list: async () => [] },
+      log: null,
+    });
+    mgr._meta('ai-workspace', 'ws:rec-running');
+    mgr.conversations.get('ai-workspace|ws:rec-running').running = true;
+    mgr._meta('ai-workspace', 'ws:rec-idle');
+    const live = mgr._meta('ai-workspace', 'ws-live:temp');
+    live.running = true;
+    live.recordId = 'rec-multi';
+    const r = await mgr.listSessions({ sessionId: 'ai-workspace', convId: 'ws:rec-running' });
+    expect(r.runningIds.sort()).toEqual(['rec-multi', 'rec-running']);
+    // 多轮会话在 ws-live: 跑，必须把真实槽位映射出来供切回还原现场
+    expect(r.runningConvs['ws-live:temp']).toBe('rec-multi');
+  });
+});
+
+describe('aiManager sessionId 校验（工作台伪会话放行）', () => {
+  it('ai-workspace 通过校验进入 _meta 工作台分支', () => {
+    const mgr = makeMgr();
+    const conv = mgr._meta('ai-workspace');
+    expect(conv.meta.assetId).toBe('a-workspace');
+    expect(conv.meta.protocol).toBe('workspace');
+  });
+
+  it('普通 ssh- 会话仍走 execTarget 解析 meta', () => {
+    const mgr = makeMgr({ host: 'h1', port: 22, assetId: 'a-1' });
+    const conv = mgr._meta('ssh-abc-123');
+    expect(conv.meta.assetId).toBe('a-1');
+    expect(conv.meta.protocol).toBe('ssh');
+  });
+
+  it('非法 id 一律拒绝', () => {
+    const mgr = makeMgr();
+    expectCode(() => mgr._meta('bogus'), 'AI_REQUEST', 'invalid sessionId');
+    expectCode(() => mgr._meta(''), 'AI_REQUEST', 'invalid sessionId');
+    expectCode(() => mgr._meta(123), 'AI_REQUEST', 'invalid sessionId');
+  });
+
+  it('工作台按 convKey 分槽：并行会话互不串扰，内嵌 SSH 会话忽略 convKey', () => {
+    const mgr = makeMgr();
+    const a = mgr._meta('ai-workspace', 'ws-live:a');
+    const b = mgr._meta('ai-workspace', 'ws-live:b');
+    const c = mgr._meta('ai-workspace', 'ws:r1');
+    expect(a).not.toBe(b);
+    expect(a).not.toBe(c);
+    expect(a.convKey).toBe('ws-live:a');
+    expect(mgr._meta('ai-workspace', 'ws-live:a')).toBe(a);
+    // 不带 convKey 的元数据操作（列表/改名/导出）落到公共槽，不占并行槽
+    expect(mgr._meta('ai-workspace')).not.toBe(a);
+    // 内嵌会话：sessionId 本身就是身份，convKey 不参与分槽
+    expect(mgr._convSlot('ssh-abc', 'ws:1')).toBe('ssh-abc');
+    expect(mgr._convSlot('ai-workspace', 'ws:1')).toBe('ai-workspace|ws:1');
+    expect(mgr._convSlot('ai-workspace', '')).toBe('ai-workspace');
+  });
+
+  it('turn() 放行 ai-workspace：校验通过后因未配置模型抛 AI_NO_SERVICE 而非 invalid sessionId', async () => {
+    const mgr = makeMgr();
+    await expect(mgr.turn({ sessionId: 'ai-workspace', text: 'hi' })).rejects.toMatchObject({ code: 'AI_NO_SERVICE' });
+  });
+
+  it('turn() 对非法 id 仍在入口拒绝', async () => {
+    const mgr = makeMgr();
+    await expect(mgr.turn({ sessionId: 'nope', text: 'hi' })).rejects.toMatchObject({ code: 'AI_REQUEST' });
+  });
+
+  it('steer() 放行 ai-workspace：空消息在更深处抛 empty message', () => {
+    const mgr = makeMgr();
+    expectCode(() => mgr.steer({ sessionId: 'ai-workspace', text: '' }), 'AI_REQUEST', 'empty message');
+  });
+});
+
+describe('aiManager 目标范围落盘（工作台 scopeAll 绝不固化）', () => {
+  /** turn() 会在模型解析处（AI_NO_SERVICE）停下，正好用来检查停下前 conv.targetAssets 的写法 */
+  async function turnAndCatch(req) {
+    const mgr = makeMgr();
+    let err = null;
+    try { await mgr.turn(req); } catch (e) { err = e; }
+    expect(err && err.code).toBe('AI_NO_SERVICE');
+    return mgr._meta(req.sessionId, req.convId);
+  }
+
+  it('工作台「全部资产」范围（scopeAll）不固化 targetAssets——否则切走再切回会被误还原成限定子集', async () => {
+    const conv = await turnAndCatch({
+      sessionId: 'ai-workspace', convId: 'ws-live:t1', text: 'hi', scopeAll: true,
+      targets: ['ssh-a', 'ssh-b'], targetAssets: [],
+    });
+    expect(conv.targetAssets).toBe(null);
+  });
+
+  it.each([false, true])('工作台仅执行已开启 AI 控制的 SSH 目标（scopeAll=%s）', async (scopeAll) => {
+    const mgr = makeMgr();
+    const assets = [
+      { id: 'a-1', aiAccess: 'allow' },
+      { id: 'a-2', aiAccess: 'allow' },
+      { id: 'a-3', aiAccess: 'deny' },
+      { id: 'a-4' },
+    ];
+    mgr.store.findAsset = (id) => {
+      const asset = assets.find((row) => row.id === id);
+      return asset ? { asset: { ...asset, methods: { ssh: { port: 22 } } } } : null;
+    };
+    mgr.ssh.execTarget = (id) => ({ assetId: id.slice(4), host: id });
+    mgr.log = { info: vi.fn() };
+    const targets = assets.map(({ id }) => 'ssh-' + id);
+    const targetAssets = scopeAll ? [] : assets.map(({ id }) => ({ assetId: id }));
+    await expect(mgr.turn({
+      sessionId: 'ai-workspace', text: 'hi', scopeAll, targets, targetAssets,
+    })).rejects.toMatchObject({ code: 'AI_NO_SERVICE' });
+    expect(mgr.log.info).toHaveBeenCalledWith('ai', 'ai multi-target turn', expect.objectContaining({
+      targets: ['ssh-a-1', 'ssh-a-2'],
+    }));
+  });
+
+  it('工作台限定子集：按渲染端随请求带来的资产清单落盘', async () => {
+    const conv = await turnAndCatch({
+      sessionId: 'ai-workspace', convId: 'ws-live:t2', text: 'hi',
+      targetAssets: [{ assetId: 'a-1', assetName: '大带宽' }, { assetId: 'a-2', assetName: 'DK' }],
+    });
+    expect(conv.targetAssets.map((t) => t.assetId)).toEqual(['a-1', 'a-2']);
+  });
+
+  it('内嵌单机面板不发 targetAssets：回退用 hosts 推导（slice(1) 剔除宿主）', async () => {
+    const mgr = new AiManager({
+      ssh: { execTarget: (id) => (id === 'ssh-host' ? { host: 'h0', assetId: 'a-host' } : { host: 'h1', assetId: 'a-1' }) },
+      store: { dataDir: () => '/tmp/nonexistent', getSettings: () => ({ ai: { enabled: true, services: [] } }), findAsset: () => null },
+      sessions: null, log: null,
+    });
+    let err = null;
+    try { await mgr.turn({ sessionId: 'ssh-host', convId: '', text: 'hi', targets: ['ssh-x1'] }); } catch (e) { err = e; }
+    expect(err && err.code).toBe('AI_NO_SERVICE');
+    const conv = mgr._meta('ssh-host');
+    expect(conv.targetAssets.map((t) => t.assetId)).toEqual(['a-1']);
+  });
+
+  it('history() 交出槽位记住的目标范围：切回运行中会话时面板据此还原范围条', () => {
+    const mgr = makeMgr();
+    const conv = mgr._meta('ai-workspace', 'ws:r9');
+    conv.targetAssets = [{ assetId: 'a-1', assetName: '大带宽' }];
+    const r = mgr.history({ sessionId: 'ai-workspace', convId: 'ws:r9' });
+    expect(r.targetAssets).toEqual([{ assetId: 'a-1', assetName: '大带宽' }]);
+    conv.targetAssets = null;
+    expect(mgr.history({ sessionId: 'ai-workspace', convId: 'ws:r9' }).targetAssets).toBe(null);
+  });
+
+  it('updateSessionTargets：调整范围立即写盘，空清单清空字段（移除后切回不能被旧清单还原）', () => {
+    const writes = [];
+    const mgr = new AiManager({
+      ssh: { execTarget: () => null },
+      store: { dataDir: () => '/tmp/nonexistent', getSettings: () => ({ ai: { enabled: true, services: [] } }), findAsset: () => null },
+      sessions: {
+        setTargetAssets(assetId, protocol, id, targets) {
+          writes.push({ assetId, protocol, id, targets });
+          return { id };
+        },
+      },
+      log: null,
+    });
+    // 未落盘的 live 对话：只更新槽位，不写记录
+    mgr.updateSessionTargets({ sessionId: 'ai-workspace', convId: 'ws-live:u1', targetAssets: [{ assetId: 'a-1', assetName: '大带宽' }] });
+    expect(mgr._meta('ai-workspace', 'ws-live:u1').targetAssets).toEqual([{ assetId: 'a-1', assetName: '大带宽' }]);
+    expect(writes).toEqual([]);
+    // 已落盘的会话：槽位与记录同步；空清单 = 删除字段
+    const conv = mgr._meta('ai-workspace', 'ws:r8');
+    conv.recordId = 'ais-r8';
+    mgr.updateSessionTargets({ sessionId: 'ai-workspace', convId: 'ws:r8', targetAssets: [{ assetId: 'a-2', assetName: 'DK' }] });
+    expect(writes).toEqual([{ assetId: 'a-workspace', protocol: 'workspace', id: 'ais-r8', targets: [{ assetId: 'a-2', assetName: 'DK' }] }]);
+    mgr.updateSessionTargets({ sessionId: 'ai-workspace', convId: 'ws:r8', targetAssets: [] });
+    expect(conv.targetAssets).toBe(null);
+    expect(writes[1].targets).toEqual([]);
+  });
+});
+
+describe('aiManager 会话侧动作（置顶 / 导出）', () => {
+  /** sessions 存根：只实现 pinSession/exportSession 用到的两三个方法 */
+  function makeMgrWithSessions() {
+    let pinned = false;
+    const record = {
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [
+        { role: 'user', text: '磁盘怎么满了？' },
+        { role: 'ai', text: '先看占用大户。' },
+        { role: 'step', name: 'run_command', command: 'df -h', state: 'done', exitCode: 0, ms: 120, output: '/dev/sda1 90%' },
+      ],
+    };
+    const sessions = {
+      pin(assetId, protocol, id, val) {
+        expect(assetId).toBe('a-workspace');
+        expect(protocol).toBe('workspace');
+        expect(id).toBe('ais-x');
+        pinned = !!val;
+        return { ...record, pinned };
+      },
+      read(assetId) {
+        expect(assetId).toBe('a-workspace');
+        return { ...record };
+      },
+    };
+    const mgr = makeMgr();
+    mgr.sessions = sessions;
+    return { mgr, isPinned: () => pinned };
+  }
+
+  it('pinSession 把置顶请求转交给 sessionStore 并回传摘要', () => {
+    const { mgr, isPinned } = makeMgrWithSessions();
+    const r = mgr.pinSession({ sessionId: 'ai-workspace', id: 'ais-x', pinned: true });
+    expect(r.ok).toBe(true);
+    expect(isPinned()).toBe(true);
+    expect(r.session.pinned).toBe(true);
+  });
+
+  it('exportSession 产出 Markdown：标题、命令围栏与退出码都在', () => {
+    const { mgr } = makeMgrWithSessions();
+    const r = mgr.exportSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(r.title).toBe('排查磁盘');
+    expect(r.markdown).toContain('# 排查磁盘');
+    expect(r.markdown).toContain('🧑');
+    expect(r.markdown).toContain('🤖');
+    expect(r.markdown).toContain('df -h');
+    expect(r.markdown).toContain('exit=0');
+  });
+
+  it('exportSession 把子代理卡与计划卡一并导出，不再静默丢失', () => {
+    const { mgr } = makeMgrWithSessions();
+    mgr.sessions.read = () => ({
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [
+        { role: 'todo', todos: [{ content: '查占用', status: 'completed' }, { content: '清理', status: 'pending' }] },
+        {
+          role: 'agent', agentId: 'ag-12345678', task: '查清磁盘占用', steps: 1, state: 'done',
+          entries: [
+            { k: 'say', text: '范围在 /var' },
+            { k: 'step', tool: 'run_command', label: 'df -h', out: '/dev/sda1 90%', elapsed: 120, state: 'done' },
+          ],
+          summary: '/var 占了九成', ms: 900,
+        },
+      ],
+    });
+    const r = mgr.exportSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(r.markdown).toContain('任务计划');
+    expect(r.markdown).toContain('- [x] 查占用');
+    expect(r.markdown).toContain('- [ ] 清理');
+    expect(r.markdown).toContain('子代理');
+    expect(r.markdown).toContain('查清磁盘占用');
+    expect(r.markdown).toContain('df -h');
+    expect(r.markdown).toContain('/dev/sda1 90%');
+    expect(r.markdown).toContain('/var 占了九成');
+  });
+
+  it('exportSession 记录不存在时抛 AI_SESSION_GONE', () => {
+    const { mgr } = makeMgrWithSessions();
+    mgr.sessions.read = () => null;
+    expectCode(() => mgr.exportSession({ sessionId: 'ai-workspace', id: 'ais-gone' }), 'AI_SESSION_GONE');
+  });
+
+  it('历史行操作用行自带的资产身份定位记录，sessionId 为空/非法也能导出', () => {
+    const mgr = makeMgr();
+    const record = {
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
+      createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [{ role: 'user', text: '磁盘怎么满了？' }, { role: 'ai', text: '先看占用大户。' }],
+    };
+    const seen = [];
+    mgr.sessions = {
+      read(assetId, protocol, id) { seen.push([assetId, protocol, id]); return { ...record }; },
+      pin(assetId, protocol, id) { seen.push([assetId, protocol, id]); return { ...record, pinned: true }; },
+      rename(assetId, protocol, id, title) { seen.push([assetId, protocol, id]); return { ...record, title }; },
+      remove(assetId, protocol, id) { seen.push([assetId, protocol, id]); },
+    };
+    const row = { sessionId: '', assetId: 'a-1', protocol: 'ssh', id: 'ais-x' };
+    const r = mgr.exportSession(row);
+    expect(r.markdown).toContain('# 排查磁盘');
+    // 置顶/改名/删除同一套定位，不能因为会话断开就失效
+    expect(mgr.pinSession({ ...row, pinned: true }).ok).toBe(true);
+    expect(mgr.renameSession({ ...row, title: '新标题' }).ok).toBe(true);
+    expect(mgr.removeSession(row).ok).toBe(true);
+    expect(seen).toEqual(Array.from({ length: 4 }, () => ['a-1', 'ssh', 'ais-x']));
+    // 没有资产身份时仍按 sessionId 回退校验，非法 id 照旧拒绝
+    expectCode(() => mgr.exportSession({ sessionId: '', id: 'ais-x' }), 'AI_REQUEST', 'invalid sessionId');
+  });
+
+  it('会话级审批级别与模型选择写入记录并在重开会话/重启后恢复', () => {
+    const saved = {
+      id: 'ais-x', title: '排查磁盘', assetId: 'a-workspace', assetName: 'AI 工作台', protocol: 'workspace',
+      host: 'workspace', port: 0, createdAt: 1700000000000, updatedAt: 1700000100000,
+      messages: [{ role: 'user', text: '磁盘怎么满了？' }], permission: 'ask', modelRef: { serviceId: 'svc-a', modelId: 'm-1' },
+    };
+    let writes = 0;
+    const calls = [];
+    const sessions = {
+      read: () => ({ ...saved }),
+      write(rec) { writes += 1; return { id: rec.id, title: rec.title }; },
+      setOverrides(assetId, protocol, id, patch) {
+        calls.push([assetId, protocol, id, patch]);
+        if ('permission' in patch) saved.permission = patch.permission;
+        if ('modelRef' in patch) saved.modelRef = patch.modelRef;
+        return { id, title: saved.title };
+      },
+    };
+    // 新进程：内存里没有任何覆盖，打开记录时应从落盘恢复
+    const mgr = makeMgr();
+    mgr.sessions = sessions;
+    const conv = mgr._meta('ai-workspace', 'ws:ais-x');
+    conv.recordId = 'ais-cur';
+    conv.record = [{ role: 'user', text: 'x' }];
+    const opened = mgr.openSession({ sessionId: 'ai-workspace', convId: 'ws:ais-x', id: 'ais-x' });
+    expect(opened.permissionOverride).toBe('ask');
+    expect(opened.modelOverride).toEqual({ serviceId: 'svc-a', modelId: 'm-1' });
+    expect(writes).toBe(0);
+    expect(mgr.history({ sessionId: 'ai-workspace', convId: 'ws:ais-x' })).toMatchObject({
+      permissionOverride: 'ask', modelOverride: { serviceId: 'svc-a', modelId: 'm-1' },
+    });
+
+    // 改偏好立即写记录，不等下一轮归档
+    mgr.setPermission({ sessionId: 'ai-workspace', convId: 'ws:ais-x', permission: 'full' });
+    mgr.setModel({ sessionId: 'ai-workspace', convId: 'ws:ais-x', modelRef: { serviceId: 'svc-b', modelId: 'm-2' } });
+    expect(calls).toContainEqual(['a-workspace', 'workspace', 'ais-x', { permission: 'full' }]);
+    expect(calls).toContainEqual(['a-workspace', 'workspace', 'ais-x', { modelRef: { serviceId: 'svc-b', modelId: 'm-2' } }]);
+    expect(saved.permission).toBe('full');
+    expect(saved.modelRef).toEqual({ serviceId: 'svc-b', modelId: 'm-2' });
+
+    // 打开一条没有覆盖的旧记录：该槽位不能残留上一条会话的偏好
+    saved.permission = undefined;
+    saved.modelRef = undefined;
+    const plain = mgr.openSession({ sessionId: 'ai-workspace', convId: 'ws:ais-x', id: 'ais-x' });
+    expect(plain.permissionOverride).toBe('ask');
+    expect(plain.modelOverride).toBeNull();
+    expect(mgr.history({ sessionId: 'ai-workspace', convId: 'ws:ais-x' })).toMatchObject({
+      permissionOverride: 'ask', modelOverride: null,
+    });
+  });
+
+  it('openSession 切换会话时不重写已落盘记录：updatedAt 不被刷新，列表顺序稳定', () => {
+    const { mgr } = makeMgrWithSessions();
+    let writes = 0;
+    mgr.sessions.write = () => {
+      writes += 1;
+      return { id: 'ais-x', title: 't' };
+    };
+    const conv = mgr._meta('ai-workspace');
+    // 当前对话已经落过盘（recordId 非空）：切走时直接读目标记录，不再归档
+    conv.recordId = 'ais-cur';
+    conv.record = [{ role: 'user', text: 'x' }];
+    const r = mgr.openSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(r.ok).toBe(true);
+    expect(writes).toBe(0);
+    expect(conv.recordId).toBe('ais-x');
+  });
+
+  it('openSession 对未落盘的进行中对话仍然就地归档（切换不丢对话）', () => {
+    const { mgr } = makeMgrWithSessions();
+    const archived = [];
+    mgr.sessions.write = (rec) => {
+      archived.push(rec.id);
+      return { id: rec.id, title: 't' };
+    };
+    const conv = mgr._meta('ai-workspace');
+    conv.recordId = '';
+    conv.record = [{ role: 'user', text: '还没落盘的对话' }];
+    mgr.openSession({ sessionId: 'ai-workspace', id: 'ais-x' });
+    expect(archived).toHaveLength(1);
+    expect(conv.recordId).toBe('ais-x');
+  });
+
+  it('stopSession 收尾归档不刷新 updatedAt：退出应用不该把所有会话时间刷成关机那一刻', () => {
+    const { mgr } = makeMgrWithSessions();
+    const touches = [];
+    mgr.sessions.write = (rec) => {
+      touches.push(rec.touch);
+      return { id: 'ais-r9', title: 't' };
+    };
+    const conv = mgr._meta('ai-workspace', 'ws:r9');
+    conv.recordId = 'ais-r9';
+    conv.record = [{ role: 'user', text: '早就落过盘的对话' }];
+    mgr.stopSession('ai-workspace|ws:r9', 'shutdown');
+    expect(touches).toEqual([false]);
+  });
+
+  it('_sshAssetList 放行落盘资产节点（节点没有 kind 字段，渲染端的 kind 视图概念不能拿来过滤）', () => {
+    const mgr = makeMgr();
+    mgr.store.getGroups = () => [{
+      id: 'g-1', name: '开发', nodes: [
+        { id: 'a-1', name: 'DK本地开发机', host: '10.0.0.5', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+        { id: 'a-2', name: '禁用机', host: '10.0.0.6', aiAccess: 'deny', methods: { ssh: { port: 22 } } },
+        { id: 'a-3', name: '无SSH', host: '10.0.0.7', aiAccess: 'allow', methods: {} },
+        { id: 'a-4', name: '未设置', host: '10.0.0.8', methods: { ssh: { port: 22 } } },
+      ],
+    }];
+    const rows = mgr._sshAssetList();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ id: 'a-1', name: 'DK本地开发机', host: '10.0.0.5', ssh: true, sshState: 'unknown' });
+    expect(rows[1]).toMatchObject({ id: 'a-3', ssh: false, sshState: 'none' });
+  });
+
+  it('scopeAll 提示词：未就绪的资产仍在范围内，明确禁止模型说「不在范围」', () => {
+    const mgr = makeMgr();
+    mgr.store.getGroups = () => [{
+      id: 'g-1', name: '开发', nodes: [
+        { id: 'a-1', name: 'web-1', host: '10.0.0.1', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+        { id: 'a-2', name: '模拟服务器11', host: '192.22.3.9', aiAccess: 'allow', methods: { ssh: { port: 22 } } },
+      ],
+    }];
+    const zh = mgr._scopeAllText(false, ['10.0.0.1']);
+    expect(zh).toContain('全部');
+    expect(zh).toContain('模拟服务器11');
+    expect(zh).toContain('在范围');
+    const en = mgr._scopeAllText(true, ['10.0.0.1']);
+    expect(en).toContain('IN scope');
+  });
+});

@@ -125,8 +125,7 @@ function mtimeOf(file) {
 }
 
 /**
- * 日志：两条链按「新在前」拼接后只保留窗口内的文件，其余留在原处并上报，
- * 不做删除——超出保留策略的文件该由用户自己处置。
+ * 日志按「新在前」合并到活动链。超出窗口的源文件留在原处，目标的原始日志保存在归档目录。
  */
 async function moveLogs(srcDir, dstDir, window, errors) {
   const stat = { files: 0, bytes: 0, dropped: 0, merged: false };
@@ -163,33 +162,41 @@ async function moveLogs(srcDir, dstDir, window, errors) {
   const keep = entries.slice(0, window);
   stat.dropped = entries.length - keep.length;
 
-  // 两阶段改名：参与拼接的文件先挪到中转名，最终名才不会被旧文件占着
-  const staged = [];
-  for (let i = 0; i < keep.length; i++) {
-    const tmp = path.join(dstDir, '.mig-' + i);
-    const fromSrc = src.includes(keep[i]);
-    try {
-      if (fromSrc) {
-        if (!(await copyVerified(keep[i], tmp))) {
-          errors.push({ file: path.basename(keep[i]), reason: 'size-mismatch' });
-          continue;
-        }
-      } else {
-        await fsp.rename(keep[i], tmp);
-      }
-      staged.push({ tmp, index: i, src: fromSrc ? keep[i] : '', size: (await fsp.stat(tmp)).size });
-    } catch (e) {
-      errors.push({ file: path.basename(keep[i]), reason: e.message });
+  const archiveDir = await fsp.mkdtemp(path.join(dstDir, 'pre-migration-'));
+  stat.archiveDir = archiveDir;
+  const archived = new Map();
+  try {
+    for (const file of dst) {
+      const archivePath = path.join(archiveDir, path.basename(file));
+      await fsp.rename(file, archivePath);
+      archived.set(file, archivePath);
     }
+  } catch (e) {
+    errors.push({ file: dstDir, reason: e.message });
+    for (const [file, archivePath] of archived) {
+      try {
+        if (!(await copyVerified(archivePath, file))) {
+          errors.push({ file: archivePath, reason: 'size-mismatch' });
+        }
+      } catch (error) {
+        errors.push({ file: archivePath, reason: error.message });
+      }
+    }
+    return stat;
   }
-  for (const item of staged) {
-    const name = item.index === 0 ? 'app.log' : 'app.log.' + item.index;
+
+  for (const [index, file] of keep.entries()) {
+    const original = archived.get(file) || file;
+    const name = index === 0 ? 'app.log' : 'app.log.' + index;
     try {
-      await fsp.rename(item.tmp, path.join(dstDir, name));
+      const size = (await fsp.stat(original)).size;
+      if (!(await copyVerified(original, path.join(dstDir, name)))) {
+        errors.push({ file: original, reason: 'size-mismatch' });
+        continue;
+      }
       stat.files++;
-      stat.bytes += item.size;
-      // 校验通过的那份才删源；源里超出窗口的文件原地保留，交给用户处置
-      if (item.src) await fsp.rm(item.src, { force: true });
+      stat.bytes += size;
+      if (!archived.has(file)) await fsp.rm(file, { force: true });
     } catch (e) {
       errors.push({ file: name, reason: e.message });
     }
@@ -225,6 +232,7 @@ async function migrateSideData({ fromDir, toDir, logStore }) {
     logFiles: result.logs.files,
     logBytes: result.logs.bytes,
     logDropped: result.logs.dropped,
+    logArchiveDir: result.logs.archiveDir,
     errors: result.errors.length,
   });
   return result;

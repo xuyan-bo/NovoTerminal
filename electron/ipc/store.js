@@ -37,15 +37,15 @@ module.exports = function registerStoreIpc(ctx) {
     return snap && snap.settings ? { ...snap, settings: withoutAiKeys(snap.settings) } : snap;
   });
 
-  handle('store:create-group', (sender, p) => unwrap(store.createGroup(p)), true);
-  handle('store:update-group', (sender, gid, p) => unwrap(store.updateGroup(gid, p)), true);
-  handle('store:reorder-groups', (sender, p) => unwrap(store.reorderGroups(p)), true);
-  handle('store:reorder-asset', (sender, p) => unwrap(store.reorderAsset(p)), true);
-  handle('store:delete-group', (sender, gid) => unwrap(store.deleteGroup(gid)), true);
-  handle('store:create-asset', (sender, gid, p) => unwrap(store.createAsset(gid, p)), true);
-  handle('store:update-asset', (sender, aid, p) => unwrap(store.updateAsset(aid, p)), true);
-  handle('store:delete-asset', (sender, aid) => unwrap(store.deleteAsset(aid)), true);
-  handle('store:remove-recent', (sender, p) => unwrap(store.removeRecent(p && p.id, p && p.method)), true);
+  handle('store:create-group', async (sender, p) => unwrap(await store.createGroup(p)), true);
+  handle('store:update-group', async (sender, gid, p) => unwrap(await store.updateGroup(gid, p)), true);
+  handle('store:reorder-groups', async (sender, p) => unwrap(await store.reorderGroups(p)), true);
+  handle('store:reorder-asset', async (sender, p) => unwrap(await store.reorderAsset(p)), true);
+  handle('store:delete-group', async (sender, gid) => unwrap(await store.deleteGroup(gid)), true);
+  handle('store:create-asset', async (sender, gid, p) => unwrap(await store.createAsset(gid, p)), true);
+  handle('store:update-asset', async (sender, aid, p) => unwrap(await store.updateAsset(aid, p)), true);
+  handle('store:delete-asset', async (sender, aid) => unwrap(await store.deleteAsset(aid)), true);
+  handle('store:remove-recent', async (sender, p) => unwrap(await store.removeRecent(p && p.id, p && p.method)), true);
   /**
    * 凭证入库前的两道边界：长度由 store 报错（不静默截断），私钥必须当场就能按给定口令解析。
    * 后者是为了别让「加密私钥没填口令」混到连接时才报「无法解析私钥」——那时用户已看不出
@@ -66,10 +66,10 @@ module.exports = function registerStoreIpc(ctx) {
     return src;
   }
 
-  handle('credential:create', (sender, p) => unwrap(store.createCredential(prepareCredentialPayload(p))), true);
-  handle('credential:update', (sender, cid, p) => unwrap(store.updateCredential(cid, prepareCredentialPayload(p))), true);
-  handle('credential:delete', (sender, cid) => unwrap(store.deleteCredential(cid)), true);
-  handle('credential:reorder', (sender, p) => unwrap(store.reorderCredential(p)), true);
+  handle('credential:create', async (sender, p) => unwrap(await store.createCredential(prepareCredentialPayload(p))), true);
+  handle('credential:update', async (sender, cid, p) => unwrap(await store.updateCredential(cid, prepareCredentialPayload(p))), true);
+  handle('credential:delete', async (sender, cid) => unwrap(await store.deleteCredential(cid)), true);
+  handle('credential:reorder', async (sender, p) => unwrap(await store.reorderCredential(p)), true);
   /** 凭证的秘密字段只从这条通道离开主进程：限宿主窗口，且必须先过系统身份验证。 */
   handle('credential:reveal', async (sender, cid) => {
     if (!isMainWindow(sender)) {
@@ -141,7 +141,7 @@ module.exports = function registerStoreIpc(ctx) {
       clean.fileEditor = editor;
     }
     const previousNetwork = 'network' in clean ? store.getSettings().network : undefined;
-    const s = unwrap(store.updateSettings(clean));
+    const s = unwrap(await store.updateSettings(clean));
     if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();
     if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
@@ -233,7 +233,7 @@ module.exports = function registerStoreIpc(ctx) {
       logger.warn('backup', 'backup open failed', { code: e.code, message: e.message });
       throw e;
     }
-    const summary = restoreBackup({ store, entries: parsed.entries });
+    const summary = await restoreBackup({ store, entries: parsed.entries });
     const settings = store.getSettings();
     logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
     applyZoom();

@@ -175,7 +175,7 @@ module.exports = function registerAppIpc(ctx) {
     if (!isMainWindow(sender)) throw untrustedSenderError();
     const action = payload && payload.action === 'quit' ? 'quit' : 'minimize';
     if (payload && payload.remember) {
-      try { store.updateSettings({ closeAction: action }); } catch (_) {}
+      try { await store.updateSettings({ closeAction: action }); } catch (_) {}
     }
     if (action === 'quit') {
       doQuit();
@@ -238,7 +238,7 @@ module.exports = function registerAppIpc(ctx) {
     const current = clampedZoom(store.getSettings().zoom);
     const request = payload && typeof payload === 'object' ? payload : {};
     const next = request.reset ? 100 : clampedZoom(current + (Number(request.delta) || 0));
-    store.updateSettings({ zoom: next });
+    await store.updateSettings({ zoom: next });
     applyZoom();
     return { zoom: next };
   }, true);

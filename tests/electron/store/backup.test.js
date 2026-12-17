@@ -1,0 +1,208 @@
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Module from 'node:module';
+
+let tmp;
+const origLoad = Module._load;
+Module._load = function (request) {
+  if (request === 'electron') {
+    return {
+      app: { getPath: () => tmp, isPackaged: false },
+      safeStorage: {
+        isAsyncEncryptionAvailable: async () => true,
+        encryptStringAsync: async (s) => Buffer.from(s),
+        decryptStringAsync: async (b) => ({ result: b.toString(), shouldReEncrypt: false }),
+      },
+    };
+  }
+  return origLoad.apply(this, arguments);
+};
+afterAll(() => { Module._load = origLoad; });
+
+const loadModules = async () => ({
+  backup: await import('../../../electron/store/backup'),
+  assetStore: await import('../../../electron/store/assetStore'),
+});
+
+async function makeStore(AssetStore) {
+  const store = new AssetStore();
+  await store.init();
+  await store.updateSettings({ lang: 'en', zoom: 9999, terminalTheme: { id: 'custom', custom: { background: 'red' } } });
+  await store.importCredentials(JSON.stringify([
+    { id: 'c1', name: 'db', kind: 'password', user: 'root', pass: 's3cret' },
+  ]));
+  return store;
+}
+
+describe('备份包加解密封装', () => {
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-backup-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('口令正确时往返还原设置、资产、凭证', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const data = backup.packBackup({
+      store,
+      include: ['settings', 'assets', 'credentials'],
+      password: 'strongpass',
+      appVersion: '1.0.0',
+    });
+    expect(Buffer.isBuffer(data)).toBe(true);
+
+    const { manifest, entries } = backup.unpackBackup({ data, password: 'strongpass' });
+    expect(manifest.format).toBe('novoterminal-backup');
+    const names = entries.map((e) => e.name);
+    expect(names).toContain('settings.json');
+    expect(names).toContain('assets.json');
+    expect(names).toContain('credentials.json');
+    expect(entries.find((e) => e.name === 'credentials.json').data.toString()).toContain('s3cret');
+  });
+
+  it('导入含设置的备份后同步系统自启，单独导入资产时不修改系统登录项', async () => {
+    const load = Module._load;
+    Module._load = function (request) {
+      if (request === '../auth/systemAuth') return { verifySystemAuth: async () => ({ ok: true }) };
+      if (request === '../proxy') return { applyProxy: async () => {} };
+      return load.apply(this, arguments);
+    };
+    let registerStoreIpc;
+    try {
+      registerStoreIpc = Module.createRequire(import.meta.url)('../../../electron/ipc/store');
+    } finally {
+      Module._load = load;
+    }
+
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const password = 'strongpass';
+    const pack = (include) => backup.packBackup({ store, include, password, appVersion: '1.0.0' });
+    await store.updateSettings({ autoLaunch: false });
+    const disabledBackup = pack(['settings']);
+    await store.updateSettings({ autoLaunch: true });
+    const enabledBackup = pack(['settings']);
+    const assets = pack(['assets']);
+
+    const handlers = new Map();
+    const applyAutoLaunch = vi.fn();
+    registerStoreIpc({
+      handle: (name, handler) => handlers.set(name, handler),
+      store,
+      logger: { info() {}, warn() {} },
+      isMainWindow: () => true,
+      mainWindowHwnd: () => 0,
+      logStore: { setTotalBytes() {} },
+      clampedLogTotalMb: (value) => value,
+      MB: 1024 * 1024,
+      applyZoom() {},
+      applyAutoLaunch,
+      rebuildTrayMenu() {},
+      publishTheme() {},
+      send() {},
+    });
+
+    const importBackup = (data) => handlers.get('backup:import')({ isDestroyed: () => false }, { data, password });
+    await expect(importBackup(disabledBackup)).resolves.toMatchObject({ ok: true, summary: { settings: true } });
+    expect(store.getSettings().autoLaunch).toBe(false);
+    expect(applyAutoLaunch).toHaveBeenNthCalledWith(1, false);
+    await expect(importBackup(enabledBackup)).resolves.toMatchObject({ ok: true, summary: { settings: true } });
+    expect(store.getSettings().autoLaunch).toBe(true);
+    expect(applyAutoLaunch).toHaveBeenNthCalledWith(2, true);
+    await expect(importBackup(assets)).resolves.toMatchObject({ ok: true, summary: { settings: false } });
+    expect(applyAutoLaunch).toHaveBeenCalledTimes(2);
+  });
+
+  it('错误口令与被篡改的字节流都被拒绝', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const data = backup.packBackup({
+      store, include: ['settings'], password: 'strongpass', appVersion: '1.0.0',
+    });
+
+    expect(() => backup.unpackBackup({ data, password: 'wrongpass' })).toThrow(/wrong password or corrupted/);
+    const tampered = Buffer.from(data);
+    tampered[tampered.length - 1] ^= 0xff;
+    expect(() => backup.unpackBackup({ data: tampered, password: 'strongpass' })).toThrow(/wrong password or corrupted/);
+  });
+
+  it('还原外部包时设置按设置页边界清洗，不把脏值写进库', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const data = backup.packBackup({
+      store, include: ['settings'], password: 'strongpass', appVersion: '1.0.0',
+    });
+    const { entries } = backup.unpackBackup({ data, password: 'strongpass' });
+    const settingsEntry = entries.find((e) => e.name === 'settings.json');
+    settingsEntry.data = Buffer.from(JSON.stringify({
+      zoom: 9999,
+      lang: 'fr',
+      terminalTheme: { id: 'custom', custom: { background: 'red' } },
+      uiOpacity: 5,
+      injected: 'yes',
+    }));
+
+    await backup.restoreBackup({ store, entries });
+    const settings = store.getSettings();
+    expect(settings.zoom).toBe(200);
+    expect(settings.lang).toBe('zh');
+    expect(settings.uiOpacity).toBe(1);
+    expect(settings.terminalTheme.custom.background).toBe('#000000');
+    expect(settings).not.toHaveProperty('injected');
+  });
+
+  it('还原拒绝把会话文件写到目录之外', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = new assetStore.AssetStore();
+    await store.init();
+    const outside = path.join(tmp, 'outside.txt');
+    await backup.restoreBackup({
+      store,
+      entries: [{ name: 'ai-sessions/../../outside.txt', data: Buffer.from('pwned') }],
+    });
+    expect(fs.existsSync(outside)).toBe(false);
+    expect(fs.existsSync(path.join(tmp, 'outside.txt'))).toBe(false);
+  });
+
+  it('恢复写入失败时回滚已经替换的 AI 文件，并保留原数据', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const dir = path.join(store.dataDir(), 'ai-sessions', 'a-test--ssh');
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, 'old.json');
+    fs.writeFileSync(target, 'old');
+    const originalPersist = store.persist;
+    store.persist = async () => { throw Object.assign(new Error('simulated write failure'), { code: 'EIO' }); };
+
+    await expect(backup.restoreBackup({ store, entries: [
+      { name: 'settings.json', data: Buffer.from('{"lang":"zh"}') },
+      { name: 'ai-sessions/a-test--ssh/old.json', data: Buffer.from('new') },
+      { name: 'ai-sessions/a-test--ssh/new.json', data: Buffer.from('new') },
+    ] })).rejects.toThrow('simulated write failure');
+
+    store.persist = originalPersist;
+    expect(fs.readFileSync(target, 'utf8')).toBe('old');
+    expect(fs.existsSync(path.join(dir, 'new.json'))).toBe(false);
+    expect(store.getSettings().lang).toBe('en');
+    const fresh = new assetStore.AssetStore();
+    await fresh.init();
+    expect(fresh.getSettings().lang).toBe('en');
+  });
+
+  it('AI 文件无法暂存时保留备份导入前的设置', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    fs.writeFileSync(path.join(store.dataDir(), 'ai-sessions'), 'file instead of directory');
+    await expect(backup.restoreBackup({ store, entries: [
+      { name: 'settings.json', data: Buffer.from('{"lang":"zh"}') },
+      { name: 'ai-sessions/a-test--ssh/one.json', data: Buffer.from('{}') },
+    ] })).rejects.toThrow();
+    const fresh = new assetStore.AssetStore();
+    await fresh.init();
+    expect(fresh.getSettings().lang).toBe('en');
+  });
+});

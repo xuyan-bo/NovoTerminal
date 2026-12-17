@@ -53,10 +53,10 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
   },
-  // 只跑仓库自己的纯函数单测：references/ 是本地克隆的第三方仓库（已 gitignore），
+  // 只跑 tests/ 下的单测：references/ 是本地克隆的第三方仓库（已 gitignore），
   // 它的 bun:test 用例不能进 Vitest 的扫描范围。
   test: {
-    include: ['src/**/*.test.js', 'electron/**/*.test.js'],
+    include: ['tests/**/*.test.js'],
     environment: 'node',
   },
 });

@@ -37,6 +37,8 @@ class SessionManager {
       rdp: this.rdpAdapters.mstsc,
     };
     this.active = new Map();
+    this.starting = new Set();
+    this.shutdown = new AbortController();
   }
 
   /**
@@ -151,6 +153,8 @@ class SessionManager {
   }
 
   async connect(req) {
+    const signal = this.shutdown.signal;
+    signal.throwIfAborted();
     const sessionId = 's-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
     // 未登记协议不能默认当作 RDP：走错适配器等于连到错误的主机语义上
     const protocol = String((req.method && req.method.protocol) || '').toLowerCase();
@@ -166,10 +170,16 @@ class SessionManager {
       port: req.method && req.method.port,
     };
 
-    const payload = { ...req, sessionId };
+    const payload = { ...req, sessionId, signal };
+    const started = Promise.withResolvers();
+    this.starting.add(started.promise);
 
     try {
       const result = await adapter.connect(payload, sessionId);
+      if (signal.aborted) {
+        await adapter.disconnect(sessionId);
+        signal.throwIfAborted();
+      }
       this.active.set(sessionId, { assetId: req.assetId, protocol, adapterId: adapter.id, startedAt: Date.now() });
       this.log &&
         this.log.info(protocol, 'external client launched', { ...logMeta, sessionId, pid: result && result.pid });
@@ -182,6 +192,10 @@ class SessionManager {
       // 适配器返回的 args 里含 /p: 口令，不能跟着 IPC 进渲染进程；界面只看连接状态事件
       return { sessionId, embeddable: false };
     } catch (e) {
+      if (e === signal.reason) {
+        this.log?.info(protocol, 'external client launch canceled during quit', { ...logMeta, sessionId });
+        throw e;
+      }
       this.log &&
         this.log.error(protocol, 'session connect failed', {
           ...logMeta,
@@ -196,6 +210,9 @@ class SessionManager {
         message: e.message,
       });
       throw e;
+    } finally {
+      this.starting.delete(started.promise);
+      started.resolve();
     }
   }
 
@@ -210,12 +227,13 @@ class SessionManager {
 
   /** 外部客户端是 detached 起的独立进程，不会跟着 Electron 结束，退出时必须逐个收尾（含 cmdkey 条目）。 */
   async destroyAll() {
+    this.shutdown.abort(Object.assign(new Error('Application is quitting'), { code: 'RDP_CANCELED' }));
     const entries = [...this.active.entries()];
     this.active.clear();
     let closed = 0;
-    for (const [sessionId, info] of entries) {
+    const disconnecting = entries.map(async ([sessionId, info]) => {
       const adapter = info.adapterId ? this.findAdapterById(info.adapterId) : this.getAdapter(info.protocol);
-      if (!adapter || !adapter.disconnect) continue;
+      if (!adapter || !adapter.disconnect) return;
       try {
         await adapter.disconnect(sessionId);
         closed += 1;
@@ -228,7 +246,8 @@ class SessionManager {
             code: e.code,
           });
       }
-    }
+    });
+    await Promise.all([...disconnecting, ...this.starting]);
     this.log && this.log.info('rdp', 'external clients closed on quit', { closed });
     return { ok: true, closed };
   }

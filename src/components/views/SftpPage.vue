@@ -228,6 +228,7 @@ function createSession(meta, id, seq) {
     progressFlush: null,
     ignoredXferIds: new Set(),
     standaloneById: new Map(),
+    pendingTransfers: new Set(),
     pendingDone: new Set(),
     pruneTimer: null,
     refreshDirs: null,

@@ -304,7 +304,7 @@ async function probeReleases() {
 async function switchDataPath(dir) {
   const fromDir = store.dataDir();
   const existingLibrary = fs.existsSync(path.join(dir, 'novoterminal.json'));
-  store.setCustomPath(dir);
+  await store.setCustomPath(dir);
   const toDir = store.dataDir();
   const moved = { aiSessions: null, logs: null };
   const changed = path.resolve(fromDir) !== path.resolve(toDir);
@@ -324,7 +324,7 @@ async function switchDataPath(dir) {
   // 新库确实能读回才清掉原目录的库文件；读不回就全部保留，宁可留残留也不能丢数据
   let discarded = [];
   if (moving) {
-    if (store.verifyActiveFile()) discarded = store.discardMovedFiles(fromDir);
+    if (await store.verifyActiveFile()) discarded = store.discardMovedFiles(fromDir);
     else {
       migrationIncomplete = true;
       logger.warn('settings', 'kept old data files, new copy unreadable', { from: fromDir, to: toDir });
@@ -565,7 +565,7 @@ async function resolveAuthForWindow(sender, asset, methodId, port, reask) {
     });
     if (!answer) return null;
     if (answer.remember) {
-      store.rememberMethodAuth(asset.id, methodId, answer);
+      await store.rememberMethodAuth(asset.id, methodId, answer);
       send('store:changed', { reason: 'asset' });
     }
     const picked = authFromAnswer(answer);
@@ -1290,9 +1290,9 @@ function getMainWindow() {
  * 编排能力」作为 ctx 交给它们：state 是会被替换的实例（窗口、管理器），helper 是主进程
  * 内已有的窗口/外观/会话编排函数。模块自身需要的第三方与工具模块直接 require，不经 ctx。
  */
-function recordRecent(asset, id, port) {
+async function recordRecent(asset, id, port) {
   try {
-    store.pushRecent(asset, { id, port });
+    await store.pushRecent(asset, { id, port });
     send('store:changed', { reason: 'recent' });
   } catch (error) {
     logger.warn(id, 'recent connection could not be saved', {
@@ -1422,13 +1422,19 @@ function registerIpc() {
   registerHomeIpc(ctx);
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Windows/Linux 不挂应用菜单：Electron 的默认菜单（File/Edit/View/Window/Help）平时靠
   // autoHideMenuBar 藏着，但 Alt 会把它唤出来，顺带的 Ctrl+R 重载与 Ctrl+W 关窗也会绕过页签确认。
   // macOS 保留系统菜单，编辑类 role 与 Cmd+Q 依赖它。
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   // 日志目录跟随「存储位置」，因此数据仓库必须先于 LogStore 建立
   store = new AssetStore(logger);
+  try {
+    await store.init();
+  } catch (e) {
+    // 加密能力探测失败时不能拦死启动：沿用内存默认值，后续写入仍会报具体错误
+    logger.error('store', 'initial load failed', { message: e && e.message, code: e && e.code });
+  }
   // 代理先于任何出网请求生效（更新检查、搜索、AI 下载共用 defaultSession）
   applyProxy(store.getSettings().network).then((r) => {
     logger.info('settings', 'proxy applied at startup', { mode: r.mode });
@@ -1529,12 +1535,6 @@ let quitState = 'idle';
 function quitCleanup() {
   // Clean up sessions always. Tray cleanup must happen so macOS doesn't leak it.
   resetAuthCache();
-  // 退出阶段没有调用方接异常，加密不可用导致落盘失败也不能拦死退出
-  try {
-    if (store) store.flushPersist();
-  } catch (e) {
-    logger.warn('store', 'flush persist on quit failed', { message: e && e.message, code: e && e.code });
-  }
   if (vncSessions) vncSessions.destroyAll();
   if (rdpSessions) rdpSessions.destroyAll();
   if (sshSessions) sshSessions.destroyAll();
@@ -1570,6 +1570,12 @@ app.on('before-quit', (e) => {
     sessions
       ? sessions.destroyAll().catch((err) => {
           logger.warn('rdp', 'destroy external sessions on quit failed', { message: err && err.message });
+        })
+      : Promise.resolve(),
+    // 延迟落盘的改动（如展开状态）必须在进程退出前写完；失败只告警，不拦退出
+    store
+      ? Promise.resolve(store.flushPersist()).catch((err) => {
+          logger.warn('store', 'flush persist on quit failed', { message: err && err.message, code: err && err.code });
         })
       : Promise.resolve(),
   ]);

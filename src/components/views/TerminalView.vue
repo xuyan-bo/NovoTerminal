@@ -1223,9 +1223,19 @@ export default {
     },
 
     /** Subscribe before the shell starts so the first output cannot be lost. */
-    bindSession(sid, isCurrent) {
+    bindSession(sid, isCurrent, replayId = null) {
+      let awaitingReplay = replayId !== null;
       this.offData = api.onSshData(sid, (payload) => {
         if (!isCurrent() || !this.term) return;
+        if (Array.isArray(payload?.chunks)) {
+          if (awaitingReplay && payload.replayId === replayId) {
+            awaitingReplay = false;
+            this.writeReplay(payload.chunks);
+            this.status = payload.ready ? 'ready' : 'connecting';
+          }
+          return;
+        }
+        if (awaitingReplay) return;
         const chunk = this.chunkToWrite(payload);
         if (chunk == null) return;
         // 没在显示的终端才需要分辨「有没有新内容」：写之前记一份指纹，解析完再比
@@ -1250,8 +1260,8 @@ export default {
     },
 
     /**
-     * Take over a session that stays open in the main process (tab ⇄ detached window). The tail is
-     * what the previous instance already rendered, so the user keeps the screen they had.
+     * Take over a session that stays open in the main process (tab ⇄ detached window).
+     * The output stream starts with a replay of the recent terminal history.
      */
     async attachTo(sid) {
       if (this._disposed) return;
@@ -1271,16 +1281,15 @@ export default {
 
       const isCurrent = () => !this._disposed && this._connectVersion === version && this.liveSessionId === sid;
       try {
-        this.bindSession(sid, isCurrent);
+        const replayId = crypto.randomUUID();
+        this.bindSession(sid, isCurrent, replayId);
         this.doFit();
         const cols = (this.term && this.term.cols) || 120;
         const rows = (this.term && this.term.rows) || 32;
-        const r = unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows }));
+        unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows, replayId }));
         if (!isCurrent()) return;
         this._sentCols = cols;
         this._sentRows = rows;
-        if (this.term && r.tail) this.writeReplay(r.tail);
-        this.status = r.ready ? 'ready' : 'connecting';
         // 换宿主不换 runner：它的 client 还是同一个，广播目标 ownerId 已随 ssh:attach 转移
         await this.applyMonitorUi();
         if (!isCurrent()) return;
@@ -2004,6 +2013,12 @@ export default {
    fit 取整的余量与网格区同属这一层，不会再出现"终端上面空一块"的色差 */
 .ssh-term.fs-fill :deep(.xterm) {
   height: 100%;
+}
+/* 全屏时 .fs-tint 已隐藏，xterm 只给自身内容盒铺底色，.xterm 的 4/6px 内边距
+   （padding: 4px 6px 6px）会透出下层 .fs-bg 的窗口底色，浅色主题下就是一圈白边。
+   给终端容器补上同一份终端底色，让内边距环与终端网格同色。 */
+.ssh-term.fs-fill {
+  background: var(--ssh-bg, #000000);
 }
 .ssh-term :deep(.xterm-screen) {
   background: transparent;

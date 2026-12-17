@@ -365,7 +365,25 @@ class AssetStore {
     this.data = defaultData();
     this.archiveBeforeOverwrite = false;
     this.recoveredFromBackup = false;
-    this.load();
+    this.writeTail = Promise.resolve();
+    // 整个修改（包括失败回滚）与切库按请求顺序执行。内部的 load/replaceData/persist 由当前操作调用。
+    for (const method of [
+      'init', 'setCustomPath', 'flushPersist', 'createGroup', 'updateGroup', 'reorderGroups', 'reorderAsset',
+      'deleteGroup', 'createAsset', 'updateAsset', 'deleteAsset', 'rememberMethodAuth', 'createCredential',
+      'updateCredential', 'deleteCredential', 'reorderCredential', 'pushRecent', 'removeRecent', 'updateSettings',
+      'restoreData', 'importGroups', 'importCredentials',
+    ]) {
+      const run = this[method].bind(this);
+      this[method] = (...args) => {
+        const operation = this.writeTail.then(() => run(...args));
+        this.writeTail = operation.catch(() => {});
+        return operation;
+      };
+    }
+  }
+
+  async init() {
+    await this.load();
   }
 
   resolveActiveFile() {
@@ -398,21 +416,22 @@ class AssetStore {
     }
   }
 
-  setCustomPath(dir) {
+  async setCustomPath(dir) {
     if (!dir) return this.file;
     const target = path.join(dir, 'novoterminal.json');
     if (target === this.file) return this.file;
+    await this.persistPending();
     const { file, backupFile, recoveredFromBackup, archiveBeforeOverwrite, data } = this;
     let created = false;
     try {
       this.file = target;
       this.backupFile = target + '.bak';
       if (fs.existsSync(target)) {
-        this.load();
+        await this.load();
       } else {
         this.recoveredFromBackup = false;
         this.archiveBeforeOverwrite = false;
-        this.replaceData({ ...data, settings: { ...data.settings, dataPath: dir } });
+        await this.replaceData({ ...data, settings: { ...data.settings, dataPath: dir } });
         created = true;
       }
       this.writePointer();
@@ -428,11 +447,11 @@ class AssetStore {
   }
 
   /** 主动读回当前库（解密 + 解析），用于搬迁后确认新位置可用再清理旧副本 */
-  verifyActiveFile() {
+  async verifyActiveFile() {
     try {
       const raw = fs.readFileSync(this.file, 'utf8');
       const plain = raw.startsWith(CIPHER_PREFIX)
-        ? safeStorage.decryptString(Buffer.from(raw.slice(CIPHER_PREFIX.length), 'base64'))
+        ? (await safeStorage.decryptStringAsync(Buffer.from(raw.slice(CIPHER_PREFIX.length), 'base64'))).result
         : raw;
       return !!JSON.parse(plain);
     } catch (_) {
@@ -454,15 +473,16 @@ class AssetStore {
     return removed;
   }
 
-  load() {
+  async load() {
     this.recoveredFromBackup = false;
     this.archiveBeforeOverwrite = false;
+    let reEncrypt = false;
     try {
       if (!fs.existsSync(this.file)) {
         this.data = defaultData();
         // 首次建库时若加密不可用会抛错：不能因落盘失败拦死启动，日志记录后以内存默认值继续
         try {
-          this.persist();
+          await this.persist();
         } catch (e) {
           console.error('[store] initial persist failed', e);
         }
@@ -472,8 +492,9 @@ class AssetStore {
       let parsed;
       if (raw.startsWith(CIPHER_PREFIX)) {
         const buf = Buffer.from(raw.slice(CIPHER_PREFIX.length), 'base64');
-        const plain = safeStorage.decryptString(buf);
-        parsed = JSON.parse(plain);
+        const decrypted = await safeStorage.decryptStringAsync(buf);
+        reEncrypt = !!decrypted.shouldReEncrypt;
+        parsed = JSON.parse(decrypted.result);
       } else {
         parsed = JSON.parse(raw);
       }
@@ -487,9 +508,12 @@ class AssetStore {
         if (fs.existsSync(this.backupFile)) {
           // 备份是上一份主库的副本，与主库同为密文，必须按 CIPHER_PREFIX 解密后再解析
           const braw = fs.readFileSync(this.backupFile, 'utf8');
-          const bplain = braw.startsWith(CIPHER_PREFIX)
-            ? safeStorage.decryptString(Buffer.from(braw.slice(CIPHER_PREFIX.length), 'base64'))
-            : braw;
+          let bplain = braw;
+          if (braw.startsWith(CIPHER_PREFIX)) {
+            const decrypted = await safeStorage.decryptStringAsync(Buffer.from(braw.slice(CIPHER_PREFIX.length), 'base64'));
+            reEncrypt = reEncrypt || !!decrypted.shouldReEncrypt;
+            bplain = decrypted.result;
+          }
           this.data = this.mergeParsed(JSON.parse(bplain));
           recovered = true;
           this.recoveredFromBackup = true;
@@ -507,11 +531,19 @@ class AssetStore {
       }
       this.normalizeTree();
     }
+    // 密钥轮换或更安全密钥可用时，返回的明文需要按当前密钥重新落盘一次
+    if (reEncrypt) {
+      try {
+        await this.persist();
+      } catch (e) {
+        this.logEvent('warn', 're-encrypt after key rotation failed', { message: e.message, code: e.code });
+      }
+    }
     // 老库配色迁移若只改内存，用户在保存设置前改掉资产配色就会丢掉结果，检测到就立即落盘。
     // 落盘失败不能把已经读出来的数据打回默认值，因此单独兜底，不进入外层 try 的恢复分支。
     if (this._terminalThemeMigrated) {
       try {
-        this.persist();
+        await this.persist();
       } catch (e) {
         this.logEvent('warn', 'terminal theme migration not persisted', { message: e.message });
       }
@@ -590,14 +622,14 @@ class AssetStore {
    * 加密落盘：库文件只允许以 safeStorage 密文写入，加密不可用或被拒时抛错，
    * 绝不退回明文，也不覆盖已存在的库（失败时保持磁盘现状）。
    */
-  encrypt(json) {
-    if (!safeStorage.isEncryptionAvailable()) {
+  async encrypt(json) {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) {
       throw Object.assign(new Error('safeStorage encryption unavailable'), {
         code: 'STORE_ENCRYPT_UNAVAILABLE',
       });
     }
     try {
-      return safeStorage.encryptString(json);
+      return await safeStorage.encryptStringAsync(json);
     } catch (e) {
       throw Object.assign(new Error('safeStorage encryption failed: ' + (e && e.message ? e.message : e)), {
         code: 'STORE_ENCRYPT_UNAVAILABLE',
@@ -605,11 +637,11 @@ class AssetStore {
     }
   }
 
-  persist() {
+  async persist() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const json = JSON.stringify(this.data, null, 2);
     // 先加密再落盘：加密失败时这一步就抛，下面不会碰任何文件
-    const enc = this.encrypt(json);
+    const enc = await this.encrypt(json);
     if (this.archiveBeforeOverwrite) this.archiveUnreadableFiles();
     const tmp = this.file + '.tmp';
     try {
@@ -658,21 +690,21 @@ class AssetStore {
   persistSoon() {
     if (this._persistTimer) clearTimeout(this._persistTimer);
     this._persistTimer = setTimeout(() => {
-      this._persistTimer = null;
-      // 定时落盘没有调用方能接住异常，这里必须兜住，否则加密不可用会变成未捕获异常
-      try {
-        this.persist();
-      } catch (e) {
-        console.error('[store] deferred persist failed', e);
-      }
+      this.flushPersist().catch((e) => {
+        this.logEvent('warn', 'deferred store write failed', { message: e.message, code: e.code });
+      });
     }, 300);
   }
 
   flushPersist() {
+    return this.persistPending();
+  }
+
+  async persistPending() {
     if (!this._persistTimer) return;
     clearTimeout(this._persistTimer);
     this._persistTimer = null;
-    this.persist();
+    await this.persist();
   }
 
   /** 高级设置里的数据存储目录：附件类数据（AI 会话记录）都以此为根。 */
@@ -747,7 +779,7 @@ class AssetStore {
     this.data.groups.splice(at, 0, g);
   }
 
-  createGroup(payload) {
+  async createGroup(payload) {
     const input = payload || {};
     const pid = input.pid || '';
     if (pid) this.requireGroup(pid);
@@ -760,12 +792,12 @@ class AssetStore {
       nodes: [],
     };
     this.placeFolder(g);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'group created', { gid: g.id, pid, name: g.name });
     return this.snapshot();
   }
 
-  updateGroup(gid, payload) {
+  async updateGroup(gid, payload) {
     const g = this.requireGroup(gid);
     const input = payload || {};
     if ('pid' in input) {
@@ -788,7 +820,7 @@ class AssetStore {
     if (typeof input.open === 'boolean') g.open = input.open;
     const openOnly = typeof input.open === 'boolean' && Object.keys(input).length === 1;
     if (openOnly) this.persistSoon();
-    else this.persist();
+    else await this.persist();
     return this.snapshot();
   }
 
@@ -796,7 +828,7 @@ class AssetStore {
    * 拖动分组：改从属并排序。
    * @param {object} p { fromId, toGid, beforeId? } — beforeId 为同级的参考分组，null 表示排到末尾
    */
-  reorderGroups(p) {
+  async reorderGroups(p) {
     const input = p || {};
     const g = this.requireGroup(input.fromId);
     const toGid = input.toGid || '';
@@ -821,7 +853,7 @@ class AssetStore {
     }
     const parent = this.findGroup(toGid);
     if (parent) parent.open = true;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'group moved', { gid: g.id, toGid, beforeId });
     return this.snapshot();
   }
@@ -831,7 +863,7 @@ class AssetStore {
    * @param {object} p { assetId, toGid, beforeAssetId? }
    *   beforeAssetId null/absent → append to end of target group
    */
-  reorderAsset(p) {
+  async reorderAsset(p) {
     const assetId = p && p.assetId;
     const hit = assetId ? this.findAsset(assetId) : null;
     if (!hit) throw new Error(this.L('资产不存在', 'Asset not found'));
@@ -847,7 +879,7 @@ class AssetStore {
     }
     toG.nodes.splice(insertAt, 0, asset);
     toG.open = true;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset moved', {
       assetId,
       fromGid: fromG.id,
@@ -857,7 +889,7 @@ class AssetStore {
     return this.snapshot();
   }
 
-  deleteGroup(gid) {
+  async deleteGroup(gid) {
     const g = this.requireGroup(gid);
     const kids = this.childFolders(gid);
     if (kids.length) {
@@ -877,12 +909,12 @@ class AssetStore {
       );
     }
     this.data.groups = this.data.groups.filter((x) => x.id !== gid);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'group deleted', { gid, name: g.name });
     return this.snapshot();
   }
 
-  createAsset(gid, payload) {
+  async createAsset(gid, payload) {
     if (!this.data.groups.length) {
       throw new Error(this.L('还没有分组，请先新建一个分组', 'No group yet; create a group first'));
     }
@@ -901,12 +933,12 @@ class AssetStore {
       methods: normalizeAssetMethods(payload.methods),
     };
     g.nodes.push(asset);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset created', { assetId: asset.id, gid: g.id, name: asset.name, host: asset.host });
     return { snapshot: this.snapshot(), asset };
   }
 
-  updateAsset(aid, payload) {
+  async updateAsset(aid, payload) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
     const targetGid = payload.gid;
@@ -935,7 +967,7 @@ class AssetStore {
       group = ng;
       this.logEvent('info', 'asset moved', { assetId: aid, fromGid, toGid: ng.id });
     }
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset updated', {
       assetId: aid,
       gid: group.id,
@@ -945,12 +977,12 @@ class AssetStore {
     return this.snapshot();
   }
 
-  deleteAsset(aid) {
+  async deleteAsset(aid) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
     hit.group.nodes = hit.group.nodes.filter((n) => n.id !== aid);
     this.data.recent = (this.data.recent || []).filter((r) => r.id !== aid);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'asset deleted', { assetId: aid, gid: hit.group.id, name: hit.asset.name });
     return this.snapshot();
   }
@@ -1012,7 +1044,7 @@ class AssetStore {
    * 连接时勾了「记住凭证」：把这次的答案写进该访问方式的凭证设置，之后这条方式不再询问。
    * 只写方式级，不动资产级主凭证；日志只记模式，不记账号与口令。
    */
-  rememberMethodAuth(aid, methodId, answer) {
+  async rememberMethodAuth(aid, methodId, answer) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
     const methods = { ...(hit.asset.methods || {}) };
@@ -1026,7 +1058,7 @@ class AssetStore {
     row.auth = auth;
     methods[methodId] = row;
     hit.asset.methods = methods;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'method credential remembered', {
       assetId: aid,
       methodId,
@@ -1035,11 +1067,11 @@ class AssetStore {
     return this.snapshot();
   }
 
-  createCredential(payload) {
+  async createCredential(payload) {
     const credential = normalizeCredential(this.assertCredentialSecrets(payload), null);
     credential.name = credential.name || this.L('未命名凭证', 'Unnamed credential');
     this.data.credentials.push(credential);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential created', {
       credentialId: credential.id,
       name: credential.name,
@@ -1049,13 +1081,13 @@ class AssetStore {
   }
 
   /** 换类型即换字段：normalizeCredential 只保留当前 kind 用到的秘密，另一类的旧值自然消失。 */
-  updateCredential(cid, payload) {
+  async updateCredential(cid, payload) {
     const current = this.requireCredential(cid);
     const index = this.data.credentials.indexOf(current);
     const credential = normalizeCredential(this.assertCredentialSecrets(payload), current);
     credential.name = credential.name || this.L('未命名凭证', 'Unnamed credential');
     this.data.credentials[index] = credential;
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential updated', {
       credentialId: cid,
       name: credential.name,
@@ -1107,7 +1139,7 @@ class AssetStore {
     return count;
   }
 
-  deleteCredential(cid) {
+  async deleteCredential(cid) {
     const current = this.requireCredential(cid);
     // 引用不检查就会留下打不开的资产：连接时才炸在「凭证不存在或已被删除」，界面上毫无预兆
     const refs = this.credentialRefCount(cid);
@@ -1121,13 +1153,13 @@ class AssetStore {
       );
     }
     this.data.credentials = this.data.credentials.filter((c) => c !== current);
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential deleted', { credentialId: cid, name: current.name });
     return this.snapshot();
   }
 
   /** 凭证列表是扁平数组，排序只按参考点插入；beforeId 为空表示移到末尾。 */
-  reorderCredential(p) {
+  async reorderCredential(p) {
     const fromId = p && p.fromId;
     const moved = this.requireCredential(fromId);
     const beforeId = p && p.beforeId && p.beforeId !== fromId ? p.beforeId : null;
@@ -1138,7 +1170,7 @@ class AssetStore {
       0,
       moved
     );
-    this.persist();
+    await this.persist();
     this.logEvent('info', 'credential moved', { credentialId: fromId, beforeId });
     return this.snapshot();
   }
@@ -1148,7 +1180,7 @@ class AssetStore {
     return RECENT_LIMIT;
   }
 
-  pushRecent(asset, method) {
+  async pushRecent(asset, method) {
     if (!asset || !asset.id) return this.snapshot();
     const mid = method && (method.id || method.protocol);
     if (!mid) return this.snapshot();
@@ -1166,15 +1198,15 @@ class AssetStore {
     };
     // One entry per asset+method so SSH/RDP on the same host can both appear
     const recent = (this.data.recent || []).filter((r) => !(r.id === asset.id && r.method === item.method));
-    this.replaceData({ ...this.data, recent: [item, ...recent].slice(0, this.recentCap()) });
+    await this.replaceData({ ...this.data, recent: [item, ...recent].slice(0, this.recentCap()) });
     return this.snapshot();
   }
 
-  removeRecent(id, method) {
+  async removeRecent(id, method) {
     this.data.recent = (this.data.recent || []).filter(
       (r) => !(r.id === id && r.method === method)
     );
-    this.persist();
+    await this.persist();
     return this.snapshot();
   }
 
@@ -1197,23 +1229,23 @@ class AssetStore {
   }
 
   /** 存储位置不在这里改：换路径必须走主进程的 switchDataPath，它同时搬日志与 AI 会话目录 */
-  updateSettings(patch) {
-    this.replaceData({ ...this.data, settings: { ...this.data.settings, ...patch } });
+  async updateSettings(patch) {
+    await this.replaceData({ ...this.data, settings: { ...this.data.settings, ...patch } });
     return this.snapshot().settings;
   }
 
-  replaceData(data) {
+  async replaceData(data) {
     const previous = this.data;
     this.data = data;
     try {
-      this.persist();
+      await this.persist();
     } catch (error) {
       this.data = previous;
       throw error;
     }
   }
 
-  restoreData({ settings, assets, credentials }) {
+  async restoreData({ settings, assets, credentials }) {
     const data = { ...this.data, settings: { ...this.data.settings, ...settings } };
     if (assets !== null) {
       data.groups = this.parseGroups(assets);
@@ -1228,7 +1260,7 @@ class AssetStore {
     } finally {
       this.data = previous;
     }
-    this.replaceData(data);
+    await this.replaceData(data);
   }
 
   parseGroups(jsonText) {
@@ -1241,11 +1273,11 @@ class AssetStore {
     return groups;
   }
 
-  importGroups(jsonText) {
+  async importGroups(jsonText) {
     this.data.groups = this.parseGroups(jsonText);
     // 导出的扁平分组可能没有 pid，重新补默认值并修断链/成环
     this.normalizeTree();
-    this.persist();
+    await this.persist();
     return this.snapshot();
   }
 
@@ -1263,8 +1295,8 @@ class AssetStore {
     return parsed.map((c) => normalizeCredential(c, c));
   }
 
-  importCredentials(jsonText) {
-    this.replaceData({ ...this.data, credentials: this.parseCredentials(jsonText) });
+  async importCredentials(jsonText) {
+    await this.replaceData({ ...this.data, credentials: this.parseCredentials(jsonText) });
     return this.snapshot();
   }
 }

@@ -342,7 +342,7 @@ function readEntryList(entry, label) {
   return text;
 }
 
-function restoreBackup({ store, entries }) {
+async function restoreBackup({ store, entries }) {
   const summary = { settings: false, assets: false, credentials: false, aiSessions: 0 };
   const byName = new Map(entries.map((e) => [e.name, e]));
   const assetsJson = readEntryList(byName.get(ASSETS_ENTRY), 'assets');
@@ -402,7 +402,7 @@ function restoreBackup({ store, entries }) {
       applied.push(item);
     }
     if (settingsEntry || assetsJson !== null || credentialsJson !== null) {
-      store.restoreData({ settings, assets: assetsJson, credentials: credentialsJson });
+      await store.restoreData({ settings, assets: assetsJson, credentials: credentialsJson });
     }
   } catch (error) {
     const rollbackErrors = [];

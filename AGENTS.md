@@ -48,6 +48,7 @@
 | `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
 | `website/` | 独立官网工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/dist/` 可直接静态托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；下载链接指向代码托管平台 Releases，不自建资源托管 |
+| `tests/` | Vitest 单测集中目录，按被测源码层级镜像（`tests/src/…`、`tests/electron/…`）；统一用 `*.test.js`，不把测试放进业务目录；导入路径按新位置调整，`createRequire`、`require.resolve` 等按测试文件位置解析的依赖也要同步改写 |
 | `.github/workflows/` | CI（`ci.yml`）：Node 24 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
 
 - 普通页面使用 store 页签；SFTP 使用独立窗口的 `#/sftp` 入口（会话由 `sftp:add-session` 事件交给面板，不靠 URL 传资产），拆分出去的会话窗口使用 `#window?gid=…`（一个窗口承载多条页签），两者都不擅自迁移为另一套路由。
@@ -85,7 +86,7 @@
 - **风格仍是 Options API**：不得为了「更像 Vue 3」把既有组件改写成 `setup`；只有确实需要 `defineExpose`、显式 `emits`、组合逻辑复用或 `Teleport` 时才用对应的 Vue 3 能力，改完保持原有交互、事件语义与生命周期。Element Plus 是 Vue 3 版本（`element-plus`），不得混入 `element-ui` 的组件名与 API。
 - **提交前自查**：在仓库根执行
   `grep -rnE '\$set|\$delete|\$children|\$listeners|\$scopedSlots|beforeDestroy|destroyed\(|filters:|\.native|slot-scope|v-model[^[:space:]>]*\.sync|Vue\.(use|prototype|observable|set|delete)|new Vue\(' src/ --include="*.vue" --include="*.js"`
-  命中即说明写回了 Vue 2（当前应为 0 条）；动了桥接层必须让 `src/api.test.js` 通过。
+  命中即说明写回了 Vue 2（当前应为 0 条）；动了桥接层必须让 `tests/src/api.test.js` 通过。
 - **另两条迁移坑**：① 同一标签上不能同时写 `v-for` 与 `v-if`——Vue 3 里 `v-if` 先求值，循环变量还不存在，运行时报 undefined，取子集用计算属性或 `<template v-for>` 里再套一层；② 组件上不得保留 Vue 2 的 `model: { prop, event }` 选项（Vue 3 已移除，`v-model` 固定走 `modelValue` / `update:modelValue`）。`<template v-for>` 的 `key` 必须写在 `<template>` 上；具名插槽的旧写法（`slot="x"`、`slot-scope`）已全部禁用。
 - 以下划线开头的实例字段不会从 `data` 代理到 `this`；非响应式资源、锁和计时器在 `created` 中显式初始化。
 - DOM 事件跨组件传递时保留原 event 对象、多参数顺序及同步调用语义，尤其是拖放事件的 target、默认行为和传播控制。
@@ -167,13 +168,13 @@
 - 保持 `contextIsolation: true`、`nodeIntegration: false`；不得为方便 UI 调用而直接开放 Node、任意 IPC channel 或任意命令执行能力。
 - IPC 使用明确的命名和 payload；新增入口在主进程校验外部参数、资源归属和必要的调用来源，而不是只依赖表单校验。
 - **渲染端只通过 `src/api.js` 导出的 `api` 调用主进程，不得直接摸 `window.novoTerminal`**：`api` 在出口统一把参数摊平成纯数据。原因见下条。
-- **桥接参数必须是纯数据**。Vue 3 的响应式是深代理（`reactive`/`ref` 解出来的对象和数组都是 Proxy），而 `ipcRenderer.invoke` 用结构化克隆序列化参数，结构化克隆明确拒绝 Proxy，会在渲染端抛 `An object could not be cloned.`，主进程完全收不到、日志里也没有 ipc 错误。Vue 2 用 `defineProperty` 改造原对象所以没有这个问题，这是升级后的新坑：把 `this.someReactiveList`、队列项、`cfg.monitor` 之类原样塞进 payload 就会必现。`api` 已在边界深拷贝，但**不要绕过它**；`src/api.test.js` 是这条约定的护栏，改动桥接层后必须让它通过。
+- **桥接参数必须是纯数据**。Vue 3 的响应式是深代理（`reactive`/`ref` 解出来的对象和数组都是 Proxy），而 `ipcRenderer.invoke` 用结构化克隆序列化参数，结构化克隆明确拒绝 Proxy，会在渲染端抛 `An object could not be cloned.`，主进程完全收不到、日志里也没有 ipc 错误。Vue 2 用 `defineProperty` 改造原对象所以没有这个问题，这是升级后的新坑：把 `this.someReactiveList`、队列项、`cfg.monitor` 之类原样塞进 payload 就会必现。`api` 已在边界深拷贝，但**不要绕过它**；`tests/src/api.test.js` 是这条约定的护栏，改动桥接层后必须让它通过。
 - 保持错误契约：主进程 `handle` 将异常封装为 `{ __error, message, code }`，渲染端需要时用 `unwrap`；业务结果 `{ ok: false }` 要单独处理。
 - 不混淆错误结果与正常数据，不丢失错误码；加载状态在 finally 恢复，取消操作与真正失败分开处理。
 - 系统进程优先用 `execFile`/`spawn` 的参数数组，禁止将用户输入拼接进 shell 命令。
 - 密码、私钥内容、剪贴板内容和完整资产快照不得进入日志、源码、示例、截图或提交；调试和示例只使用虚构数据。
 - 不新增不必要的凭据传递或明文副本；当前 snapshot、导出及部分协议可能携带敏感字段，不能假定已经脱敏或始终加密。
-- 持久化通过 `AssetStore` 完成，保留备份、自定义路径、默认值和既有数据语义；导入/导出的身份验证策略必须留在主进程，不能只在 UI 确认。
+- 持久化通过 `AssetStore` 完成，保留备份、自定义路径、默认值和既有数据语义；导入/导出的身份验证策略必须留在主进程，不能只在 UI 确认。构造后必须先 `await store.init()` 再处理 IPC：`safeStorage` 已全部改用异步 API，所有会落盘的方法都是 async，调用方必须 `await`；退出前 `flushPersist()` 负责等待延迟写入。
 - 系统认证按客户端平台分支：Windows 保留 Hello/账号密码；macOS 使用原生 LocalAuthentication（登录密码兜底）；Linux 用 polkit 的 `pkexec` 弹本地认证对话框，成功才返回 `Verified`。查看可复用 30 秒缓存、导入/导出重新认证；未知平台拒绝，任一平台组件缺失、没有认证代理、取消或失败都不得跳过。
 - 开机自启按平台实现：Windows/macOS 用 `app.setLoginItemSettings`，Linux 打包版在 XDG autostart 目录写/删 `.desktop`（AppImage 用 `process.env.APPIMAGE` 作 Exec，路径含空格等字符按 Desktop Entry 规则转义）；开发态不注册登录项，避免指向 `electron.exe`。
 - 不降低 SSH 主机密钥策略或扩大本地 VNC 代理监听范围来绕过连接问题；安全策略变化需单独说明并获得授权。
@@ -193,7 +194,7 @@
 | `npm run pack:win` | 按 `package.json` 的 `win.target` 构建并打包 Windows x64 与 arm64 的 nsis 安装程序；非普通修改的默认检查步骤 |
 | `npm run pack:linux` | 按 `package.json` 的 `linux.target` 在 Linux 构建并打包 AppImage / tar.xz（x64 与 arm64）；须在 Linux 物理机或虚拟机执行，产物落 `release/`（已 gitignore）；CI 只跑 lint 与单测、不打包，三平台安装包一律手工构建后人工验证 |
 | `npm run lint` | `eslint .`（flat config `eslint.config.mjs`）：`no-unused-vars` / `no-empty` / `no-multi-spaces` 三条为 warn，另对 `electron/ipc/**` 单开 `no-undef` 为 error（漏写 `ctx` 解构会在这里暴露）；忽略 `.vue`、`references/` 等目录，模板问题仍需 `vue/compiler-sfc` 检查 |
-| `npm test` | `vitest run --no-file-parallelism`；node 环境，测试文件与源码同目录（`src/` 与 `electron/` 都有），扫描范围由 `vite.config.mjs` 的 `test.include` 限定在这两处，防止把 gitignore 的 `references/` 卷进来；不启动 Electron，不验证 IPC、UI 或真实连接 |
+| `npm test` | `vitest run --no-file-parallelism`；node 环境，测试文件集中在 `tests/`（镜像 `src/`、`electron/` 的目录层级），扫描范围由 `vite.config.mjs` 的 `test.include` 限定在 `tests/`，防止把 gitignore 的 `references/` 卷进来；不启动 Electron，不验证 IPC、UI 或真实连接 |
 
 - 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只允许主进程真正 `require` 的模块（现为 `iconv-lite`、`openai`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（实测约省 48 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。
 - `npm test` 不覆盖 Electron IPC、系统身份验证、UI 与真实 SSH/VNC/SFTP 连接；`electron/session/testers.js` 是产品联网探测，不能当作离线测试运行。
