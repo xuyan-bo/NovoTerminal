@@ -12,6 +12,69 @@ const { stageTexts } = require('../../../electron/ai/aiAttachments');
 const { budget, splitForDigest, trimToFit } = require('../../../electron/ai/aiContext');
 const { normalize } = require('../../../electron/ai/aiSettings');
 
+it.each([true, false])('AI 回合跟随原库身份归档（是否切到另一库 %s）', async (switching) => {
+  const filename = require.resolve('../../../electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const entered = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  const streamChat = vi.fn((options) => {
+    entered.resolve(options);
+    return reply.promise;
+  });
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === './aiClient' ? { streamChat } : localRequire(id), mod,
+  );
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-ai-library-'));
+  const original = path.join(root, 'original');
+  const next = path.join(root, 'next');
+  const store = {
+    library: { dataDir: original },
+    dataDir() { return this.library.dataDir; },
+    getSettings: () => ({ ai: { enabled: true, services: [{
+      id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'fixture' }],
+    }] } }),
+  };
+  const sessions = new AiSessionStore({ store });
+  const send = vi.fn();
+  const manager = new mod.exports.AiManager({ ssh: { execTarget: () => null }, sessions, store, send });
+  const running = manager.turn({ sessionId: 'ai-workspace', text: 'Original question', title: 'Fixture' });
+  try {
+    const request = await entered.promise;
+    const old = manager._meta('ai-workspace');
+    const originalFile = sessions.fileOf(old.meta.assetId, old.meta.protocol, old.recordId);
+    fs.mkdirSync(next);
+    if (switching) {
+      store.library = { dataDir: next };
+      manager.switchLibrary();
+      expect(request.signal.aborted).toBe(true);
+      expect(manager._meta('ai-workspace').record).toEqual([]);
+      expect(send).toHaveBeenCalledWith('ai:event', { type: 'library-changed' });
+      send.mockClear();
+    } else {
+      fs.cpSync(path.join(original, 'ai-sessions'), path.join(next, 'ai-sessions'), { recursive: true });
+      store.library.dataDir = next;
+      expect(request.signal.aborted).toBe(false);
+    }
+    reply.resolve({ text: 'Response from the original conversation', toolCalls: [], finishReason: 'stop' });
+    await running;
+    const newFile = sessions.fileOf(old.meta.assetId, old.meta.protocol, old.recordId);
+    if (switching) {
+      expect(fs.existsSync(newFile)).toBe(false);
+      expect(fs.readFileSync(originalFile, 'utf8')).toContain('Original question');
+      expect(send).not.toHaveBeenCalled();
+    } else {
+      expect(fs.readFileSync(newFile, 'utf8')).toContain('Response from the original conversation');
+      expect(fs.readFileSync(originalFile, 'utf8')).not.toContain('Response from the original conversation');
+    }
+  } finally {
+    reply.resolve({ text: '', toolCalls: [], finishReason: 'stop' });
+    await running.catch(() => {});
+    manager.destroyAll();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('同一回合回传完整文件调用，归档只保留操作结果', async () => {
   const filename = require.resolve('../../../electron/ai/aiManager');
   const localRequire = createRequire(filename);

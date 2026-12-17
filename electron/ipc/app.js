@@ -111,6 +111,8 @@ module.exports = function registerAppIpc(ctx) {
     const ignored = !!(best && skippedVer && skippedVer.every((n, i) => n === best.version[i]));
     // hasUpdate 只看版本是否更新；是否因忽略而不打扰用户交给渲染端按启动/手动区分
     const hasUpdate = !!(cur && best && isNewerVersion(best.version, cur));
+    const version = hasUpdate ? best.version.join('.') : '';
+    if (version) updater.selectVersion(version);
     logger.info('update', 'update checked', {
       current,
       latest: best ? best.tag : '',
@@ -125,6 +127,7 @@ module.exports = function registerAppIpc(ctx) {
       hasUpdate,
       ignored,
       latest: hasUpdate ? best.tag : '',
+      version,
       notes: hasUpdate ? best.notes : '',
       url: best ? best.url : RELEASES_PAGE,
       // 「还没有发行版」和「已是最新」两种情况给不同反馈；ignored 由渲染端决定是否打扰
@@ -140,7 +143,7 @@ module.exports = function registerAppIpc(ctx) {
    * 再从该源的发行版资产里挑出当前平台的安装包直接下载。
    * 进度经 update:event 广播，渲染端的弹窗据此画进度条。
    */
-  handle('update:download', async () => {
+  handle('update:download', async (_sender, requestedVersion) => {
     if (updater.mode() === 'manual') {
       throw Object.assign(new Error('this build has no in-app update'), { code: 'UPDATE_UNAVAILABLE' });
     }
@@ -149,21 +152,26 @@ module.exports = function registerAppIpc(ctx) {
     if (!best || !current || !isNewerVersion(best.version, current)) {
       throw Object.assign(new Error('no newer release found'), { code: 'UPDATE_UNAVAILABLE' });
     }
+    const version = best.version.join('.');
+    updater.selectVersion(version);
+    if (requestedVersion !== version) {
+      throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
+    }
     let asset = updater.pickInstallerAsset(best.assets);
     // 命中的源缺当前平台资产（例如镜像还没同步全）时，换另一个源再试一次
     if (!asset) {
       const other = best.source === 'gitee'
         ? await fetchGithubRelease().catch(() => null)
         : await fetchGiteeRelease().catch(() => null);
-      asset = other && !isNewerVersion(best.version, other.version) ? updater.pickInstallerAsset(other.assets) : null;
+      asset = other?.version.join('.') === version ? updater.pickInstallerAsset(other.assets) : null;
       if (asset) logger.info('update', 'installer taken from the other source', { source: other.source });
     }
     if (!asset) {
       throw Object.assign(new Error('no installer for this platform'), { code: 'UPDATE_UNAVAILABLE' });
     }
-    return updater.downloadInstaller(asset);
+    return updater.downloadInstaller(asset, version);
   }, true);
-  handle('update:install', async () => updater.install(), true);
+  handle('update:install', (_sender, version) => updater.install(version), true);
 
   handle('app:verify-system-auth', async (reason) => verifySystemAuth(reason, mainWindowHwnd(), {
     lang: store.getSettings().lang, log: logger,

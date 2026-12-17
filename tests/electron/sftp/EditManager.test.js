@@ -74,22 +74,63 @@ it('回传任务排队、运行或暂停时保留同一任务，完成后才回�
   sftp.upload.mockReturnValueOnce(queued.promise);
   sftp.tasks.set(task.taskId, task);
   fs.appendFileSync(rec.tempPath, ' first save');
-  manager._tick(rec.key);
+  await manager._tick(rec.key);
 
   fs.appendFileSync(rec.tempPath, ' second save');
-  manager._tick(rec.key);
+  await manager._tick(rec.key);
   expect(sftp.upload).toHaveBeenCalledOnce();
   queued.resolve({ taskId: task.taskId });
   await Promise.resolve();
 
   for (const status of ['queued', 'running', 'paused']) {
     task.status = status;
-    manager._tick(rec.key);
-    manager._tick(rec.key);
+    await manager._tick(rec.key);
+    await manager._tick(rec.key);
     expect(rec.uploadTaskId).toBe(task.taskId);
     expect(sftp.upload).toHaveBeenCalledOnce();
   }
   task.status = 'done';
-  manager._tick(rec.key);
+  await manager._tick(rec.key);
   expect(sftp.upload).toHaveBeenCalledTimes(2);
+});
+
+it('保存后时间和大小相同时仍回传真正的内容变化', async () => {
+  const stamp = new Date('2025-02-01T00:00:00Z');
+  sftp.fetchToLocal.mockImplementationOnce(async ({ localPath }) => {
+    fs.writeFileSync(localPath, 'old data');
+    fs.utimesSync(localPath, stamp, stamp);
+  });
+  await manager.openRemote(request);
+  const rec = manager.edits.values().next().value;
+  const before = fs.statSync(rec.tempPath);
+  await manager._tick(rec.key);
+  expect(sftp.upload).not.toHaveBeenCalled();
+
+  fs.writeFileSync(rec.tempPath, 'new data');
+  fs.utimesSync(rec.tempPath, stamp, stamp);
+  expect(fs.statSync(rec.tempPath)).toMatchObject({ size: before.size, mtimeMs: before.mtimeMs });
+  await Promise.all([manager._tick(rec.key), manager._tick(rec.key)]);
+  expect(sftp.upload).toHaveBeenCalledExactlyOnceWith({
+    connId: request.connId, localPath: rec.tempPath, remotePath: request.remotePath,
+  });
+});
+
+it('退出发生在轮询回传前，编辑副本在退出和下次打开文件后仍保留', async () => {
+  const store = { dataDir: () => root, getSettings: () => ({ fileEditor: 'mock-editor' }) };
+  await manager.openRemote(request);
+  const oldCopy = sftp.fetchToLocal.mock.calls[0][0].localPath;
+  fs.writeFileSync(oldCopy, 'unsent revision');
+  manager.destroyAll();
+  expect(sftp.upload).not.toHaveBeenCalled();
+  expect(fs.readFileSync(oldCopy, 'utf8')).toBe('unsent revision');
+
+  const restarted = new EditManager({ store, sftp });
+  vi.spyOn(restarted, '_launch').mockResolvedValue();
+  try {
+    await restarted.openRemote(request);
+    expect(sftp.fetchToLocal.mock.calls[1][0].localPath).not.toBe(oldCopy);
+    expect(fs.readFileSync(oldCopy, 'utf8')).toBe('unsent revision');
+  } finally {
+    restarted.destroyAll();
+  }
 });

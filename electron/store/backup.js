@@ -342,7 +342,15 @@ function readEntryList(entry, label) {
   return text;
 }
 
-async function restoreBackup({ store, entries }) {
+function restoreBackup({ store, entries, expectedDir = store.dataDir() }) {
+  return store.runWrite(() => restoreIntoLibrary(store, entries, expectedDir));
+}
+
+async function restoreIntoLibrary(store, entries, expectedDir) {
+  const activeDir = store.dataDir();
+  if (path.resolve(activeDir) !== path.resolve(expectedDir)) {
+    throw fail('BACKUP_LIBRARY_CHANGED', 'The active data library changed during backup import');
+  }
   const summary = { settings: false, assets: false, credentials: false, aiSessions: 0 };
   const byName = new Map(entries.map((e) => [e.name, e]));
   const assetsJson = readEntryList(byName.get(ASSETS_ENTRY), 'assets');
@@ -369,7 +377,7 @@ async function restoreBackup({ store, entries }) {
     settings = cleanSettings(clean);
   }
 
-  const dataDir = fs.realpathSync(store.dataDir());
+  const dataDir = fs.realpathSync(activeDir);
   const aiRoot = path.join(dataDir, AI_DIR);
   const aiEntries = [...byName.values()].filter((entry) => entry.name.startsWith(AI_PREFIX));
   let staging;

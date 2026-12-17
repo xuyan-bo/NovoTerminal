@@ -36,7 +36,7 @@
       />
       <el-button @click="load">{{ $t('log.refresh') }}</el-button>
       <div class="spacer"></div>
-      <el-button type="danger" plain icon="Delete" :disabled="!total" @click="onClear">
+      <el-button type="danger" plain icon="Delete" :disabled="!total || clearing" @click="onClear">
         {{ $t('log.clear') }}
       </el-button>
     </div>
@@ -113,6 +113,7 @@ export default {
       level: '',
       keyword: '',
       loading: false,
+      clearing: false,
       total: 0,
       page: 1,
       pageSize: 100,
@@ -131,16 +132,22 @@ export default {
   },
   created() {
     this._ctxText = '';
+    this._loadId = 0;
+    this._query = null;
+    this._refreshTimer = null;
+    this._refreshNeeded = false;
   },
   watch: {
     modalVisible(v) {
       if (v) this.load();
+      else this.invalidateQuery();
     },
   },
   mounted() {
     this._offLog = api.onLog && api.onLog((entry) => this.push(entry));
   },
   beforeUnmount() {
+    this.invalidateQuery();
     if (this._offLog) this._offLog();
   },
   methods: {
@@ -167,7 +174,30 @@ export default {
         this.$message.success(t('log.copied'));
       } catch (_) {}
     },
-    async load() {
+    invalidateQuery() {
+      this._loadId++;
+      this._query = null;
+      clearTimeout(this._refreshTimer);
+      this._refreshTimer = null;
+      this._refreshNeeded = false;
+      this.loading = false;
+    },
+    load() {
+      return this.loadQuery({
+        level: this.level || undefined,
+        keyword: this.keyword.trim() || undefined,
+        order: this.order,
+        limit: this.pageSize,
+        offset: (this.page - 1) * this.pageSize,
+      });
+    },
+    async loadQuery(query) {
+      if (this.clearing) return;
+      clearTimeout(this._refreshTimer);
+      this._refreshTimer = null;
+      this._refreshNeeded = false;
+      const loadId = ++this._loadId;
+      this._query = query;
       if (!api.logList) {
         this.rows = [];
         this.total = 0;
@@ -175,26 +205,22 @@ export default {
       }
       this.loading = true;
       try {
-        const r = unwrap(
-          await api.logList({
-            level: this.level || undefined,
-            keyword: this.keyword || undefined,
-            order: this.order,
-            limit: this.pageSize,
-            offset: (this.page - 1) * this.pageSize,
-          })
-        );
+        const r = unwrap(await api.logList(query));
+        if (loadId !== this._loadId) return;
         this.total = r.total || 0;
         this.rows = r.entries || [];
-        const maxPage = Math.max(1, Math.ceil(this.total / this.pageSize));
+        const maxPage = Math.max(1, Math.ceil(this.total / query.limit));
         if (this.page > maxPage) {
           this.page = maxPage;
-          await this.load();
+          await this.loadQuery({ ...query, offset: (maxPage - 1) * query.limit });
         }
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (loadId === this._loadId) this.$message.error(connectionErrorMessage(e));
       } finally {
-        this.loading = false;
+        if (loadId === this._loadId) {
+          this.loading = false;
+          if (this._refreshNeeded) this.scheduleRefresh();
+        }
       }
     },
     reload() {
@@ -216,30 +242,40 @@ export default {
       this.reload();
     },
     push(entry) {
-      // el-dialog 关闭不销毁内容，弹窗没打开时不能每条日志都去重排隐藏表格
-      if (!this.modalVisible || !entry || typeof entry !== 'object' || !entry.time) return;
-      this.total++;
-      // 仅在第一页且未筛选时实时插入，避免分页偏移错乱；正序时新条目属于最后一页，插不进去
-      if (this.order === 'asc') return;
-      if (this.page === 1 && !this.level && !String(this.keyword).trim()) {
-        this.rows.unshift(entry);
-        if (this.rows.length > this.pageSize) this.rows.pop();
-      }
+      const query = this._query;
+      if (!this.modalVisible || !query || this.clearing || typeof entry?.time !== 'number') return;
+      if (query.level && entry.level !== query.level) return;
+      const needle = query.keyword?.toLowerCase();
+      if (needle && !String(entry.message).toLowerCase().includes(needle)
+        && !JSON.stringify(entry.meta || {}).toLowerCase().includes(needle)) return;
+      if (this.loading) this._refreshNeeded = true;
+      else this.scheduleRefresh();
+    },
+    scheduleRefresh() {
+      if (this._refreshTimer) return;
+      this._refreshTimer = setTimeout(() => {
+        if (this.modalVisible && this._query) this.loadQuery(this._query);
+      }, 200);
     },
     async onClear() {
+      if (this.clearing || !api.logClear) return;
       try {
         await this.$confirm(t('log.clearConfirm'), t('log.clearTitle'), { type: 'warning' });
       } catch (_) {
         return;
       }
+      if (this.clearing) return;
+      this.clearing = true;
+      this.invalidateQuery();
       try {
-        if (api.logClear) unwrap(await api.logClear());
-        this.rows = [];
-        this.total = 0;
+        unwrap(await api.logClear());
         this.page = 1;
         this.$message.success(t('log.cleared'));
       } catch (e) {
         this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.clearing = false;
+        if (this.modalVisible) await this.load();
       }
     },
     fmtTime(ms) {

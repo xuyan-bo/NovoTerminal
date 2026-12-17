@@ -40,17 +40,16 @@ class SshMonitorManager {
     }
     const existing = this.runners.get(sessionId);
     if (existing) {
-      if (existing.platform) {
-        if (requestedMs && requestedMs !== existing.intervalMs) {
-          existing.intervalMs = requestedMs;
-          this.resetTimer(sessionId, existing);
-        }
-        return { ok: true, supported: existing.supported !== false, platform: existing.platform, meta: existing.meta, snapshot: existing.lastSnapshot, intervalSec: Math.round(existing.intervalMs / 1000) };
+      // 平台探测结束后仍在等首帧，此时改间隔只更新启动参数。
+      if (existing.pending) {
+        if (requestedMs) existing.intervalMs = requestedMs;
+        return existing.pending;
       }
-      // A probe is still running; join it instead of launching a second one.
-      // 探测期间的间隔修改也要落到同一个 runner：runStart 只有在 intervalMs 为空时才取采集器默认值。
-      if (requestedMs) existing.intervalMs = requestedMs;
-      return existing.pending;
+      if (requestedMs && requestedMs !== existing.intervalMs) {
+        existing.intervalMs = requestedMs;
+        this.resetTimer(sessionId, existing);
+      }
+      return { ok: true, supported: existing.supported !== false, platform: existing.platform, meta: existing.meta, snapshot: existing.lastSnapshot, intervalSec: Math.round(existing.intervalMs / 1000) };
     }
     const runner = { platform: null, meta: null, supported: false, lastSnapshot: null, timer: null, state: null, failures: 0, collector: null, stopRequested: false, intervalMs: null, shell: null, busy: false };
     if (requestedMs) runner.intervalMs = requestedMs;

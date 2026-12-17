@@ -44,6 +44,7 @@
       <transition name="mode-view">
         <ai-workspace-view
           v-if="aiOpened"
+          :key="aiLibraryRevision"
           v-show="workspaceMode === 'ai'"
           class="mode-surface"
           :inert="workspaceMode !== 'ai'"
@@ -160,6 +161,9 @@ export default {
     };
   },
   computed: {
+    aiLibraryRevision() {
+      return store.aiLibraryRevision;
+    },
     workspaceMode: {
       get() {
         return store.workspaceMode;
@@ -206,6 +210,9 @@ export default {
       this.isGroupRoute = !!g;
     };
     window.addEventListener('hashchange', this._onHash);
+    this._offAiLibrary = api.onAiEvent?.((event) => {
+      if (event?.type === 'library-changed') store.aiLibraryRevision += 1;
+    });
     // 快捷键分发挂在这个根组件上：主窗口、独立会话窗口、SFTP 面板窗口都渲染 App
     this._offShortcuts = installShortcuts(this.toggleWorkspaceMode);
     try {
@@ -281,6 +288,7 @@ export default {
     if (this._offTabState) this._offTabState();
     if (this._offTabCopy) this._offTabCopy();
     if (this._offStore) this._offStore();
+    if (this._offAiLibrary) this._offAiLibrary();
     if (this._offTheme) this._offTheme();
     if (this._offUpdate) this._offUpdate();
     if (this._offSystemTheme) this._offSystemTheme();

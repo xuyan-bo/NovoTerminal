@@ -303,12 +303,14 @@ async function probeReleases() {
  */
 async function switchDataPath(dir) {
   const fromDir = store.dataDir();
-  const existingLibrary = fs.existsSync(path.join(dir, 'novoterminal.json'));
+  const target = path.join(dir, 'novoterminal.json');
+  const existingLibrary = fs.existsSync(target) || fs.existsSync(target + '.bak');
   await store.setCustomPath(dir);
   const toDir = store.dataDir();
   const moved = { aiSessions: null, logs: null };
   const changed = path.resolve(fromDir) !== path.resolve(toDir);
   const switchedLibrary = changed && existingLibrary;
+  if (switchedLibrary) aiAssistant?.switchLibrary();
   const moving = changed && !existingLibrary;
   let migrationIncomplete = false;
   if (moving) {
@@ -1541,10 +1543,7 @@ function quitCleanup() {
   if (sshMonitor) sshMonitor.destroyAll();
   if (homeMonitor) homeMonitor.destroyAll();
   if (aiAssistant) aiAssistant.destroyAll();
-  if (editManager) {
-    editManager.destroyAll();
-    editManager.purge();
-  }
+  if (editManager) editManager.destroyAll();
   for (const tests of sshTests.values()) for (const connection of tests) connection.close();
   sshTests.clear();
   sshPrompts.destroyAll();

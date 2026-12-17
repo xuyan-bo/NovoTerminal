@@ -376,14 +376,21 @@ class LogStore {
   }
 
   clear() {
+    if (this._pendingEntries) {
+      throw Object.assign(new Error('Log files are being moved'), { code: 'LOG_CLEAR_FAILED' });
+    }
     this._forget();
-    try {
-      fs.rmSync(this.logFile, { force: true });
-    } catch (_) {}
-    for (let i = 1; i <= this.keepBackups; i++) {
+    const failures = [];
+    for (let i = 0; i <= this.keepBackups; i++) {
+      const file = i === 0 ? this.logFile : this.logFile + '.' + i;
       try {
-        fs.rmSync(this.logFile + '.' + i, { force: true });
-      } catch (_) {}
+        fs.rmSync(file, { force: true });
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length) {
+      throw Object.assign(new AggregateError(failures, 'Some log files could not be removed'), { code: 'LOG_CLEAR_FAILED' });
     }
     return { ok: true };
   }

@@ -147,28 +147,28 @@ class AiSessionStore {
     this.log = log;
   }
 
-  root() {
-    return path.join(this.store.dataDir(), ROOT_DIR);
+  root(dataDir = this.store.library?.dataDir ?? this.store.dataDir()) {
+    return path.join(dataDir, ROOT_DIR);
   }
 
   /** 归属目录；非法 assetId / protocol 直接拒绝，避免拼出越界路径。 */
-  dirOf(assetId, protocol) {
+  dirOf(assetId, protocol, dataDir) {
     if (typeof assetId !== 'string' || !ASSET_KEY.test(assetId)) throw this.error('AI_REQUEST', 'invalid assetId');
     if (typeof protocol !== 'string' || !PROTOCOL_KEY.test(protocol)) throw this.error('AI_REQUEST', 'invalid protocol');
-    return path.join(this.root(), assetId + '--' + protocol);
+    return path.join(this.root(dataDir), assetId + '--' + protocol);
   }
 
-  fileOf(assetId, protocol, id) {
+  fileOf(assetId, protocol, id, dataDir) {
     if (typeof id !== 'string' || !SESSION_KEY.test(id)) throw this.error('AI_REQUEST', 'invalid session id');
-    return path.join(this.dirOf(assetId, protocol), id + '.json');
+    return path.join(this.dirOf(assetId, protocol, dataDir), id + '.json');
   }
 
   error(code, message) {
     return Object.assign(new Error(message), { code });
   }
 
-  async list(assetId, protocol) {
-    const dir = this.dirOf(assetId, protocol);
+  async list(assetId, protocol, dataDir) {
+    const dir = this.dirOf(assetId, protocol, dataDir);
     let names;
     try {
       names = await fsp.readdir(dir);
@@ -218,8 +218,8 @@ class AiSessionStore {
   }
 
   /** 新建或覆盖一条会话记录；createdAt 由已有记录保留，返回摘要给渲染端直接上列表。 */
-  write(record) {
-    const file = this.fileOf(record.assetId, record.protocol, record.id);
+  write(record, dataDir) {
+    const file = this.fileOf(record.assetId, record.protocol, record.id, dataDir);
     const prev = this._readFile(file);
     const context = record.context && Array.isArray(record.context.messages) ? normalizeContext(record.context) : null;
     // touch=false 表示「内容没变、只换了标题」的写回（AI 自动命名）：沿用原来的 updatedAt，
@@ -371,6 +371,7 @@ class AiSessionStore {
    * days 按本地日历日聚合、只保留最近 60 天，供组件画趋势。旧版会话的 turn 没有模型字段，归入 unknown。
    */
   async usageStats({ sinceMs = 0 } = {}) {
+    const dataDir = this.store.library?.dataDir ?? this.store.dataDir();
     const DAY = 86400000;
     const oldest = Date.now() - 60 * DAY;
     const buckets = new Map();
@@ -380,7 +381,7 @@ class AiSessionStore {
     const unknown = { turns: 0, promptTokens: 0, completionTokens: 0, tools: 0, ms: 0 };
     let names;
     try {
-      names = await fsp.readdir(this.root());
+      names = await fsp.readdir(this.root(dataDir));
     } catch (_) {
       return { sessions: 0, unknown: { turns: 0, promptTokens: 0, completionTokens: 0, tools: 0, ms: 0 }, models: [], days: [] };
     }
@@ -391,7 +392,7 @@ class AiSessionStore {
       const protocol = name.slice(sep + 2);
       let summaries;
       try {
-        summaries = await this.list(assetId, protocol);
+        summaries = await this.list(assetId, protocol, dataDir);
       } catch (_) {
         continue;
       }
@@ -399,7 +400,7 @@ class AiSessionStore {
         if (sinceMs && (sum.updatedAt || 0) < sinceMs) continue;
         let rec;
         try {
-          rec = await this._readFileAsync(this.fileOf(assetId, protocol, sum.id), true);
+          rec = await this._readFileAsync(this.fileOf(assetId, protocol, sum.id, dataDir), true);
         } catch (_) {
           continue;
         }

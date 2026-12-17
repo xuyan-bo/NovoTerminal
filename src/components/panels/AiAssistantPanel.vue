@@ -1283,6 +1283,7 @@ export default {
     this._workspaceReconnectAvailable = new Set();
     this._workspaceTouched = false;
     this._draftTimer = null;
+    this._aiLibraryRevision = store.aiLibraryRevision;
     this._flushDraft = () => this.flushDraft();
     // 正在发给主进程、还没被接手的提问：切走再切回时用它补视图，主进程落盘后作废
     // 按会话身份存放：并行会话可能同时卡在建连间隙里，单槽会让先发的那条提问再也补不回来
@@ -1346,7 +1347,8 @@ export default {
   },
   beforeUnmount() {
     window.removeEventListener('beforeunload', this._flushDraft);
-    this.flushDraft();
+    if (this._aiLibraryRevision === store.aiLibraryRevision) this.flushDraft();
+    else clearTimeout(this._draftTimer);
     this._disposed = true;
     if (this._railRaf) {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._railRaf);
@@ -2973,7 +2975,7 @@ export default {
       try {
         // 默认「全部资产」范围在这里就地建连（异步）：通道就绪后才把会话 id 清单递给主进程
         const targets = await this.turnTargets();
-        if (this._disposed || this._pendingSends[convId]?.id !== id) return;
+        if (this._disposed || this._aiLibraryRevision !== store.aiLibraryRevision || this._pendingSends[convId]?.id !== id) return;
         this._pendingSends[convId].dispatched = true;
         unwrap(await api.aiSend({ ...req, targets }));
         bubble.accepted = true;
@@ -3338,7 +3340,7 @@ export default {
     },
 
     async persistDraft(draft, convId = this.convKey) {
-      if (!this.workspace || !api.aiWorkspaceDraft) return;
+      if (!this.workspace || !api.aiWorkspaceDraft || this._aiLibraryRevision !== store.aiLibraryRevision) return;
       this._workspaceTouched = true;
       const active = convId === this.convKey;
       if (active) {

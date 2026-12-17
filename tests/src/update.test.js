@@ -1,0 +1,37 @@
+import { expect, it, vi } from 'vitest';
+import { api, bindUpdateEvents, checkForUpdates, downloadUpdate, installUpdate, store } from '../../src/store';
+
+vi.mock('../../src/api', () => ({
+  api: { checkUpdate: vi.fn(), downloadUpdate: vi.fn(), installUpdate: vi.fn(), onUpdateEvent: vi.fn() },
+  unwrap: (value) => value,
+}));
+
+it('检查到不同版本时重置旧安装状态，并忽略旧下载的晚到事件和回包', async () => {
+  const pending = Promise.withResolvers();
+  api.onUpdateEvent.mockReturnValue(() => {});
+  api.checkUpdate
+    .mockResolvedValueOnce({ hasUpdate: true, latest: 'v2.0.0', version: '2.0.0' })
+    .mockResolvedValueOnce({ hasUpdate: true, latest: 'v3.0.0', version: '3.0.0' });
+  api.downloadUpdate.mockReturnValueOnce(pending.promise);
+  api.installUpdate.mockResolvedValue({ ok: true });
+  bindUpdateEvents();
+  const [[receive]] = api.onUpdateEvent.mock.calls;
+
+  await checkForUpdates();
+  const downloading = downloadUpdate();
+  receive({ type: 'start', version: '2.0.0' });
+  await checkForUpdates();
+  receive({ type: 'progress', version: '2.0.0', percent: 99 });
+  receive({ type: 'downloaded', version: '2.0.0' });
+  pending.resolve({ version: '2.0.0', state: 'downloaded', file: 'old.exe' });
+  await downloading;
+  expect(store.updateJob).toMatchObject({ state: 'idle', version: '3.0.0' });
+  await installUpdate();
+  expect(api.installUpdate).not.toHaveBeenCalled();
+
+  api.downloadUpdate.mockResolvedValueOnce({ version: '3.0.0', state: 'downloaded', file: 'new.exe' });
+  await downloadUpdate();
+  expect(api.downloadUpdate.mock.calls).toEqual([['2.0.0'], ['3.0.0']]);
+  await installUpdate();
+  expect(api.installUpdate).toHaveBeenCalledExactlyOnceWith('3.0.0');
+});

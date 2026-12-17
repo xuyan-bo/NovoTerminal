@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { LogStore } = require('../../../electron/logs/logStore');
-const { migrateSideData } = require('../../../electron/store/dataMigration');
+const { migrateSideData, validateDataMove } = require('../../../electron/store/dataMigration');
 let root;
 let fromDir;
 let toDir;
@@ -23,6 +23,23 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it.each(['ai-sessions', 'ai-uploads', 'backgrounds', 'logs'])('附带目录 %s 下的目标不会遗失新库文件', async (side) => {
+  toDir = path.join(fromDir, side, 'new-library');
+  fs.mkdirSync(toDir, { recursive: true });
+  const libraryFile = path.join(toDir, 'novoterminal.json');
+  fs.writeFileSync(libraryFile, 'fixture library');
+  expect(() => validateDataMove(fromDir, toDir)).toThrow(/overlaps/);
+  await expect(migrateSideData({ fromDir, toDir, logStore })).rejects.toMatchObject({ code: 'STORE_PATH_OVERLAP' });
+  expect(fs.readFileSync(libraryFile, 'utf8')).toBe('fixture library');
+});
+
+it('普通子目录仍可作为迁移目标，目录别名仍会识别为重叠', () => {
+  expect(validateDataMove(fromDir, path.join(fromDir, 'ordinary', 'library'))).toBe(true);
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(fromDir, alias, 'junction');
+  expect(() => validateDataMove(fromDir, path.join(alias, 'ai-sessions', 'new-library'))).toThrow(/overlaps/);
 });
 
 it('迁移期间写入的日志在复制完成后按顺序落到新目录', async () => {
@@ -43,7 +60,7 @@ it('迁移期间写入的日志在复制完成后按顺序落到新目录', asyn
 it('目标日志在检查后出现时保留它和迁移失败的源日志', async () => {
   const copyFile = fs.promises.copyFile;
   vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce((from, to, flags) => {
-    fs.writeFileSync(to, '{"time":1,"message":"existing destination entry"}\n');
+    fs.writeFileSync(path.join(toDir, 'logs', 'app.log'), '{"time":1,"message":"existing destination entry"}\n');
     return copyFile(from, to, flags);
   });
 
@@ -51,6 +68,41 @@ it('目标日志在检查后出现时保留它和迁移失败的源日志', asyn
   expect(result.errors).toEqual([expect.objectContaining({ file: 'app.log' })]);
   expect(fs.readFileSync(path.join(fromDir, 'logs', 'app.log'), 'utf8')).toContain('old entry');
   expect(logStore.list().entries.map((record) => record.message)).toContain('existing destination entry');
+});
+
+it.each([false, true])('迁移期间保存的新会话内容不会被覆盖或删除（发布后写入 %s）', async (afterPublish) => {
+  const relative = path.join('ai-sessions', 'a-workspace--workspace', 'ais-fixture.json');
+  const source = path.join(fromDir, relative);
+  const destination = path.join(toDir, relative);
+  const link = fs.promises.link;
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, 'original question');
+  vi.spyOn(fs.promises, 'link').mockImplementation(async (staged, target) => {
+    if (target !== destination) return link(staged, target);
+    if (afterPublish) await link(staged, target);
+    const updated = target + '.new';
+    fs.writeFileSync(updated, 'original question and new answer');
+    fs.renameSync(updated, target);
+    if (!afterPublish) return link(staged, target);
+  });
+
+  const result = await migrateSideData({ fromDir, toDir, logStore });
+  expect(fs.readFileSync(destination, 'utf8')).toBe('original question and new answer');
+  expect(fs.existsSync(source)).toBe(!afterPublish);
+  expect(result.aiSessions.skipped).toBe(afterPublish ? 0 : 1);
+  expect(fs.readdirSync(path.dirname(destination))).toEqual(['ais-fixture.json']);
+});
+
+it('不支持硬链接的目标目录仍能独占写入已校验的副本', async () => {
+  const relative = path.join('ai-sessions', 'a-workspace--workspace', 'ais-fixture.json');
+  const source = path.join(fromDir, relative);
+  fs.mkdirSync(path.dirname(source), { recursive: true });
+  fs.writeFileSync(source, 'original question');
+  vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('hard links unsupported'), { code: 'ENOTSUP' }));
+  const result = await migrateSideData({ fromDir, toDir, logStore });
+  expect(result.errors).toEqual([]);
+  expect(fs.readFileSync(path.join(toDir, relative), 'utf8')).toBe('original question');
+  expect(fs.existsSync(source)).toBe(false);
 });
 
 it('日志搬运中途失败时仍写出待落盘日志', async () => {

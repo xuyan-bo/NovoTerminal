@@ -5,11 +5,13 @@ import path from 'node:path';
 import Module from 'node:module';
 
 let tmp;
+const pickDataDir = vi.fn();
 const origLoad = Module._load;
 Module._load = function (request) {
   if (request === 'electron') {
     return {
       app: { getPath: () => tmp, isPackaged: false },
+      dialog: { showOpenDialog: pickDataDir },
       safeStorage: {
         isAsyncEncryptionAvailable: async () => true,
         encryptStringAsync: async (s) => Buffer.from(s),
@@ -64,11 +66,55 @@ describe('备份包加解密封装', () => {
     expect(entries.find((e) => e.name === 'credentials.json').data.toString()).toContain('s3cret');
   });
 
-  it('导入含设置的备份后同步系统自启，单独导入资产时不修改系统登录项', async () => {
+  it('排队还原期间切库时拒绝导入，两个库都不会收到备份内容', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const original = store.dataDir();
+    const target = path.join(tmp, 'other-library');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'novoterminal.json'), JSON.stringify({ settings: { lang: 'zh' } }));
+    const queued = Promise.withResolvers();
+    const writing = store.runWrite(() => queued.promise);
+    const switched = store.setCustomPath(target);
+    const importing = backup.restoreBackup({ store, entries: [
+      { name: 'settings.json', data: Buffer.from('{"lang":"en"}') },
+      { name: 'ai-sessions/machine/session.json', data: Buffer.from('{}') },
+    ] });
+    const rejected = expect(importing).rejects.toMatchObject({ code: 'BACKUP_LIBRARY_CHANGED' });
+    queued.resolve();
+    await Promise.all([writing, switched, rejected]);
+    expect(store.getSettings().lang).toBe('zh');
+    for (const dir of [original, target]) {
+      expect(fs.existsSync(path.join(dir, 'ai-sessions', 'machine', 'session.json'))).toBe(false);
+    }
+  });
+
+  it('先执行的还原写完设置和会话后，才允许下一次切换库', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const original = store.dataDir();
+    const target = path.join(tmp, 'other-library');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'novoterminal.json'), JSON.stringify({ settings: { lang: 'zh' } }));
+    const importing = backup.restoreBackup({ store, entries: [
+      { name: 'settings.json', data: Buffer.from('{"lang":"zh","zoom":125}') },
+      { name: 'ai-sessions/machine/session.json', data: Buffer.from('{}') },
+    ] });
+    const switched = store.setCustomPath(target);
+    await Promise.all([importing, switched]);
+    expect(store.getSettings().zoom).toBe(100);
+    expect(fs.existsSync(path.join(original, 'ai-sessions', 'machine', 'session.json'))).toBe(true);
+    expect(fs.existsSync(path.join(target, 'ai-sessions'))).toBe(false);
+    await store.setCustomPath(original);
+    expect(store.getSettings().zoom).toBe(125);
+  });
+
+  it('备份导入和切换已有库都同步运行态，单独导入资产时不修改系统登录项', async () => {
     const load = Module._load;
+    const applyProxy = vi.fn(async () => {});
     Module._load = function (request) {
       if (request === '../auth/systemAuth') return { verifySystemAuth: async () => ({ ok: true }) };
-      if (request === '../proxy') return { applyProxy: async () => {} };
+      if (request === '../proxy') return { applyProxy };
       return load.apply(this, arguments);
     };
     let registerStoreIpc;
@@ -90,20 +136,35 @@ describe('备份包加解密封装', () => {
 
     const handlers = new Map();
     const applyAutoLaunch = vi.fn();
+    const applyZoom = vi.fn();
+    const setTotalBytes = vi.fn();
+    const rebuildTrayMenu = vi.fn();
+    const publishTheme = vi.fn();
+    const send = vi.fn();
+    const target = path.join(tmp, 'other-library');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'novoterminal.json'), JSON.stringify({
+      settings: { zoom: 140, autoLaunch: false, logTotalMb: 40, network: { proxyMode: 'none' } },
+    }));
     registerStoreIpc({
       handle: (name, handler) => handlers.set(name, handler),
       store,
       logger: { info() {}, warn() {} },
       isMainWindow: () => true,
       mainWindowHwnd: () => 0,
-      logStore: { setTotalBytes() {} },
+      logStore: { setTotalBytes },
       clampedLogTotalMb: (value) => value,
       MB: 1024 * 1024,
-      applyZoom() {},
+      applyZoom,
       applyAutoLaunch,
-      rebuildTrayMenu() {},
-      publishTheme() {},
-      send() {},
+      rebuildTrayMenu,
+      publishTheme,
+      send,
+      liveState: { win: {} },
+      switchDataPath: async (dir) => {
+        await store.setCustomPath(dir);
+        return { switchedLibrary: true };
+      },
     });
 
     const importBackup = (data) => handlers.get('backup:import')({ isDestroyed: () => false }, { data, password });
@@ -115,6 +176,18 @@ describe('备份包加解密封装', () => {
     expect(applyAutoLaunch).toHaveBeenNthCalledWith(2, true);
     await expect(importBackup(assets)).resolves.toMatchObject({ ok: true, summary: { settings: false } });
     expect(applyAutoLaunch).toHaveBeenCalledTimes(2);
+
+    const previousNetwork = store.getSettings().network;
+    pickDataDir.mockResolvedValueOnce({ canceled: false, filePaths: [target] });
+    await expect(handlers.get('app:browse-data-path')({})).resolves.toEqual({ switchedLibrary: true });
+    expect(store.getSettings().zoom).toBe(140);
+    expect(applyZoom).toHaveBeenCalledTimes(4);
+    expect(setTotalBytes).toHaveBeenLastCalledWith(40 * 1024 * 1024);
+    expect(applyAutoLaunch).toHaveBeenNthCalledWith(3, false);
+    expect(applyProxy).toHaveBeenLastCalledWith({ proxyMode: 'none' }, previousNetwork);
+    expect(rebuildTrayMenu).toHaveBeenCalledTimes(4);
+    expect(publishTheme).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenLastCalledWith('store:changed', { reason: 'library-switch' });
   });
 
   it('错误口令与被篡改的字节流都被拒绝', async () => {

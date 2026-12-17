@@ -3,6 +3,7 @@ const path = require('path');
 const { app, safeStorage } = require('electron');
 const { AI_DEFAULTS, normalize: normalizeAi } = require('../ai/aiSettings');
 const { normalizeNetwork } = require('../proxy');
+const { validateDataMove } = require('./dataMigration');
 
 const CIPHER_PREFIX = 'novoterminal1:';
 
@@ -362,6 +363,7 @@ class AssetStore {
     this.log = log || null;
     this.file = this.resolveActiveFile();
     this.backupFile = this.file + '.bak';
+    this.library = { dataDir: this.dataDir() };
     this.data = defaultData();
     this.archiveBeforeOverwrite = false;
     this.recoveredFromBackup = false;
@@ -371,15 +373,17 @@ class AssetStore {
       'init', 'setCustomPath', 'flushPersist', 'createGroup', 'updateGroup', 'reorderGroups', 'reorderAsset',
       'deleteGroup', 'createAsset', 'updateAsset', 'deleteAsset', 'rememberMethodAuth', 'createCredential',
       'updateCredential', 'deleteCredential', 'reorderCredential', 'pushRecent', 'removeRecent', 'updateSettings',
-      'restoreData', 'importGroups', 'importCredentials',
+      'importGroups', 'importCredentials',
     ]) {
       const run = this[method].bind(this);
-      this[method] = (...args) => {
-        const operation = this.writeTail.then(() => run(...args));
-        this.writeTail = operation.catch(() => {});
-        return operation;
-      };
+      this[method] = (...args) => this.runWrite(() => run(...args));
     }
+  }
+
+  runWrite(run) {
+    const operation = this.writeTail.then(run);
+    this.writeTail = operation.catch(() => {});
+    return operation;
   }
 
   async init() {
@@ -395,7 +399,7 @@ class AssetStore {
       return defaultFile;
     }
     const target = dir && path.join(dir, 'novoterminal.json');
-    return target && target !== defaultFile && fs.existsSync(target) ? target : defaultFile;
+    return target && target !== defaultFile && (fs.existsSync(target) || fs.existsSync(target + '.bak')) ? target : defaultFile;
   }
 
   writePointer() {
@@ -420,14 +424,16 @@ class AssetStore {
     if (!dir) return this.file;
     const target = path.join(dir, 'novoterminal.json');
     if (target === this.file) return this.file;
+    const existing = fs.existsSync(target) || fs.existsSync(target + '.bak');
+    if (!existing && !validateDataMove(this.dataDir(), dir)) return this.file;
     await this.persistPending();
     const { file, backupFile, recoveredFromBackup, archiveBeforeOverwrite, data } = this;
     let created = false;
     try {
       this.file = target;
       this.backupFile = target + '.bak';
-      if (fs.existsSync(target)) {
-        await this.load();
+      if (existing) {
+        await this.load({ strict: true });
       } else {
         this.recoveredFromBackup = false;
         this.archiveBeforeOverwrite = false;
@@ -443,6 +449,8 @@ class AssetStore {
       }
       throw error;
     }
+    if (existing) this.library = { dataDir: this.dataDir() };
+    else this.library.dataDir = this.dataDir();
     return this.file;
   }
 
@@ -473,12 +481,12 @@ class AssetStore {
     return removed;
   }
 
-  async load() {
+  async load({ strict = false } = {}) {
     this.recoveredFromBackup = false;
     this.archiveBeforeOverwrite = false;
     let reEncrypt = false;
     try {
-      if (!fs.existsSync(this.file)) {
+      if (!strict && !fs.existsSync(this.file) && !fs.existsSync(this.backupFile)) {
         this.data = defaultData();
         // 首次建库时若加密不可用会抛错：不能因落盘失败拦死启动，日志记录后以内存默认值继续
         try {
@@ -520,6 +528,10 @@ class AssetStore {
         }
       } catch (_) {}
       if (!recovered) {
+        if (strict) {
+          this.logEvent('warn', 'data library switch rejected: unreadable', { file: this.file, code: e.code });
+          throw Object.assign(new Error('The selected library and its backup could not be read', { cause: e }), { code: 'STORE_UNREADABLE' });
+        }
         this.data = defaultData();
         // 主库与备份都读不出来：磁盘上那份可能是唯一还有救的密文，落盘前先留档再覆盖
         this.archiveBeforeOverwrite = true;
@@ -637,9 +649,9 @@ class AssetStore {
     }
   }
 
-  async persist() {
+  async persist(data = this.data) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const json = JSON.stringify(this.data, null, 2);
+    const json = JSON.stringify(data, null, 2);
     // 先加密再落盘：加密失败时这一步就抛，下面不会碰任何文件
     const enc = await this.encrypt(json);
     if (this.archiveBeforeOverwrite) this.archiveUnreadableFiles();
@@ -647,36 +659,37 @@ class AssetStore {
     try {
       fs.writeFileSync(tmp, CIPHER_PREFIX + enc.toString('base64'), 'utf8');
       // 两阶段写：主库要么是上一版完整密文、要么是这一版，不会留半截；备份因此永远是好的
-      if (!this.recoveredFromBackup && fs.existsSync(this.file)) {
+      if (!this.archiveBeforeOverwrite && !this.recoveredFromBackup && fs.existsSync(this.file)) {
         fs.copyFileSync(this.file, this.backupFile + '.tmp');
         fs.renameSync(this.backupFile + '.tmp', this.backupFile);
       }
       fs.renameSync(tmp, this.file);
       this.recoveredFromBackup = false;
+      this.archiveBeforeOverwrite = false;
     } catch (e) {
       try {
         fs.rmSync(tmp, { force: true });
         fs.rmSync(this.backupFile + '.tmp', { force: true });
       } catch (_) {}
       throw e;
-    } finally {
-      this.archiveBeforeOverwrite = false;
     }
   }
 
   /** 把读不出来的库文件留档（含备份），覆盖写之前保住磁盘上原有的密文 */
   archiveUnreadableFiles() {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '');
-    const kept = [];
-    for (const p of [this.file, this.backupFile]) {
-      try {
-        if (!fs.existsSync(p)) continue;
-        const dest = `${p}.unreadable-${stamp}`;
-        fs.renameSync(p, dest);
-        kept.push(path.basename(dest));
-      } catch (_) {}
+    let archive;
+    try {
+      archive = fs.mkdtempSync(path.join(this.dataDir(), 'unreadable-'));
+      for (const p of [this.file, this.backupFile]) {
+        if (fs.lstatSync(p, { throwIfNoEntry: false })) {
+          fs.copyFileSync(p, path.join(archive, path.basename(p)), fs.constants.COPYFILE_EXCL);
+        }
+      }
+    } catch (error) {
+      this.logEvent('error', 'asset store archive failed', { directory: archive, code: error.code });
+      throw Object.assign(new Error('Could not archive the unreadable library', { cause: error }), { code: 'STORE_ARCHIVE_FAILED' });
     }
-    this.logEvent('error', 'asset store archived before overwrite', { files: kept.join(', ') });
+    this.logEvent('info', 'asset store archived before overwrite', { directory: archive });
   }
 
   snapshot() {
@@ -908,8 +921,7 @@ class AssetStore {
         )
       );
     }
-    this.data.groups = this.data.groups.filter((x) => x.id !== gid);
-    await this.persist();
+    await this.replaceData({ ...this.data, groups: this.data.groups.filter((x) => x.id !== gid) });
     this.logEvent('info', 'group deleted', { gid, name: g.name });
     return this.snapshot();
   }
@@ -980,9 +992,11 @@ class AssetStore {
   async deleteAsset(aid) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
-    hit.group.nodes = hit.group.nodes.filter((n) => n.id !== aid);
-    this.data.recent = (this.data.recent || []).filter((r) => r.id !== aid);
-    await this.persist();
+    const groups = this.data.groups.map((group) => group === hit.group
+      ? { ...group, nodes: group.nodes.filter((n) => n.id !== aid) }
+      : group);
+    const recent = (this.data.recent || []).filter((r) => r.id !== aid);
+    await this.replaceData({ ...this.data, groups, recent });
     this.logEvent('info', 'asset deleted', { assetId: aid, gid: hit.group.id, name: hit.asset.name });
     return this.snapshot();
   }
@@ -1152,8 +1166,7 @@ class AssetStore {
         { code: 'CREDENTIAL_IN_USE', refs }
       );
     }
-    this.data.credentials = this.data.credentials.filter((c) => c !== current);
-    await this.persist();
+    await this.replaceData({ ...this.data, credentials: this.data.credentials.filter((c) => c !== current) });
     this.logEvent('info', 'credential deleted', { credentialId: cid, name: current.name });
     return this.snapshot();
   }
@@ -1229,22 +1242,19 @@ class AssetStore {
   }
 
   /** 存储位置不在这里改：换路径必须走主进程的 switchDataPath，它同时搬日志与 AI 会话目录 */
-  async updateSettings(patch) {
-    await this.replaceData({ ...this.data, settings: { ...this.data.settings, ...patch } });
+  async updateSettings(patch, expectedLibrary) {
+    if (expectedLibrary && this.library !== expectedLibrary) return null;
+    const changes = typeof patch === 'function' ? patch(this.snapshot().settings) : patch;
+    await this.replaceData({ ...this.data, settings: { ...this.data.settings, ...changes } });
     return this.snapshot().settings;
   }
 
   async replaceData(data) {
-    const previous = this.data;
+    await this.persist(data);
     this.data = data;
-    try {
-      await this.persist();
-    } catch (error) {
-      this.data = previous;
-      throw error;
-    }
   }
 
+  /** 备份还原在同一个 runWrite 中写入会话文件与库文件。 */
   async restoreData({ settings, assets, credentials }) {
     const data = { ...this.data, settings: { ...this.data.settings, ...settings } };
     if (assets !== null) {

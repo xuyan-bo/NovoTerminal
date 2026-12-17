@@ -621,13 +621,19 @@ export default {
     },
 
     // Local → remote clipboard (CLIPRDR init/update).
-    async _syncLocalToRemote() {
+    async _syncLocalToRemote(force = true) {
       const session = this.session;
-      if (!session || !this._clipboardEnabled) return;
+      const version = this._connectVersion;
+      if (!session || !this._clipboardEnabled || !this._canClipboard()) return;
       try {
         const text = await api.clipboardReadText();
+        if (this.session !== session || this._connectVersion !== version
+          || !this._clipboardEnabled || !this._canClipboard()) return;
+        const cur = typeof text === 'string' ? text : '';
+        if (!force && (!cur || cur === this._lastClipText)) return;
         const data = new ClipboardData();
-        if (typeof text === 'string' && text) data.addText('text/plain', text);
+        if (cur) data.addText('text/plain', cur);
+        this._lastClipText = cur;
         await session.onClipboardPaste(data);
       } catch (_) {}
     },
@@ -639,10 +645,7 @@ export default {
       this._stopClipPoll();
       // Reset baseline so the first host change after connect is always pushed.
       this._lastClipText = '';
-      this._clipPollTimer = setInterval(() => {
-        if (!this._clipboardEnabled || !this._canClipboard()) return;
-        this._pollClipboardPush();
-      }, 900);
+      this._clipPollTimer = setInterval(() => this._syncLocalToRemote(false), 900);
     },
 
     _stopClipPoll() {
@@ -650,20 +653,6 @@ export default {
         clearInterval(this._clipPollTimer);
         this._clipPollTimer = null;
       }
-    },
-
-    async _pollClipboardPush() {
-      try {
-        const text = await api.clipboardReadText();
-        const cur = typeof text === 'string' ? text : '';
-        if (!cur || cur === (this._lastClipText || '')) return;
-        this._lastClipText = cur;
-        const session = this.session;
-        if (!session) return;
-        const data = new ClipboardData();
-        data.addText('text/plain', cur);
-        await session.onClipboardPaste(data);
-      } catch (_) {}
     },
 
     _applyScale() {

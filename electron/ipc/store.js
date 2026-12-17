@@ -18,6 +18,18 @@ module.exports = function registerStoreIpc(ctx) {
     isPrivateKeyFileText, applyZoom, applyAutoLaunch, rebuildTrayMenu, publishTheme, switchDataPath,
     liveState, MB,
   } = ctx;
+  async function applyLibrarySettings({ reason, syncAutoLaunch, previousNetwork }) {
+    const settings = store.getSettings();
+    logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
+    applyZoom();
+    if (syncAutoLaunch) applyAutoLaunch(settings.autoLaunch);
+    await applyProxy(settings.network, previousNetwork).catch((e) => {
+      logger.warn('settings', 'proxy apply failed after loading settings', { reason, code: e.code, message: e.message });
+    });
+    rebuildTrayMenu();
+    publishTheme();
+    send('store:changed', { reason });
+  }
   /** 备份密码长度边界由 backup 模块定义，两端共用同一组常量与错误码 */
   function checkBackupPassword(password) {
     const pw = typeof password === 'string' ? password : '';
@@ -225,6 +237,7 @@ module.exports = function registerStoreIpc(ctx) {
 
   handle('backup:import', async (sender, payload) => {
     const password = checkBackupPassword(payload && payload.password);
+    const expectedDir = store.dataDir();
     await authorizeBackup(sender, true);
     let parsed;
     try {
@@ -233,19 +246,8 @@ module.exports = function registerStoreIpc(ctx) {
       logger.warn('backup', 'backup open failed', { code: e.code, message: e.message });
       throw e;
     }
-    const summary = await restoreBackup({ store, entries: parsed.entries });
-    const settings = store.getSettings();
-    logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
-    applyZoom();
-    if (summary.settings) applyAutoLaunch(settings.autoLaunch);
-    // 备份里带着代理配置：还原后同样要重设出口，否则新配置要等下次重启才生效
-    await applyProxy(settings.network).catch((e) => {
-      logger.warn('settings', 'proxy apply failed after restore', { code: e.code, message: e.message });
-    });
-    rebuildTrayMenu();
-    // 备份里带着主题，导入后已打开的窗口也要跟着换
-    publishTheme();
-    send('store:changed', { reason: 'backup-import' });
+    const summary = await restoreBackup({ store, entries: parsed.entries, expectedDir });
+    await applyLibrarySettings({ reason: 'backup-import', syncAutoLaunch: summary.settings });
     logger.info('backup', 'backup imported', {
       categories: (parsed.manifest && parsed.manifest.categories) || [],
       settings: summary.settings,
@@ -308,7 +310,12 @@ module.exports = function registerStoreIpc(ctx) {
         title: en ? 'Select application data path' : '选择应用数据存储路径',
       });
       if (r.canceled || !r.filePaths[0]) return null;
-      return await switchDataPath(r.filePaths[0]);
+      const previousNetwork = store.getSettings().network;
+      const result = await switchDataPath(r.filePaths[0]);
+      if (result.switchedLibrary) {
+        await applyLibrarySettings({ reason: 'library-switch', syncAutoLaunch: true, previousNetwork });
+      }
+      return result;
     } finally {
       browsingDataPath = false;
     }

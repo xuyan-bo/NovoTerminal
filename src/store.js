@@ -7,6 +7,7 @@ import { DASH_DEFAULT_LAYOUT } from './lib/dashWidgets.js';
 import { normalizeLayout } from './lib/dashGrid.js';
 
 export const store = reactive({
+  aiLibraryRevision: 0,
   snapshot: { groups: [], credentials: [], recent: [], settings: { theme: 'system', lang: 'zh', dataPath: '', zoom: 100, font: 'default' } },
   activeTab: 'home',
   workspaceMode: 'traditional',
@@ -19,11 +20,11 @@ export const store = reactive({
   /** 资产树侧栏是否收起；由侧栏按钮和快捷键共同控制 */
   treeHidden: false,
   credentialDialog: false,
-  /** 更新检查结果 { current, latest, notes, url }；弹窗开关独立，关闭结果仍保留 */
+  /** 更新检查结果包含展示标签 latest 和用于下载、安装的版本号 version。 */
   update: null,
   updateDialog: false,
-  /** 下载进度：state 走 idle/downloading/downloaded/dmg-ready/error，percent 0-100 */
-  updateJob: { state: 'idle', percent: 0, transferred: 0, total: 0, version: '', file: '', message: '' },
+  /** 当前发行版的下载与安装状态。 */
+  updateJob: updateJob(),
   /** 备份弹窗模式：'' 关闭，'export' 导出，'import' 导入 */
   backupDialog: '',
   logDialog: false,
@@ -247,10 +248,15 @@ export async function refresh() {
 export async function checkForUpdates(silent = false) {
   const r = unwrap(await api.checkUpdate());
   if (r.hasUpdate && !(silent && r.ignored)) {
+    if (store.updateJob.version !== r.version) store.updateJob = updateJob(r.version);
     store.update = r;
     store.updateDialog = true;
   }
   return r;
+}
+
+function updateJob(version = '', state = 'idle') {
+  return { state, percent: 0, transferred: 0, total: 0, version, file: '', message: '' };
 }
 
 /** 记住被忽略的版本：主进程按数值比较，同版本启动时不再提示。 */
@@ -265,12 +271,13 @@ export async function ignoreUpdateVersion(version) {
 export function bindUpdateEvents() {
   if (!api.onUpdateEvent) return () => {};
   return api.onUpdateEvent((payload) => {
-    if (!payload || !payload.type) return;
+    if (!payload?.type || !payload.version || payload.version !== store.update?.version) return;
     const job = store.updateJob;
     if (payload.type === 'start') {
-      store.updateJob = { state: 'downloading', percent: 0, transferred: 0, total: payload.size || 0, version: payload.version || '', file: '', message: '' };
+      store.updateJob = { ...updateJob(payload.version, 'downloading'), total: payload.size || 0 };
       return;
     }
+    if (payload.version !== job.version) return;
     if (payload.type === 'progress') {
       job.state = 'downloading';
       job.percent = Math.max(0, Math.min(100, Number(payload.percent) || 0));
@@ -281,7 +288,6 @@ export function bindUpdateEvents() {
     if (payload.type === 'downloaded') {
       job.state = 'downloaded';
       job.percent = 100;
-      job.version = payload.version || job.version;
       return;
     }
     if (payload.type === 'dmg-ready') {
@@ -299,24 +305,35 @@ export function bindUpdateEvents() {
 
 /** 下载更新：auto 形态下完成后可直接重启安装，dmg 形态下会顺手打开安装窗口。 */
 export async function downloadUpdate() {
-  store.updateJob = { state: 'downloading', percent: 0, transferred: 0, total: 0, version: '', file: '', message: '' };
+  const version = store.update?.version;
+  if (!version) return;
+  store.updateJob = updateJob(version, 'downloading');
   try {
-    const r = unwrap(await api.downloadUpdate());
-    if (store.updateJob.state === 'downloading') store.updateJob.state = 'downloaded';
+    const r = unwrap(await api.downloadUpdate(version));
+    if (store.updateJob.version === version && store.updateJob.state === 'downloading' && r.version === version) {
+      Object.assign(store.updateJob, { state: r.state, percent: 100, file: r.file });
+    }
     return r;
   } catch (e) {
-    store.updateJob = { state: 'error', percent: 0, transferred: 0, total: 0, version: '', file: '', message: e.message || '' };
+    if (store.updateJob.version === version) {
+      store.updateJob = { ...updateJob(version, 'error'), message: connectionErrorMessage(e) };
+    }
     throw e;
   }
 }
 
 /** 安装失败（例如 AppImage 目录不可写）必须在弹窗里显示出来，不能静默 */
 export async function installUpdate() {
+  const version = store.update?.version;
+  if (!version || store.updateJob.version !== version || store.updateJob.state !== 'downloaded') return;
+  store.updateJob.state = 'starting';
   try {
-    return unwrap(await api.installUpdate());
+    return unwrap(await api.installUpdate(version));
   } catch (e) {
-    store.updateJob.state = 'error';
-    store.updateJob.message = e.message || '';
+    if (store.updateJob.version === version) {
+      store.updateJob.state = 'error';
+      store.updateJob.message = connectionErrorMessage(e);
+    }
     throw e;
   }
 }

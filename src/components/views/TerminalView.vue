@@ -123,6 +123,7 @@
           <div v-show="aiOpen" class="ssh-side-pane" :style="aiPaneStyle">
             <ai-assistant-panel
               v-if="aiEver"
+              :key="aiLibraryRevision"
               ref="aiPanel"
               :session-id="liveSessionId || ''"
               :tab-id="sessionId"
@@ -240,6 +241,9 @@ export default {
     };
   },
   computed: {
+    aiLibraryRevision() {
+      return store.aiLibraryRevision;
+    },
     /** 页签独占整个面板（布局是单一区域、未分屏）才展示按钮栏/状态与监控、AI；分屏阵列里隐藏为纯终端。 */
     solePanel() {
       const layout = store.layout;

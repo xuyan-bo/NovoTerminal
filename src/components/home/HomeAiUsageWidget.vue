@@ -152,6 +152,9 @@ export default {
       else this.stopTimer();
     },
   },
+  created() {
+    this._loadId = 0;
+  },
   mounted() {
     if (this.visible) this.startTimer();
   },
@@ -167,10 +170,13 @@ export default {
     stopTimer() {
       clearInterval(this._timer);
       this._timer = null;
+      this._loadId += 1;
     },
     async load() {
+      const loadId = ++this._loadId;
       try {
         const r = unwrap(await api.homeAiUsage({ sinceMs: this.sinceMs }));
+        if (loadId !== this._loadId) return;
         this.raw = r && r.ok !== false ? r : null;
       } catch (_) {
         // 无桥接预览：保持空态
@@ -179,6 +185,7 @@ export default {
     setRange(key) {
       if (this.range === key) return;
       this.range = key;
+      this.raw = null;
       this.load();
     },
     /** 每列是否显示日期；末尾列始终显示 */

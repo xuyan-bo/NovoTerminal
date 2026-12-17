@@ -1,8 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { createHash } = require('crypto');
 
-/** 编辑器不给退出/保存事件，只能靠轮询副本的 mtime 与大小当作保存信号。 */
+/** 编辑器不给退出/保存事件，按内容轮询本地副本。 */
 const EDIT_POLL_MS = 1000;
 const HEAD_BYTES = 8192;
 
@@ -29,9 +30,19 @@ function fail(code, message) {
   return Object.assign(new Error(message || code), { code });
 }
 
+async function fingerprint(file, signal) {
+  const before = await fs.promises.stat(file);
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file, { signal })) hash.update(chunk);
+  const after = await fs.promises.stat(file);
+  if (before.ino !== after.ino || before.dev !== after.dev || before.size !== after.size
+    || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) return null;
+  return { digest: hash.digest('hex'), size: after.size };
+}
+
 /**
  * 外部编辑器承载：本机文件直接拉起编辑器；远端文件先取回到数据存储目录下的 temp 副本，
- * 用户每次保存都复用传输队列回传原路径。副本只在回传成功后删除，其余退出路径保留到下次编辑时清扫。
+ * 用户每次保存都复用传输队列回传原路径。编辑器可能在会话结束后继续写副本，已打开的副本保留供恢复。
  */
 class EditManager {
   constructor({ store, log, sftp }) {
@@ -39,28 +50,10 @@ class EditManager {
     this.log = log;
     this.sftp = sftp;
     this.edits = new Map(); // `connId|remotePath` -> 编辑会话
-    this._seq = 0;
-    this._swept = false;
   }
 
   tempRoot() {
     return path.join(this.store.dataDir(), 'temp', 'sftp-edit');
-  }
-
-  /** 上次崩溃或断连留下的副本没有连接可回传，第一次编辑前整目录清掉。 */
-  _sweep() {
-    if (this._swept) return;
-    this._swept = true;
-    this.purge();
-  }
-
-  /** 整目录删除：编辑器可能还占着文件，失败只记日志，留给下次清扫（启动首帧与退出各一次）。 */
-  purge() {
-    try {
-      fs.rmSync(this.tempRoot(), { recursive: true, force: true });
-    } catch (e) {
-      this.log && this.log.warn('sftp', 'sftp edit temp purge failed', { message: e && e.message });
-    }
   }
 
   /** 设置里的文件编辑器：没有值、路径不存在都算无可用编辑器，交给界面提示去设置。 */
@@ -127,7 +120,10 @@ class EditManager {
       else await this._launch(existing.tempPath, cmd);
       return { ok: true, reused: true };
     }
-    const rec = { key, ownerId, connId, remotePath, uploading: false, uploadTaskId: null, timer: null };
+    const rec = {
+      key, ownerId, connId, remotePath, checking: false, uploading: false, uploadTaskId: null, timer: null,
+      abort: new AbortController(),
+    };
     this.edits.set(key, rec);
     rec.opening = this._openRemoteCopy(rec, cmd);
     try {
@@ -143,20 +139,21 @@ class EditManager {
 
   async _openRemoteCopy(rec, cmd) {
     const { key, connId, remotePath } = rec;
-    this._sweep();
+    const tempRoot = this.tempRoot();
     const st = await this.sftp.stat(connId, remotePath);
     if (!st.exists) throw fail('SFTP_EDIT_MISSING');
     if (st.isDir) throw fail('SFTP_EDIT_DIR');
     if (isBinaryHead(await this.sftp.readHead(connId, remotePath, HEAD_BYTES))) throw fail('SFTP_EDIT_BINARY');
-    const dir = path.join(this.tempRoot(), `${Date.now().toString(36)}-${(++this._seq).toString(36)}`);
+    fs.mkdirSync(tempRoot, { recursive: true });
+    const dir = fs.mkdtempSync(path.join(tempRoot, 'edit-'));
     const tempPath = path.join(dir, safeTempName(remotePath));
-    fs.mkdirSync(dir, { recursive: true });
     try {
       await this.sftp.fetchToLocal({ connId, remotePath, localPath: tempPath });
       if (this.edits.get(key) !== rec) throw fail('SFTP_CANCELED');
-      const copy = fs.statSync(tempPath);
+      const base = await fingerprint(tempPath, rec.abort.signal);
+      if (!base || this.edits.get(key) !== rec) throw fail('SFTP_CANCELED');
       rec.tempPath = tempPath;
-      rec.base = { mtimeMs: copy.mtimeMs, size: copy.size };
+      rec.base = base;
       await this._launch(tempPath, cmd);
     } catch (e) {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -168,24 +165,31 @@ class EditManager {
       this.log.info('sftp', 'sftp edit opened', { connId, remotePath, editor: cmd, size: rec.base.size });
   }
 
-  _tick(key) {
+  async _tick(key) {
     const rec = this.edits.get(key);
-    if (!rec) return;
-    if (rec.uploading) return;
-    if (rec.uploadTaskId) return this._checkUpload(rec);
-    let cur;
+    if (!rec || rec.checking || rec.uploading) return;
+    if (rec.uploadTaskId && !this._checkUpload(rec)) return;
+    rec.checking = true;
     try {
-      cur = fs.statSync(rec.tempPath);
-    } catch (_) {
-      return;
+      const cur = await fingerprint(rec.tempPath, rec.abort.signal);
+      if (this.edits.get(key) !== rec || !cur) return;
+      rec.readErrorCode = '';
+      if (cur.digest === rec.base.digest) return;
+      this._startUpload(rec, cur);
+    } catch (error) {
+      const code = error.code || 'LOCAL_READ';
+      if (code !== 'ENOENT' && this.edits.get(key) === rec && rec.readErrorCode !== code) {
+        this.log?.warn('sftp', 'sftp edit copy read failed', { connId: rec.connId, remotePath: rec.remotePath, code });
+        rec.readErrorCode = code;
+      }
+    } finally {
+      rec.checking = false;
     }
-    if (cur.mtimeMs === rec.base.mtimeMs && cur.size === rec.base.size) return;
-    this._startUpload(rec, cur);
   }
 
   async _startUpload(rec, cur) {
     rec.uploading = true;
-    rec.base = { mtimeMs: cur.mtimeMs, size: cur.size };
+    rec.base = cur;
     try {
       const { taskId } = await this.sftp.upload({
         connId: rec.connId, localPath: rec.tempPath, remotePath: rec.remotePath,
@@ -207,12 +211,12 @@ class EditManager {
 
   _checkUpload(rec) {
     const task = this.sftp.tasks.get(rec.uploadTaskId);
-    if (task && (task.status === 'queued' || task.status === 'running' || task.status === 'paused')) return;
+    if (task && (task.status === 'queued' || task.status === 'running' || task.status === 'paused')) return false;
     rec.uploadTaskId = null;
     if (!task) {
       // 任务被取消或被回收：保留副本，用户下一次保存会重新排队
       this.log && this.log.warn('sftp', 'sftp edit upload task vanished', { remotePath: rec.remotePath });
-      return;
+      return true;
     }
     if (task.status === 'done') {
       this.log &&
@@ -221,14 +225,8 @@ class EditManager {
           remotePath: rec.remotePath,
           size: task.size || 0,
         });
-      // 回传读取副本期间编辑器又写了一次：这一次的内容还没上去，得马上补一轮
-      let cur = null;
-      try {
-        cur = fs.statSync(rec.tempPath);
-      } catch (_) {}
-      if (cur && (cur.mtimeMs !== rec.base.mtimeMs || cur.size !== rec.base.size)) this._startUpload(rec, cur);
-      // 上传成功不删副本、不收尾：编辑器还开着，删掉后下一次保存就写不回去了
-      return;
+      // 当前轮询继续比对内容，回传期间发生的保存会再排一轮。
+      return true;
     }
     this.log &&
       this.log.warn('sftp', 'sftp edit upload unfinished', {
@@ -236,21 +234,24 @@ class EditManager {
         status: task.status,
         errorCode: task.errorCode || '',
       });
+    return true;
   }
 
   _stop(rec) {
+    rec.abort.abort();
     clearInterval(rec.timer);
     rec.timer = null;
     if (this.edits.get(rec.key) === rec) this.edits.delete(rec.key);
   }
 
-  /** 连接没了才放弃这条编辑会话：副本留在原地，等下次启动清扫，不当场丢掉用户改动。 */
+  /** 停止回传后记录保留的副本位置。 */
   _abandon(rec, e) {
     this._stop(rec);
     this.log &&
       this.log.warn('sftp', 'sftp edit abandoned', {
         connId: rec.connId,
         remotePath: rec.remotePath,
+        localPath: rec.tempPath,
         code: (e && e.code) || '',
         message: (e && e.message) || '',
       });
@@ -269,11 +270,14 @@ class EditManager {
   }
 
   destroyAll() {
-    [...this.edits.values()].forEach((rec) => {
-      clearInterval(rec.timer);
-      rec.timer = null;
-    });
-    this.edits.clear();
+    for (const rec of this.edits.values()) {
+      this._stop(rec);
+      if (rec.tempPath) {
+        this.log?.info('sftp', 'sftp edit copy retained on quit', {
+          connId: rec.connId, remotePath: rec.remotePath, localPath: rec.tempPath,
+        });
+      }
+    }
   }
 }
 

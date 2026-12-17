@@ -82,8 +82,8 @@ const api = {
   cycleWindow: (dir) => ipcRenderer.invoke('app:cycle-window', dir),
   zoomStep: (payload) => ipcRenderer.invoke('app:zoom-step', payload),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
-  downloadUpdate: () => ipcRenderer.invoke('update:download'),
-  installUpdate: () => ipcRenderer.invoke('update:install'),
+  downloadUpdate: (version) => ipcRenderer.invoke('update:download', version),
+  installUpdate: (version) => ipcRenderer.invoke('update:install', version),
   onUpdateEvent: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('update:event', handler);

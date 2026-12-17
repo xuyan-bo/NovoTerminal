@@ -4,6 +4,7 @@ const { WebSocketServer, WebSocket } = require('ws');
 
 // 主机黑洞（防火墙 DROP）时 TCP 连接不会失败也不会成，页签会永远停在「连接中」
 const VNC_CONNECT_TIMEOUT_MS = 15000;
+const VNC_HANDSHAKE_TIMEOUT_MS = 15000;
 
 /**
  * Lightweight WebSocket-to-TCP proxy for VNC (RFB) sessions.
@@ -25,6 +26,7 @@ class VncProxy {
     this._wsPort = 0;
     this._tcpSock = null;
     this._wsClient = null;
+    this._handshakeTimer = null;
     this._closed = false;
   }
 
@@ -61,7 +63,12 @@ class VncProxy {
     this.onState('connecting');
 
     const tcp = net.createConnection({ host: this.host, port: this.port }, () => {
+      if (this._closed) return;
       tcp.setTimeout(0);
+      this._handshakeTimer = setTimeout(() => {
+        this.onState('error', { message: 'VNC handshake timed out', code: 'VNC_TIMEOUT' });
+        cleanup('rfb-timeout');
+      }, VNC_HANDSHAKE_TIMEOUT_MS);
       this.onState('ready');
     });
     // 立刻登记引用：TCP 还没连上时 stop() 也要能销毁它，否则该远端连接会永久泄漏
@@ -85,6 +92,7 @@ class VncProxy {
     const cleanup = (origin) => {
       if (this._closed) return;
       this._closed = true;
+      this.completeHandshake();
       try { tcp.destroy(); } catch (_) {}
       try { ws.close(); } catch (_) {}
       this._tcpSock = null;
@@ -117,9 +125,15 @@ class VncProxy {
     this.onEnd('proxy-error');
   }
 
+  completeHandshake() {
+    clearTimeout(this._handshakeTimer);
+    this._handshakeTimer = null;
+  }
+
   stop() {
     if (this._closed && !this._server) return;
     this._closed = true;
+    this.completeHandshake();
     try {
       if (this._wsClient) this._wsClient.close();
     } catch (_) {}

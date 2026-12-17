@@ -367,6 +367,7 @@ class AiManager {
     if (!conv) {
       conv = {
         sessionId, convKey: convKey || '', messages: [], record: [], running: false, abort: null, approvals: new Map(), seq: 0,
+        library: this.store?.library || { dataDir: this.store?.dataDir?.() },
         turnSeq: 0, turnId: '',
         /** 进行中轮次的节点快照：流式 think/正文/tool 都要聚合在这里，供切回时还原最新进展；
          *  落盘由 record 负责，本字段仅内存、轮末/回合末清空。 */
@@ -403,6 +404,10 @@ class AiManager {
   /** 对话槽位键：工作台按会话身份分槽，其余（SSH 会话）sessionId 本身就是身份。 */
   _convSlot(sessionId, convKey) {
     return sessionId === WORKSPACE_ID && convKey ? sessionId + '|' + String(convKey) : sessionId;
+  }
+
+  isCurrentLibrary(conv) {
+    return !this.store?.library || conv.library === this.store.library;
   }
 
   /** 面板要能列出历史，就得知道这条 SSH 会话属于哪个资产；断开后靠已缓存的 meta。 */
@@ -548,6 +553,7 @@ class AiManager {
 
   /** 节点类事件都带当前回合 id 与会话身份（convKey），渲染端据此把事件路由到正确的会话视图。 */
   emitTurn(conv, payload) {
+    if (!this.isCurrentLibrary(conv)) return;
     this.emit(conv.sessionId, { turnId: conv.turnId || '', convKey: conv.convKey || '', ...payload });
     this._accumulateLive(conv, payload);
   }
@@ -754,7 +760,8 @@ class AiManager {
       // 写文件时既没有指定名也没有内存名，说明最终用的是 autoTitle 兜底：
       // 这条对话还没有「人工确认过」的名字，标记成可被 AI 自动命名。
       const fallbackTitle = !((typeof title === 'string' && title.trim()) || conv.title);
-      const ov = this.overrides.get(this._convSlot(conv.sessionId, conv.convKey)) || {};
+      const ov = this.isCurrentLibrary(conv)
+        ? this.overrides.get(this._convSlot(conv.sessionId, conv.convKey)) || {} : {};
       const summary = this.sessions.write({
         id: conv.recordId || 'ais-' + crypto.randomUUID(),
         ...conv.meta,
@@ -775,7 +782,7 @@ class AiManager {
           ratio: conv.tokenRatio,
           messages: archiveToolMessages(conv.messages),
         },
-      });
+      }, conv.library?.dataDir);
       conv.recordId = summary.id;
       conv.title = summary.title;
       // 只置 true 不置 false：后续归档带着内存里的兜底名再来，不能把它洗成「用户起的名」；
@@ -795,6 +802,7 @@ class AiManager {
    */
   async _aiTitle(conv, model) {
     if (!conv.titleAuto || conv.titlePending) return;
+    if (!this.isCurrentLibrary(conv)) return;
     // 标题只看用户问了什么：助手的回答是结论（还可能是错的结论），
     // 混进素材里标题就会变成对答案的断言（比如「报错与服务器无关」），而不是对问题的概括。
     const questions = [];
@@ -831,6 +839,7 @@ class AiManager {
         .replace(/[\s"'」』】）)。.,!?！？]+$/, '')
         .slice(0, TITLE_CHARS);
       if (!title) return;
+      if (!this.isCurrentLibrary(conv)) return;
       if (!conv.titleAuto || conv.title !== atTitle || conv.recordId !== atRecordId) return;
       conv.title = title;
       conv.titleAuto = false;
@@ -847,6 +856,7 @@ class AiManager {
   async listSessions(req) {
     const conv = this._meta(req && req.sessionId, req && req.convId);
     const sessions = this.sessions ? await this.sessions.list(conv.meta.assetId, conv.meta.protocol) : [];
+    if (!this.isCurrentLibrary(conv)) throw aiError('AI_CANCELED', 'Data library changed');
     const runningIds = [];
     const runningConvs = {};
     // 卡在审批或反问上的会话：侧栏不该继续显示「转圈」，那是等用户，不是机器在跑
@@ -1286,6 +1296,7 @@ class AiManager {
     if (!list.length) return;
     try {
       if (conv?.sessionId === WORKSPACE_ID) {
+        if (!this.isCurrentLibrary(conv)) return;
         const ov = this._override(conv.sessionId, conv.convKey);
         const permissionRules = appendRules(ov.permissionRules, list);
         this._persistOverride(conv.sessionId, conv.convKey, { permissionRules });
@@ -1295,11 +1306,15 @@ class AiManager {
         return;
       }
       if (!this.store || typeof this.store.updateSettings !== 'function') return;
-      const raw = this.store.getSettings() || {};
-      const ai = raw.ai && typeof raw.ai === 'object' ? raw.ai : {};
-      const merged = appendRules(ai.permissionRules, list);
-      await this.store.updateSettings({ ai: { ...ai, permissionRules: merged } });
-      this.log && this.log.info('ai', 'ai permission rules saved', { added: list.length, total: merged.length });
+      const saved = await this.store.updateSettings((settings) => {
+        const ai = settings.ai || {};
+        return { ai: { ...ai, permissionRules: appendRules(ai.permissionRules, list) } };
+      }, conv?.library || this.store.library);
+      if (!saved) {
+        this.log?.info('ai', 'ai permission rules skipped after library switch', { added: list.length });
+        return;
+      }
+      this.log?.info('ai', 'ai permission rules saved', { added: list.length, total: saved.ai.permissionRules.length });
     } catch (error) {
       this.log && this.log.warn('ai', 'ai permission rules save failed', { message: error.message });
     }
@@ -2116,7 +2131,7 @@ class AiManager {
       lang,
     };
     // 技能清单在每轮开始时读一次（目录 mtime 有缓存）：提示词只放 id/名称/描述三行
-    const dataDir = this.store.dataDir();
+    const dataDir = conv.library?.dataDir ?? this.store.dataDir();
     const skills = discoverSkills(dataDir);
     const listedScope = workspace ? allowedWorkspaceScope : conv.targetAssets;
     const recordId = conv.recordId;
@@ -2158,7 +2173,7 @@ class AiManager {
       loadJobs: () => conv.jobs || [],
       saveJob: (job) => saveOps('jobs', normalizeJob(job, redactToolOutput), 24),
       // 下载默认落在数据目录下，和 ai-uploads 并列；工具层只调用不回写
-      dataDir: () => this.store.dataDir(),
+      dataDir: () => conv.library?.dataDir ?? this.store.dataDir(),
       // 传输进度按 callId 回推面板：大文件只转圈不显示进度，用户分不清是在传还是卡死
       reportProgress: (info) => this.emitTurn(conv, { type: 'toolProgress', ...info }),
       // 停止按钮要能掐断正在跑的远程命令，否则命令得自己等到 commandTimeoutSec 才放手
@@ -2565,6 +2580,7 @@ class AiManager {
         const nextReq = { ...req, text: leftover.map((item) => item.text).join('\n'), attachmentIds: carriedIds, steer: true, id: '', abort: nextAbort };
         nextReq[INTERNAL_TURN] = true;
         setImmediate(() => {
+          if (this.conversations.get(slotKey) !== conv || nextAbort.signal.aborted) return;
           this.turn(nextReq).catch((error) => {
             if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) return;
             conv.running = false;
@@ -2699,12 +2715,21 @@ class AiManager {
     }
   }
 
+  switchLibrary() {
+    this.destroyAll();
+    this.deletedWorkspaceIds.clear();
+    this.send('ai:event', { type: 'library-changed' });
+  }
+
   destroyAll() {
     for (const sessionId of [...this.conversations.keys()]) this.stopSession(sessionId, 'shutdown');
     for (const shot of this.oneShots.values()) if (shot.abort) shot.abort.abort();
     this.oneShots.clear();
     this.overrides.clear();
-    for (const pending of this.pendingScreens.values()) clearTimeout(pending.timer);
+    for (const pending of this.pendingScreens.values()) {
+      clearTimeout(pending.timer);
+      pending.resolve('');
+    }
     this.pendingScreens.clear();
   }
 }

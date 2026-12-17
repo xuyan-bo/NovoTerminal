@@ -33,21 +33,23 @@ it('Windows 安装器启动失败时返回错误并保留应用，重试确认�
   try {
     const updater = loadUpdater(root, { app: { isPackaged: true, quit }, net: { fetch: async () => new Response('installer') } }, spawn);
     Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
-    const downloaded = await updater.downloadInstaller({ url: 'mock:installer', name: 'setup.exe' });
+    const version = '2.0.0';
+    updater.selectVersion(version);
+    const downloaded = await updater.downloadInstaller({ url: 'mock:installer', name: 'setup.exe' }, version);
 
-    const failed = updater.install();
+    const failed = updater.install(version);
     await new Promise(setImmediate);
     expect(quit).not.toHaveBeenCalled();
     spawn.mock.results[0].value.emit('error', Object.assign(new Error('permission denied'), { code: 'EACCES' }));
     await expect(failed).rejects.toMatchObject({ code: 'UPDATE_LAUNCH_FAILED', message: 'permission denied' });
     expect(quit).not.toHaveBeenCalled();
 
-    const retry = updater.install();
-    expect(updater.install()).toBe(retry);
+    const retry = updater.install(version);
+    expect(updater.install(version)).toBe(retry);
     const child = spawn.mock.results[1].value;
     expect(child.unref).not.toHaveBeenCalled();
     child.emit('spawn');
-    await expect(retry).resolves.toEqual(downloaded);
+    await expect(retry).resolves.toEqual({ file: downloaded.file });
     expect(child.unref).toHaveBeenCalledOnce();
     await new Promise(setImmediate);
     expect(quit).toHaveBeenCalledOnce();
@@ -63,11 +65,85 @@ it.each([{}, { 'content-length': '4' }])('用发行资产大小识别并清理�
     const updater = loadUpdater(root, { net: { fetch: async () => new Response('part', { headers }) } });
     const send = vi.fn();
     updater.configure({ send });
+    const version = '2.0.0';
+    updater.selectVersion(version);
     const asset = { url: 'mock:installer', name: 'setup.exe', size: 128 };
-    await expect(updater.downloadInstaller(asset)).rejects.toThrow('incomplete download (4/128)');
+    await expect(updater.downloadInstaller(asset, version)).rejects.toThrow('incomplete download (4/128)');
     expect(fs.readdirSync(path.join(root, 'novoterminal-update'))).toEqual([]);
     expect(send.mock.calls.some(([, event]) => event.type === 'downloaded' || event.percent === 100)).toBe(false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+it('检查到新版后拒绝启动旧安装包，只执行当前选定版本的安装包', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-updater-version-'));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const spawn = vi.fn(() => Object.assign(new EventEmitter(), { unref: vi.fn() }));
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const updater = loadUpdater(root, { app: { isPackaged: true, quit: vi.fn() }, net: { fetch: async () => new Response('installer') } }, spawn);
+    const asset = { url: 'mock:installer', name: 'setup.exe' };
+    updater.selectVersion('2.0.0');
+    const old = await updater.downloadInstaller(asset, '2.0.0');
+    updater.selectVersion('3.0.0');
+    await expect(updater.install('2.0.0')).rejects.toMatchObject({ code: 'UPDATE_VERSION_CHANGED' });
+    await expect(updater.install('3.0.0')).rejects.toMatchObject({ code: 'UPDATE_VERSION_CHANGED' });
+    expect(spawn).not.toHaveBeenCalled();
+
+    const current = await updater.downloadInstaller(asset, '3.0.0');
+    expect(current.file).not.toBe(old.file);
+    const installing = updater.install('3.0.0');
+    spawn.mock.results[0].value.emit('spawn');
+    await expect(installing).resolves.toEqual({ file: current.file });
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(current.file, [], expect.any(Object));
+    await new Promise(setImmediate);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相同', async () => {
+  const require = Module.createRequire(import.meta.url);
+  const load = Module._load;
+  let registerAppIpc;
+  try {
+    Module._load = function (name, parent, ...args) {
+      if (path.basename(parent?.filename || '') === 'app.js') {
+        if (name === 'electron') return { app: { getVersion: () => '1.0.0' }, ipcMain: { on() {} } };
+        if (name === '../auth/systemAuth') return {};
+      }
+      return load.call(this, name, parent, ...args);
+    };
+    registerAppIpc = require('../../electron/ipc/app');
+  } finally {
+    Module._load = load;
+  }
+  const handlers = new Map();
+  const best = { version: [2, 0, 0], source: 'gitee', assets: [] };
+  const asset = { name: 'setup.exe' };
+  const other = vi.fn()
+    .mockResolvedValueOnce({ version: [3, 0, 0], source: 'github', assets: [asset] })
+    .mockResolvedValueOnce({ version: best.version, source: 'github', assets: [asset] });
+  const updater = {
+    mode: () => 'auto',
+    selectVersion: vi.fn(),
+    pickInstallerAsset: (assets) => assets[0],
+    downloadInstaller: vi.fn(),
+    install: vi.fn(),
+  };
+  registerAppIpc({
+    updater, handle: (name, fn) => handlers.set(name, fn), logger: { info() {} },
+    resolveLatestRelease: async () => best, fetchGithubRelease: other,
+    parseVersion: () => [1, 0, 0], isNewerVersion: () => true,
+  });
+  const download = (version) => handlers.get('update:download')({}, version);
+  await expect(download('1.9.0')).rejects.toMatchObject({ code: 'UPDATE_VERSION_CHANGED' });
+  await expect(download('2.0.0')).rejects.toMatchObject({ code: 'UPDATE_UNAVAILABLE' });
+  expect(updater.downloadInstaller).not.toHaveBeenCalled();
+  await download('2.0.0');
+  expect(updater.downloadInstaller).toHaveBeenCalledExactlyOnceWith(asset, '2.0.0');
+  await handlers.get('update:install')({}, '2.0.0');
+  expect(updater.install).toHaveBeenCalledExactlyOnceWith('2.0.0');
 });

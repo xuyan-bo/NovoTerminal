@@ -422,8 +422,10 @@ export default {
   },
   async uploadPaths(s, localPaths, remoteDir) {
     if (!s || !s.connId) return;
+    const connId = s.connId;
     const dir = remoteDir || s.remotePath;
     for (const p of localPaths) {
+      if (s.connId !== connId) return;
       const name = p.split(/[\\/]/).pop();
       try {
         await this.startUpload(s, p, joinRemote(dir, name));
@@ -434,8 +436,10 @@ export default {
   },
   async downloadPaths(s, remotePaths, localDir) {
     if (!s || !s.connId) return;
+    const connId = s.connId;
     const dir = localDir || this.localPath;
     for (const p of remotePaths) {
+      if (s.connId !== connId) return;
       const name = p.split('/').filter(Boolean).pop();
       try {
         await this.startDownload(s, p, joinLocal(dir, name));
