@@ -1,12 +1,15 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 
 const require = createRequire(import.meta.url);
 const {
-  listDir, transfer, inspectSource, resolveTargetPath,
+  listDir, transfer, inspectSource, resolveTargetPath, openSftp,
   posixJoin, posixBase, posixDir, fmtSize,
 } = require('./aiTransfer');
 
@@ -16,6 +19,45 @@ beforeEach(() => {
 });
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('SFTP 握手超时会释放配额并销毁迟到的通道', async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new EventEmitter();
+    const callbacks = [];
+    client.sftp = (cb) => callbacks.push(cb);
+    const host = { target: { client } };
+    const attempt = expect(openSftp(host)).rejects.toMatchObject({ code: 'AI_XFER_OPEN_TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(10000);
+    await attempt;
+    const late = { end: vi.fn() };
+    callbacks[0](null, late);
+    expect(late.end).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
+    const retry = openSftp(host);
+    await vi.advanceTimersByTimeAsync(0);
+    const channel = new EventEmitter();
+    channel.end = () => channel.emit('close');
+    callbacks[1](null, channel);
+    const lease = await retry;
+    expect(lease.sftp).toBe(channel);
+    lease.release();
+    channel.end();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('SFTP 握手后的目录请求也有响应期限', async () => {
+  vi.useFakeTimers();
+  try {
+    const result = listDir({ kind: 'remote', path: '/fixture', sftp: { stat() {} } });
+    await vi.advanceTimersByTimeAsync(30000);
+    await expect(result).resolves.toMatchObject({ ok: false, text: expect.stringContaining('等待响应超时') });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 const dirEntry = (name, size = 0, mtime = 1700000000) => ({
@@ -209,7 +251,7 @@ describe('目标路径解析', () => {
 
 /**
  * 用真实文件系统扮演远端：`/opt/app` 映射到临时目录下的 opt/app。
- * 这样 fastPut / fastGet / 流式 pipe 都能真跑一遍，路径拼接与递归的 bug 跑不掉。
+ * 覆盖传输流、原子发布、路径拼接和目录递归。
  */
 function mockSftp(baseDir) {
   const map = (p) => path.join(baseDir, String(p).replace(/^\/+/, ''));
@@ -217,10 +259,11 @@ function mockSftp(baseDir) {
     stat(p, cb) {
       fs.stat(map(p), (err, st) => {
         if (err) return cb(Object.assign(new Error('No such file'), { code: 2 }));
-        cb(null, { isDirectory: () => st.isDirectory(), size: st.size, mtime: st.mtimeMs / 1000 });
+        cb(null, { isDirectory: () => st.isDirectory(), size: st.size, mtime: st.mtimeMs / 1000, mode: st.mode, uid: st.uid, gid: st.gid });
         return undefined;
       });
     },
+    lstat(p, cb) { fs.lstat(map(p), cb); },
     readdir(p, cb) {
       fs.readdir(map(p), { withFileTypes: true }, (err, ents) => {
         if (err) return cb(Object.assign(new Error('No such file'), { code: 2 }));
@@ -235,11 +278,12 @@ function mockSftp(baseDir) {
         return undefined;
       });
     },
-    mkdir(p, cb) {
-      fs.mkdir(map(p), (err) => {
+    mkdir(p, opts, cb) {
+      const done = typeof opts === 'function' ? opts : cb;
+      fs.mkdir(map(p), typeof opts === 'function' ? {} : opts, (err) => {
         // ssh2 对「已存在」回的是 SFTP 的 FAILURE，ensureRemoteDir 要能靠 stat 重试判定
-        if (err && err.code === 'EEXIST') return cb(Object.assign(new Error('Failure'), { code: 4 }));
-        cb(err || null);
+        if (err && err.code === 'EEXIST') return done(Object.assign(new Error('Failure'), { code: 4 }));
+        done(err || null);
         return undefined;
       });
     },
@@ -266,10 +310,17 @@ function mockSftp(baseDir) {
     createReadStream(p) {
       return fs.createReadStream(map(p));
     },
-    createWriteStream(p) {
+    createWriteStream(p, options) {
       fs.mkdirSync(path.dirname(map(p)), { recursive: true });
-      return fs.createWriteStream(map(p));
+      return fs.createWriteStream(map(p), options);
     },
+    ext_openssh_rename(from, to, cb) { fs.rename(map(from), map(to), cb); },
+    rename(from, to, cb) {
+      fs.link(map(from), map(to), (error) => error ? cb(error) : fs.unlink(map(from), cb));
+    },
+    chmod(p, mode, cb) { fs.chmod(map(p), mode, cb); },
+    rmdir(p, cb) { fs.rmdir(map(p), cb); },
+    unlink(p, cb) { fs.unlink(map(p), cb); },
   };
 }
 
@@ -334,6 +385,106 @@ describe('三方向传输端到端', () => {
     const res = await transfer(from, { kind: 'local', path: dst }, {});
     expect(res).toMatchObject({ files: 1, bytes: 64 });
     expect(fs.statSync(dst).size).toBe(64);
+  });
+
+  it('跨机源流中断时保留目标原件，并清理独立暂存文件', async () => {
+    const dst = mockSftp(remoteBase);
+    const before = fs.readdirSync(path.join(remoteBase, 'opt', 'app')).sort();
+    const src = {
+      ...mockSftp(remoteBase),
+      createReadStream: () => Readable.from((async function* () {
+        yield Buffer.from('partial');
+        throw new Error('fixture disconnected');
+      })()),
+    };
+    await expect(transfer(
+      { kind: 'remote', sftp: src, path: '/opt/app/old.jar' },
+      { kind: 'remote', sftp: dst, path: '/opt/app/old.jar' },
+    )).rejects.toThrow('fixture disconnected');
+    expect(fs.readFileSync(path.join(remoteBase, 'opt', 'app', 'old.jar'))).toEqual(Buffer.alloc(64));
+    expect(fs.readdirSync(path.join(remoteBase, 'opt', 'app')).sort()).toEqual(before);
+  });
+
+  it('上传被取消时保留目标原件', async () => {
+    const src = path.join(root, 'new.jar');
+    fs.writeFileSync(src, Buffer.alloc(128, 1));
+    const controller = new AbortController();
+    await expect(transfer(
+      { kind: 'local', path: src },
+      { kind: 'remote', sftp: mockSftp(remoteBase), path: '/opt/app/old.jar' },
+      { signal: controller.signal, onProgress: () => controller.abort() },
+    )).rejects.toMatchObject({ code: 'AI_XFER_CANCELED' });
+    expect(fs.readFileSync(path.join(remoteBase, 'opt', 'app', 'old.jar'))).toEqual(Buffer.alloc(64));
+  });
+
+  it('新建文件上传不覆盖传输过程中才出现的目标', async () => {
+    const src = path.join(root, 'new.jar');
+    const dest = path.join(remoteBase, 'opt', 'app', 'new.jar');
+    fs.writeFileSync(src, 'upload');
+    await expect(transfer(
+      { kind: 'local', path: src },
+      { kind: 'remote', sftp: mockSftp(remoteBase), path: '/opt/app/new.jar' },
+      { onProgress: () => fs.writeFileSync(dest, 'other writer') },
+    )).rejects.toMatchObject({ code: 'AI_XFER_CONFLICT' });
+    expect(fs.readFileSync(dest, 'utf8')).toBe('other writer');
+  });
+
+  it('覆盖前识别传输期间发生的等长改动', async () => {
+    const src = path.join(root, 'replacement');
+    const dest = path.join(remoteBase, 'opt', 'app', 'old.jar');
+    fs.writeFileSync(src, Buffer.alloc(64, 1));
+    await expect(transfer(
+      { kind: 'local', path: src },
+      { kind: 'remote', sftp: mockSftp(remoteBase), path: '/opt/app/old.jar' },
+      { onProgress: () => fs.writeFileSync(dest, Buffer.alloc(64, 2)) },
+    )).rejects.toMatchObject({ code: 'AI_XFER_CONFLICT' });
+    expect(fs.readFileSync(dest)).toEqual(Buffer.alloc(64, 2));
+  });
+
+  it('上传清单哈希不符时不发布文件', async () => {
+    const src = path.join(root, 'upload.txt');
+    const destination = path.join(remoteBase, 'opt', 'app', 'old.jar');
+    fs.writeFileSync(src, 'fixture');
+    const from = { kind: 'local', path: src };
+    const to = { kind: 'remote', sftp: mockSftp(remoteBase), path: '/opt/app/old.jar' };
+    await expect(transfer(from, to, { expectedSha256: '0'.repeat(64) })).rejects.toMatchObject({ code: 'AI_XFER_CHECKSUM' });
+    expect(fs.readFileSync(destination)).toEqual(Buffer.alloc(64));
+    const expectedSha256 = createHash('sha256').update('fixture').digest('hex');
+    await expect(transfer(from, to, { expectedSha256 })).resolves.toMatchObject({ files: 1 });
+    expect(fs.readFileSync(destination, 'utf8')).toBe('fixture');
+  });
+
+  it.each([false, true])('发布回执丢失时只按目标回读确认结果 (%s)', async (published) => {
+    const src = path.join(root, 'replacement');
+    const dest = path.join(remoteBase, 'opt', 'app', 'old.jar');
+    fs.writeFileSync(src, 'replacement');
+    const sftp = mockSftp(remoteBase);
+    const rename = sftp.ext_openssh_rename;
+    sftp.ext_openssh_rename = (from, to, cb) => {
+      if (published) rename(from, to, () => cb(new Error('lost response')));
+      else cb(new Error('connection lost'));
+    };
+    const running = transfer({ kind: 'local', path: src }, { kind: 'remote', sftp, path: '/opt/app/old.jar' });
+    if (published) {
+      await expect(running).resolves.toMatchObject({ files: 1 });
+      expect(fs.readFileSync(dest, 'utf8')).toBe('replacement');
+    } else {
+      await expect(running).rejects.toMatchObject({ code: 'AI_XFER_UNVERIFIED' });
+      expect(fs.readFileSync(dest)).toEqual(Buffer.alloc(64));
+    }
+  });
+
+  it('校验失败时保留本地原件，只有校验通过才发布', async () => {
+    const from = { kind: 'remote', sftp: mockSftp(remoteBase), path: '/opt/app/old.jar' };
+    const to = { kind: 'local', path: path.join(root, 'old.jar') };
+    fs.writeFileSync(to.path, 'existing');
+    await expect(transfer(from, to, { overwrite: true, expectedSha256: '0'.repeat(64) }))
+      .rejects.toMatchObject({ code: 'AI_XFER_CHECKSUM' });
+    expect(fs.readFileSync(to.path, 'utf8')).toBe('existing');
+    const expectedSha256 = createHash('sha256').update(Buffer.alloc(64)).digest('hex');
+    await expect(transfer(from, to, { expectedSha256 })).rejects.toMatchObject({ code: 'EEXIST' });
+    await expect(transfer(from, to, { overwrite: true, expectedSha256 })).resolves.toMatchObject({ bytes: 64 });
+    expect(fs.readdirSync(root)).toEqual(['old.jar']);
   });
 
   it('远端目录递归下载，子目录一并带回', async () => {

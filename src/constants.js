@@ -673,6 +673,29 @@ export const AI_SEARCH_FRESHNESS = [
   { id: 'year' },
 ];
 
+/**
+ * 审批规则的可编辑口径：action、effect 与条数上限必须与 electron/ai/aiPermission.js 的
+ * 判定动作、EFFECTS、MAX_RULES 一致；改一处必须改两处。
+ */
+export const AI_RULE_ACTIONS = ['shell', 'read', 'edit', 'transfer', 'websearch', 'webfetch', '*'];
+export const AI_RULE_EFFECTS = ['allow', 'ask', 'deny'];
+export const AI_RULE_MAX = 300;
+
+/**
+ * 内置默认规则只读展示用，必须与 electron/ai/aiPermission.js 的 DEFAULT_RULES 保持一致，
+ * 顺序与内容都不能只改一边。
+ */
+export const AI_DEFAULT_PERMISSION_RULES = [
+  { action: 'read', resource: '*.env', effect: 'ask' },
+  { action: 'read', resource: '*.env.*', effect: 'ask' },
+  { action: 'read', resource: '*.env.example', effect: 'allow' },
+  { action: 'read', resource: '*id_rsa*', effect: 'ask' },
+  { action: 'read', resource: '*id_ed25519*', effect: 'ask' },
+  { action: 'read', resource: '*.pem', effect: 'ask' },
+  { action: 'read', resource: '*.key', effect: 'ask' },
+  { action: 'read', resource: '*credentials*', effect: 'ask' },
+];
+
 /** Element async-validator: required with i18n at validate time */
 export function requiredRule(t, key, trigger = 'blur') {
   return {

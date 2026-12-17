@@ -146,8 +146,8 @@ const api = {
     ipcRenderer.on('ssh:state', handler);
     return () => ipcRenderer.removeListener('ssh:state', handler);
   },
-  /** AI 多机目标的后台 SSH 通道：静默建连不建页签，凭证/主机密钥走同一套交互。 */
-  aiTargetConnect: (assetId) => ipcRenderer.invoke('ai:target-connect', assetId),
+  /** AI 后台 SSH 通道不建页签，自动重连只用已保存且已信任的连接配置。 */
+  aiTargetConnect: (assetId, automatic) => ipcRenderer.invoke('ai:target-connect', assetId, automatic),
 
   // SSH server monitor (per-session stats pushed to the owning window)
   monitorStart: (sessionId, intervalSec) => ipcRenderer.invoke('monitor:start', sessionId, intervalSec),

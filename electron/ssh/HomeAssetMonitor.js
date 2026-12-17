@@ -154,7 +154,18 @@ class HomeAssetMonitor {
     if (!snapshot) return;
     snapshot.platform = runner.platform;
     snapshot.ts = Date.now();
+    const series = runner.aiSamples || (runner.aiSamples = []);
+    const values = {};
+    if (Number.isFinite(snapshot.cpu?.overall)) values.cpuPercent = snapshot.cpu.overall;
+    if (Number.isFinite(snapshot.mem?.usedGB)) values.memoryUsedGB = snapshot.mem.usedGB;
+    if (Number.isFinite(snapshot.mem?.totalGB)) values.memoryTotalGB = snapshot.mem.totalGB;
+    if (Object.keys(values).length) series.push({ ts: snapshot.ts, values });
+    if (series.length > 120) series.shift();
     this.send('home:monitor', { type: 'snapshot', assetId: runner.assetId, snapshot });
+  }
+
+  metrics(assetId) {
+    return this.runners.get(assetId)?.aiSamples || [];
   }
 
   async startRunner(runner) {

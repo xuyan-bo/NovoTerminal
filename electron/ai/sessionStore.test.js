@@ -29,6 +29,19 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
     title: '子代理回归', messages,
   });
 
+  it('结构化证据、流程检查点与后台任务一起恢复，且证据会脱敏', () => {
+    const row = { label: 'contains /etc/app.conf', target: 'web-1', state: 'failed', detail: 'masterauth fixture-secret' };
+    const step = { role: 'step', channel: 'ops', name: 'verify', rows: [row], state: 'failed' };
+    const workflow = { id: 'wf-00000000-0000-4000-a000-000000000000', digest: 'a'.repeat(64), next: 0, state: 'review', rows: [row] };
+    const job = { id: 'j123', target: 'web-1', started: 100, exitCode: null };
+    store().write({ id: 'ais-test', assetId: 'a-1', protocol: 'ssh', title: 'Ops',
+      messages: [step], workflows: [workflow], jobs: [job] });
+    const loaded = store().read('a-1', 'ssh', 'ais-test');
+    expect(loaded.messages[0].rows[0]).toMatchObject({ target: 'web-1', state: 'failed', detail: 'masterauth [redacted]' });
+    expect(loaded.workflows[0]).toMatchObject({ id: workflow.id, state: 'review', rows: [expect.objectContaining({ detail: 'masterauth [redacted]' })] });
+    expect(loaded.jobs[0]).toMatchObject({ ...job, finished: null });
+  });
+
   it('子代理卡整条往返保留：任务、步骤、过程流、结论与耗时', () => {
     const agent = {
       role: 'agent', agentId: 'ag-12345678', task: '查清磁盘占用', steps: 2,
@@ -76,7 +89,7 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
     expect(back.state).toBe('done');
     expect(back.steps).toBe(0);
     expect(back.ms).toBeNull();
-    expect(back.task).toHaveLength(8000);
+    expect(back.task).toHaveLength(9000);
     expect(back.entries).toHaveLength(300);
     expect(back.entries.some((e) => e.k === 'unknown')).toBe(false);
     const step = back.entries.find((e) => e.k === 'step');

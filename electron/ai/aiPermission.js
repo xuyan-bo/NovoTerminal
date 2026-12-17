@@ -18,7 +18,7 @@ const ACTION_MAX = 40;
 
 /**
  * 内置默认规则（写成 JS 而不是 JSON，随代码一起走评审）。
- * 这些是「即便选了完全访问也应该先看一眼」的读取目标：环境变量、私钥、证书、凭证文件。
+ * 询问和自动审批模式下，读取这些敏感文件时要求确认。
  * 顺序敏感：更具体的 allow 必须排在宽泛的 ask 之后，因为最后一条匹配的规则生效。
  */
 const DEFAULT_RULES = [
@@ -77,11 +77,18 @@ function matchesAction(ruleAction, action) {
  * 复合 shell 命令会拆成多个子命令段，deny / ask 规则只要命中任一段就生效
  * （否则 `rm *` 的 deny 拦不住 `cd /tmp && rm -rf x`）。
  */
-function findLastRule(rules, action, segments, whole, compound) {
+function findLastRule(rules, action, segments, whole, compound, assetId) {
   const ignoreCase = ignoresCase(action);
   for (let i = rules.length - 1; i >= 0; i -= 1) {
     const rule = rules[i];
     if (!rule || !matchesAction(rule.action, action)) continue;
+    if (rule.assetId) {
+      if (rule.assetId === assetId && rule.resource === whole) return rule;
+      continue;
+    }
+    // 旧版保存的远端文件放行只有路径，无法还原当时批准的资产。
+    if (assetId && rule.effect === 'allow' && rule.action === action
+      && (action === 'read' || action === 'edit') && rule.resource.startsWith('/') && !/[*?]/.test(rule.resource)) continue;
     // 复合命令上的通配 allow 不可信：只认与整条命令逐字相同的规则
     if (rule.effect === 'allow' && compound && rule.resource !== whole) continue;
     if (segments.some((value) => wildcard(rule.resource, value, ignoreCase))) return rule;
@@ -120,8 +127,8 @@ function evaluate(input) {
   const segments = compound
     ? resource.split(/&&|\|\||[|;]/).map((part) => part.trim()).filter(Boolean)
     : [resource];
-  const chain = DEFAULT_RULES.concat(rules).filter(Boolean);
-  const hit = findLastRule(chain, action, segments.length ? segments : [resource], resource, compound);
+  const chain = (mode === 'full' && action === 'read' ? rules : DEFAULT_RULES.concat(rules)).filter(Boolean);
+  const hit = findLastRule(chain, action, segments.length ? segments : [resource], resource, compound, src.assetId);
   if (hit) return { effect: hit.effect, rule: hit };
   return { effect: baseline(mode, readOnly), rule: null };
 }
@@ -135,14 +142,15 @@ function normalizeRules(raw) {
     const action = str(item.action, ACTION_MAX);
     const resource = str(item.resource, RESOURCE_MAX);
     const effect = EFFECTS.includes(item.effect) ? item.effect : '';
+    const assetId = str(item.assetId, 100);
     if (!action || !resource || !effect) continue;
     // 同一 action + resource 只保留一条，先写的生效；appendRules 追加时会显式替换旧条目
-    const key = action + '\n' + resource;
+    const key = action + '\n' + resource + '\n' + assetId;
     if (seen.has(key)) continue;
     seen.add(key);
     const id = typeof item.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ? item.id : 'pr-' + crypto.randomUUID();
     const createdAt = Number.isFinite(item.createdAt) ? item.createdAt : Date.now();
-    out.push({ id, action, resource, effect, createdAt });
+    out.push({ id, action, resource, effect, createdAt, ...(assetId ? { assetId } : {}) });
   }
   return out.slice(-MAX_RULES);
 }
@@ -151,7 +159,7 @@ function normalizeRules(raw) {
 function appendRules(existing, additions) {
   const merged = normalizeRules(existing);
   for (const rule of normalizeRules(additions)) {
-    const at = merged.findIndex((item) => item.action === rule.action && item.resource === rule.resource);
+    const at = merged.findIndex((item) => item.action === rule.action && item.resource === rule.resource && item.assetId === rule.assetId);
     if (at >= 0) merged.splice(at, 1);
     merged.push(rule);
   }
@@ -189,9 +197,9 @@ function urlPattern(url) {
 }
 
 /** 供工具层直接拼 save 数组的便捷函数：文件路径精确保存，不泛化成目录。 */
-function pathRule(action, path) {
-  const value = str(path, RESOURCE_MAX);
-  return value ? [{ action, resource: value, effect: 'allow' }] : [];
+function pathRule(action, path, assetId) {
+  const value = typeof path === 'string' ? path.trim() : '';
+  return value && value.length <= RESOURCE_MAX && assetId ? [{ action, resource: value, effect: 'allow', assetId }] : [];
 }
 
 module.exports = {

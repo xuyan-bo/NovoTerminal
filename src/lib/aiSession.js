@@ -105,7 +105,7 @@ export function rowsFromRecord(record) {
       useTurn().nodes.push({
         key: nextKey(), nk: 'cmd', callId: '', name: e.name, command: e.command || '', channel: e.channel || 'exec',
         state: e.state || 'done', auto: !!e.auto, output: e.output || '',
-        exitCode: e.exitCode == null ? null : e.exitCode, ms: e.ms, hosts: e.hosts || null, open: false,
+        exitCode: e.exitCode == null ? null : e.exitCode, ms: e.ms, hosts: e.hosts || null, rows: e.rows || null, open: false,
       });
     } else if (e.role === 'approval') {
       useTurn().nodes.push({

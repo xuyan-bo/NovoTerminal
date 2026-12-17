@@ -165,6 +165,73 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
     .toEqual(['slow uploaded', 'fast uploaded']);
 });
 
+it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', async (failed) => {
+  const filename = require.resolve('./aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const pending = Promise.withResolvers();
+  const order = [];
+  const calls = [
+    { id: 'upload', name: 'upload_file', args: { local_path: 'fixture.rpm', remote_path: '/opt/fixture.rpm' } },
+    { id: 'verify', name: 'run_command', args: { command: 'ls /opt/fixture.rpm' } },
+  ];
+  const streamChat = vi.fn()
+    .mockResolvedValueOnce({ text: '', toolCalls: calls })
+    .mockResolvedValueOnce({ text: 'Done.', toolCalls: [] });
+  const toolModule = { ...require('./aiTools'), createTools: () => ({
+    definitions: [],
+    async invoke(call) {
+      order.push(call.id);
+      if (call.id === 'upload') {
+        await pending.promise;
+        return { channel: 'file', text: failed ? 'upload failed' : 'uploaded', failed };
+      }
+      return { channel: 'exec', exitCode: 0, text: 'verified' };
+    },
+  }) };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === './aiClient' ? { streamChat } : id === './aiTools' ? toolModule : localRequire(id), mod,
+  );
+  const manager = new mod.exports.AiManager({
+    ssh: { execTarget: () => null },
+    store: {
+      dataDir: () => path.join(process.cwd(), 'tmp'),
+      getSettings: () => ({ ai: { enabled: true, services: [{ id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1',
+        models: [{ id: 'm' }] }] } }),
+    },
+  });
+  const turn = manager.turn({ sessionId: 'ai-workspace', text: 'Upload and verify', title: 'Fixture' });
+  try {
+    await vi.waitFor(() => expect(order).toEqual(['upload']));
+  } finally {
+    pending.resolve();
+    await turn;
+  }
+  expect(order).toEqual(failed ? ['upload'] : ['upload', 'verify']);
+  const verification = streamChat.mock.calls[1][0].messages.find((message) => message.tool_call_id === 'verify');
+  expect(verification.content).toContain(failed ? '未执行' : 'verified');
+});
+
+it('切换完全访问时放行默认规则等待中的文件读取', async () => {
+  const sessionId = 'ssh-read-approval';
+  const events = [];
+  const manager = new AiManager({ ssh: { execTarget: () => null }, send: (_, event) => events.push(event) });
+  const conv = manager._conversation(sessionId);
+  const ctx = { action: 'read', resource: '/opt/app/.env', readOnly: true };
+  const { evaluate } = require('./aiPermission');
+  conv.running = true;
+  conv.turnSettings = { permission: 'auto' };
+  const asked = manager._requestApproval(conv, {
+    name: 'read_file', command: ctx.resource,
+    recheck: () => evaluate({ ...ctx, mode: conv.turnSettings.permission }),
+  });
+  await vi.waitFor(() => expect(conv.approvals.size).toBe(1));
+  manager.setPermission({ sessionId, permission: 'full' });
+  await expect(asked).resolves.toEqual({ effect: 'allow' });
+  expect(conv.approvals.size).toBe(0);
+  expect(events).toContainEqual(expect.objectContaining({ type: 'approval-resolved', decision: 'allow' }));
+});
+
 it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立恢复与删除', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-workspace-regression-'));
   const a = { sessionId: 'ai-workspace', convId: 'ws:ais-first' };
@@ -222,6 +289,56 @@ it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立
     restarted.removeSession({ ...b, id: 'ais-second' });
     expect(() => restarted.saveWorkspaceDraft({ ...b, draft: 'late' })).toThrow();
     expect((await manager().listSessions(a)).sessions.map(({ id }) => id).sort()).toEqual(['ais-first', 'ais-third']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('工作台会话每轮重新合并全局审批规则，并保留会话内「始终允许」追加的规则', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-rules-effect-'));
+  const filename = require.resolve('./aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const seen = [];
+  const streamChat = vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' }));
+  const tools = {
+    ...require('./aiTools'),
+    createTools: (ctx) => {
+      seen.push(ctx.settings.permissionRules.map((r) => ({ action: r.action, resource: r.resource, effect: r.effect })));
+      return { definitions: [], invoke: vi.fn() };
+    },
+  };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === './aiClient' ? { streamChat } : id === './aiTools' ? tools : localRequire(id), mod,
+  );
+  let ai = {
+    enabled: true,
+    permission: 'ask',
+    permissionRules: [{ action: 'shell', resource: 'git status *', effect: 'allow' }],
+    services: [{ id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'm' }] }],
+    defaultRef: { serviceId: 'svc', modelId: 'm' },
+  };
+  const store = { dataDir: () => dir, getSettings: () => ({ ai }) };
+  const manager = new mod.exports.AiManager({
+    store, ssh: { execTarget: () => null }, sessions: new AiSessionStore({ store }), send: () => {},
+  });
+  const req = { sessionId: 'ai-workspace', convId: 'ws:ais-rules', text: 'check', title: 'Rules' };
+  try {
+    await manager.turn(req);
+    expect(seen[0]).toEqual([{ action: 'shell', resource: 'git status *', effect: 'allow' }]);
+
+    // 会话内「始终允许」只写进会话记录，不改全局设置
+    const conv = manager.conversations.get('ai-workspace|' + req.convId);
+    manager._rememberRules([{ action: 'shell', resource: 'uptime', effect: 'allow' }], conv);
+    expect(ai.permissionRules).toHaveLength(1);
+
+    // 设置页修改全局规则后，已有工作台会话下一轮立即生效，会话追加的规则仍排在后面
+    ai = { ...ai, permissionRules: [{ action: 'shell', resource: 'rm *', effect: 'deny' }] };
+    await manager.turn({ ...req, text: 'again' });
+    expect(seen[1]).toEqual([
+      { action: 'shell', resource: 'rm *', effect: 'deny' },
+      { action: 'shell', resource: 'uptime', effect: 'allow' },
+    ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

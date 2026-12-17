@@ -35,6 +35,12 @@
           </div>
         </el-tooltip>
       </el-form-item>
+      <el-form-item :label="$t('asset.aiAccess')" prop="aiAccess">
+        <el-radio-group v-model="form.aiAccess">
+          <el-radio value="allow">{{ $t('asset.aiAllow') }}</el-radio>
+          <el-radio value="deny">{{ $t('asset.aiDeny') }}</el-radio>
+        </el-radio-group>
+      </el-form-item>
       <el-form-item :label="$t('asset.name')" prop="name">
         <el-input v-model="form.name" :placeholder="$t('asset.namePh')" maxlength="128" clearable />
       </el-form-item>
@@ -48,12 +54,6 @@
           style="width:100%"
           @change="onFolderChange"
         />
-      </el-form-item>
-      <el-form-item :label="$t('asset.aiAccess')" prop="aiAccess">
-        <el-radio-group v-model="form.aiAccess">
-          <el-radio value="allow">{{ $t('asset.aiAllow') }}</el-radio>
-          <el-radio value="deny">{{ $t('asset.aiDeny') }}</el-radio>
-        </el-radio-group>
       </el-form-item>
       <el-form-item :label="$t('asset.host')" prop="host">
         <el-input v-model="form.host" :placeholder="$t('asset.hostPh')" clearable />

@@ -43,22 +43,24 @@
             :close-action="form.closeAction"
             :log-total-mb="form.logTotalMb"
             :network="form.network"
+            :active="visible && activeMenu === 'general'"
             @update:auto-launch="form.autoLaunch = $event"
             @update:auto-update-check="form.autoUpdateCheck = $event"
             @lang-change="onLang"
             @update:close-action="form.closeAction = $event"
             @update:log-total-mb="form.logTotalMb = $event"
             @update:network="form.network = $event"
-          />
-          <div class="set-group-title">{{ $t('settings.groupData') }}</div>
-          <settings-data
-            ref="data"
-            :data-path="form.dataPath"
-            :file-editor="form.fileEditor"
-            @update:data-path="form.dataPath = $event"
-            @update:file-editor="form.fileEditor = $event"
-            @backup="openBackup"
-          />
+          >
+            <div class="set-group-title">{{ $t('settings.groupData') }}</div>
+            <settings-data
+              ref="data"
+              :data-path="form.dataPath"
+              :file-editor="form.fileEditor"
+              @update:data-path="form.dataPath = $event"
+              @update:file-editor="form.fileEditor = $event"
+              @backup="openBackup"
+            />
+          </settings-general>
         </div>
 
         <div v-show="activeMenu === 'personalize'" class="set-section">
@@ -538,6 +540,7 @@ export default {
         const net = this.form.network || {};
         this.saving = true;
         try {
+          await ai.mergePersistedRules();
           unwrap(
             await api.updateSettings({
               theme: this.form.theme,

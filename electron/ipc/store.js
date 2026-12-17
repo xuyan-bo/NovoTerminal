@@ -140,14 +140,15 @@ module.exports = function registerStoreIpc(ctx) {
       }
       clean.fileEditor = editor;
     }
+    const previousNetwork = 'network' in clean ? store.getSettings().network : undefined;
     const s = unwrap(store.updateSettings(clean));
     if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();
     if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
-    // 代理是全局出口：改完立刻重设 defaultSession，更新/搜索/联网下载一起换路由
+    // 重设代理会关闭现有连接，直接保存其它设置时应保留正在进行的请求。
     if ('network' in clean) {
-      await applyProxy(clean.network).then((r) => {
-        logger.info('settings', 'proxy applied', { mode: r.mode });
+      await applyProxy(clean.network, previousNetwork).then((r) => {
+        if (r) logger.info('settings', 'proxy applied', { mode: r.mode });
       }).catch((e) => {
         logger.warn('settings', 'proxy apply failed', { code: e.code, message: e.message });
       });

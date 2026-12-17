@@ -229,7 +229,7 @@
                 <span class="agent-name">{{ $t('ai.agentTitle') }}</span>
                 <span class="agent-sep">|</span>
                 <span class="agent-task" :title="seg.node.task">{{ agentRowText(seg.node) }}</span>
-                <el-icon v-if="seg.node.state === 'running'" class="is-loading agent-spin"><Loading /></el-icon>
+                <el-icon v-if="['queued', 'running'].includes(seg.node.state)" class="is-loading agent-spin"><Loading /></el-icon>
                 <el-icon class="agent-arrow"><ArrowRight /></el-icon>
               </button>
               <div v-else class="blk" :class="blkLive(row, seg) ? 'is-live' : 'is-done'">
@@ -245,7 +245,7 @@
                   <div class="fold-inner">
                     <div class="turn-body" :data-live="blkLive(row, seg) ? '1' : ''" :style="capStyle">
                       <div v-for="n in seg.nodes" :key="n.key" class="act" :class="actClass(n)">
-                        <button type="button" class="act-head" @click="toggleNode(n)">
+                        <button type="button" class="act-head" :aria-expanded="Boolean(n.open)" @click="toggleNode(n)">
                           <svg-icon v-if="!isElementIcon(nodeIcon(n))" class="a-ico" :name="nodeIcon(n)" :size="12" />
                           <el-icon v-else class="a-ico"><component :is="nodeIcon(n)" /></el-icon>
                           <span class="a-title" :class="{ mono: n.nk === 'ask' }">{{ nodeTitle(n) }}<span v-if="n.nk === 'cmd' && n.command" class="a-obj mono">{{ n.command }}</span></span>
@@ -276,7 +276,24 @@
                                   <div class="xfer-bar"><div class="xfer-fill" :style="{ width: xferPct(n) + '%' }"></div></div>
                                   <div class="xfer-note mono">{{ xferNote(n) }}</div>
                                 </div>
-                                <div v-if="n.nk === 'cmd' && n.output" class="cmd-out mono" :data-out-key="n.key" :style="capStyle">{{ n.output }}</div>
+                                <ul v-if="n.rows && n.rows.length" class="ops-results">
+                                  <li v-for="(result, resultIndex) in n.rows" :key="resultIndex" class="ops-result">
+                                    <el-icon class="ops-state" :class="result.state" aria-hidden="true">
+                                      <component :is="resultStateIcon(result.state)" />
+                                    </el-icon>
+                                    <span class="ops-subject">
+                                      <span>{{ resultLabel(result.label) }}</span>
+                                      <span v-if="result.target" class="ops-target">{{ result.target }}</span>
+                                    </span>
+                                    <span class="ops-state-text">{{ $t('ai.opsState.' + result.state) }}</span>
+                                    <span v-if="result.detail" class="ops-detail">{{ result.detail }}</span>
+                                  </li>
+                                </ul>
+                                <details v-if="n.rows && n.rows.length && n.output" class="ops-raw">
+                                  <summary>{{ $t('ai.opsRaw') }}</summary>
+                                  <div class="cmd-out mono" :data-out-key="n.key" :style="capStyle">{{ n.output }}</div>
+                                </details>
+                                <div v-else-if="n.nk === 'cmd' && n.output" class="cmd-out mono" :data-out-key="n.key" :style="capStyle">{{ n.output }}</div>
                                 <div v-if="n.nk === 'choice'" class="choice-list">
                                   <div class="choice-q">{{ n.question }}</div>
                                   <div
@@ -417,11 +434,11 @@
               </button>
               <div class="fold" :class="{ 'is-open': e.open }">
                 <div class="fold-inner">
-                  <div class="act-detail"><div class="think-text mono">{{ e.text }}</div></div>
+                  <div class="act-detail"><div class="think-text mono" :class="{ typing: e.running }">{{ e.text }}</div></div>
                 </div>
               </div>
             </div>
-            <div v-else-if="e.k === 'say'" class="ag-say">{{ e.text }}</div>
+            <div v-else-if="e.k === 'say'" class="ag-say"><ai-markdown :text="e.text" /></div>
             <!-- 步骤：复用外层的 .act 折叠结构，完成即收起成一行，点开看输出 -->
             <div v-else class="act" :class="agentActClass(e)">
               <button type="button" class="act-head" @click="toggleAgentEntry(e)">
@@ -450,7 +467,7 @@
         <!-- 结论区高度固定：没出来先占位，出来时淡入，弹窗不会突然长高 -->
         <div class="ag-sec">{{ $t('ai.agentSummaryTitle') }}</div>
         <div class="ag-sum">
-          <div v-if="agentView.summary" class="ag-sum-text">{{ agentView.summary }}</div>
+          <div v-if="agentView.summary" class="ag-sum-text"><ai-markdown :text="agentView.summary" /></div>
           <div v-else class="ag-sum-wait">
             {{ $t(agentView.state === 'running' ? 'ai.agentSummaryWait' : 'ai.agentEmptySummary') }}
           </div>
@@ -808,6 +825,12 @@ const ATT_ERROR_KEYS = {
 };
 /** 没有命令行可显示的工具，过程行头部用本地化工具名。 */
 const TOOL_LABELS = {
+  verify: 'ai.toolVerify',
+  run_checks: 'ai.toolRunChecks',
+  job_list: 'ai.toolJobList',
+  job_status: 'ai.toolJobStatus',
+  query_evidence: 'ai.toolEvidence',
+  run_workflow: 'ai.toolWorkflow',
   run_command: 'ai.toolRunCmd',
   wait: 'ai.toolWait',
   cancel: 'ai.toolCancel',
@@ -826,6 +849,12 @@ const TOOL_LABELS = {
 /** 过程行每个工具的图标：Element Plus 组件名（main.js 已全量注册）或 public/icons 里的自有 SVG 名；
  * 新工具与 TOOL_LABELS 各加一条。选型注意：Cpu/Monitor 这类底部带引脚/底座的字形视觉重心偏上，与文字对不齐。 */
 const TOOL_ICONS = {
+  verify: 'DocumentChecked',
+  run_checks: 'List',
+  job_list: 'Tickets',
+  job_status: 'Timer',
+  query_evidence: 'Search',
+  run_workflow: 'Operation',
   run_command: 'terminal',
   wait: 'Timer',
   cancel: 'CircleClose',
@@ -867,6 +896,7 @@ export default {
     return {
       /** 渲染行：提问气泡、逻辑回合、答复气泡、提示行。 */
       items: [],
+      degradedAiSessions: [],
       input: '',
       /** 待发送附件：文件已落地到数据目录临时区，这里只留 id 与预览。 */
       attachments: [],
@@ -972,13 +1002,16 @@ export default {
     targetIds() {
       return store.aiTargets[this.scopeKey] || [];
     },
-    /** chips 渲染行：宿主资产打头（状态恒绿），其余目标从 aiSessions 取后台通道状态。 */
+    /** chips 渲染行：宿主打头，连接就绪时另核对执行通道。 */
     targetChips() {
       const hostId = this.tabId || this.sessionId;
       const host = store.tabs.find((tb) => tb.id === hostId);
       const chips = [];
       if (host && host.assetId) {
-        chips.push({ assetId: host.assetId, name: host.assetName || host.host || host.assetId, state: 'ready', cur: true });
+        chips.push({
+          assetId: host.assetId, name: host.assetName || host.host || host.assetId,
+          state: this.degradedAiSessions.includes(this.sessionId) ? 'error' : 'ready', cur: true,
+        });
       }
       for (const assetId of this.targetIds) {
         if (host && assetId === host.assetId) continue;
@@ -988,7 +1021,7 @@ export default {
         chips.push({
           assetId,
           name: (asset && (asset.name || asset.host)) || assetId,
-          state: s ? s.state : 'error',
+          state: s && !this.degradedAiSessions.includes(s.sessionId) ? s.state : 'error',
           cur: false,
         });
       }
@@ -1245,6 +1278,7 @@ export default {
     this._offEvent = null;
     this._lastSent = {};
     this._workspaceConnections = new Map();
+    this._workspaceReconnectAvailable = new Set();
     this._workspaceTouched = false;
     this._draftTimer = null;
     this._flushDraft = () => this.flushDraft();
@@ -1340,6 +1374,11 @@ export default {
       if (this._offEvent || !api.onAiEvent) return;
       this._offEvent = api.onAiEvent((ev) => {
         if (this._disposed || !ev || ev.sessionId !== this.sessionId) return;
+        if (ev.type === 'hostHealth') {
+          const checked = new Set(ev.checked || []);
+          this.degradedAiSessions = [...this.degradedAiSessions.filter((id) => !checked.has(id)), ...(ev.degraded || [])];
+          return;
+        }
         // 主进程已经接手这一轮（任何事件都意味着槽位与记录就绪）：本地「在途提问」兜底可以撤了
         const eventKey = ev.convKey || '';
         if (this._pendingSends[eventKey]?.dispatched && (ev.type === 'record' || (ev.type === 'state' && ev.running))) {
@@ -1378,7 +1417,13 @@ export default {
           for (const [assetId, s] of Object.entries(store.aiSessions)) {
             if (!s || s.sessionId !== ev.sessionId) continue;
             if (ev.type === 'ready') s.state = 'ready';
-            else if (ev.type === 'ended' || ev.type === 'error') s.state = 'error';
+            else if (ev.type === 'ended' || ev.type === 'error') {
+              s.state = 'error';
+              if (this.workspace && this._workspaceReconnectAvailable.delete(assetId)
+                && (this.scopeAll || Object.entries(store.aiTargets).some(([key, ids]) => key.startsWith('ws:') && ids.includes(assetId)))) {
+                this.connectWorkspaceTarget(assetId, true);
+              }
+            }
           }
         });
       }
@@ -1536,7 +1581,7 @@ export default {
           out.push({ key: nextKey(), nk: 'cmd', callId: n.callId || '', hostKey: n.hostKey || '', name: n.name || '',
             command: n.command || '', channel: n.channel || 'exec', state: n.state || 'done', auto: !!n.auto,
             output: n.output || '', exitCode: n.exitCode == null ? null : n.exitCode,
-            ms: n.ms ?? null, progress: n.progress, hosts: n.hosts || null, open: false });
+            ms: n.ms ?? null, progress: n.progress, hosts: n.hosts || null, rows: n.rows || null, open: false });
         } else if (n.nk === 'zip') {
           out.push({ key: nextKey(), nk: 'zip', moved: n.moved, from: n.from, to: n.to });
         } else if (n.nk === 'todo') {
@@ -1619,7 +1664,7 @@ export default {
       const fresh = (n) => this.tickNow - (n.lastAt || 0) < 600;
       const streaming = (row.nodes || []).some((n) => (n.nk === 'say' && n.typing && n.text && fresh(n))
         || (n.nk === 'think' && n.running && fresh(n))
-        || (n.nk === 'cmd' && n.state === 'running')
+        || (n.nk === 'cmd' && ['queued', 'running'].includes(n.state))
         || (n.nk === 'agent' && n.state === 'running'));
       return streaming ? '' : this.$t('ai.liveIdle');
     },
@@ -1644,6 +1689,7 @@ export default {
         node.text += pending.slice(0, step);
         this._typeBufs.set(node, pending.slice(step));
         if (node.nk === 'think' && node.running) this.scrollThink();
+        else if (node.k === 'think' && node.running) this.scrollAgentThink();
       }
       this.stick();
       // 子代理弹窗里的文字也在走这台打字机，跟着一起贴底
@@ -1907,7 +1953,7 @@ export default {
         // 第一条逐台结果到达时，撤掉工具启动时那条不带 hostKey 的「执行中」占位卡。
         if (ev.hostKey) {
           const ph = turn.nodes.find((n) => n.nk === 'cmd' && n.callId === ev.callId
-            && !n.hostKey && n.state === 'running' && !n.output);
+            && !n.hostKey && ['queued', 'running'].includes(n.state) && !n.output);
           if (ph) turn.nodes.splice(turn.nodes.indexOf(ph), 1);
         }
         let node = turn.nodes.find((n) => n.nk === 'cmd' && n.callId === ev.callId
@@ -1926,15 +1972,17 @@ export default {
         // 否则「执行中」占位附的目标清单会一直挂在完成卡上渲染出无意义的 exit ? 行
         if (ev.hosts) node.hosts = ev.hosts;
         else if (!ev.hostKey) node.hosts = null;
-        if (ev.state === 'running') {
+        if (ev.state === 'running' || ev.state === 'queued') {
           this.busy(turn, '');
         } else {
           node.channel = ev.channel || node.channel;
+          node.command = ev.command || node.command;
           node.exitCode = ev.exitCode == null ? node.exitCode : ev.exitCode;
           node.ms = ev.ms;
           node.output = ev.output || node.output;
+          if (Array.isArray(ev.rows)) node.rows = ev.rows;
           node.progress = undefined;
-          this.busy(turn, turn.nodes.some((item) => item.nk === 'cmd' && item.state === 'running') ? '' : this.$t('ai.liveNext'));
+          this.busy(turn, turn.nodes.some((item) => item.nk === 'cmd' && ['queued', 'running'].includes(item.state)) ? '' : this.$t('ai.liveNext'));
         }
         this.stick();
         return;
@@ -1968,9 +2016,9 @@ export default {
       }
       if (ev.type === 'approval-resolved') {
         const node = this.findNode((n) => n.nk === 'ask' && n.requestId === ev.requestId);
-        // 能走到这里只有「整轮被停止」或「会话结束」：审批不再有超时，没人点就一直挂着。
-        // 用户点过允许/拒绝就不会收到这条广播，所以已定结论不能被覆盖成「未执行」。
-        if (node && !node.decided) node.decided = ev.reason === 'canceled' ? 'canceled' : 'ended';
+        if (node && !node.decided) {
+          node.decided = ev.decision === 'allow' ? 'allow' : ev.reason === 'canceled' ? 'canceled' : 'ended';
+        }
         return;
       }
       if (ev.type === 'ask') {
@@ -2117,7 +2165,7 @@ export default {
     },
     blkOpen(turn, seg) {
       const st = turn.blk[seg.k];
-      return st == null ? this.blkLive(turn, seg) : !!st;
+      return st == null ? this.blkLive(turn, seg) || seg.nodes.some((node) => node.rows?.length) : !!st;
     },
     toggleBlk(turn, seg) {
       turn.blk[seg.k] = !this.blkOpen(turn, seg);
@@ -2190,7 +2238,8 @@ export default {
     actClass(node) {
       if (node.nk === 'think') return node.running ? 'is-think is-live' : 'is-think';
       if (node.nk === 'cmd') {
-        if (node.state === 'running') return 'is-live';
+        if (node.state === 'running' || node.state === 'queued') return 'is-live';
+        if (node.state === 'background' || node.state === 'unknown') return 'is-ask';
         if (node.state === 'stopped') return 'is-ask';
         return node.state === 'denied' || node.state === 'failed' ? 'is-deny' : 'is-ok';
       }
@@ -2230,6 +2279,19 @@ export default {
       if (node.name === 'copy_between_hosts') return this.$t('ai.needCopy');
       return this.$t('ai.needApproval');
     },
+    resultStateIcon(state) {
+      return {
+        passed: 'CircleCheck', failed: 'CircleClose', unknown: 'QuestionFilled',
+        running: 'Timer', stopped: 'VideoPause', skipped: 'Minus',
+      }[state] || 'InfoFilled';
+    },
+    resultLabel(label) {
+      if (TOOL_LABELS[label]) return this.toolName(label);
+      const gap = label.indexOf(' ');
+      const type = gap > 0 ? label.slice(0, gap) : '';
+      return ['exists', 'sha256', 'size', 'mode', 'contains', 'service'].includes(type)
+        ? this.$t('ai.opsCheck.' + type) + label.slice(gap) : label;
+    },
     nodeTitle(node) {
       if (node.nk === 'think') return this.$t(node.running ? 'ai.thinkRunning' : 'ai.thinkDone');
       if (node.nk === 'cmd') {
@@ -2254,11 +2316,20 @@ export default {
       if (node.nk === 'cmd') {
         // 传输类工具有进度就报百分比，空转的「执行中」看不出是在传还是卡死
         if (node.state === 'running') return node.progress ? this.xferPct(node) + '%' : this.$t('ai.stateRunning');
+        if (node.state === 'queued') return this.$t('ai.stateQueued');
         if (node.state === 'denied') return this.$t('ai.stateDenied');
         if (node.state === 'stopped') return this.$t('ai.stateStopped');
         const secs = node.ms ? ' · ' + fmtS(node.ms) : '';
+        if (node.rows?.length) {
+          if (node.name === 'job_list' || node.name === 'job_status' || node.name === 'query_evidence') {
+            return this.$t('ai.opsItems', { count: node.rows.length }) + secs;
+          }
+          return this.$t('ai.opsCount', { passed: node.rows.filter((row) => row.state === 'passed').length, total: node.rows.length }) + secs;
+        }
         const exit = node.exitCode == null || node.exitCode === 0 ? '' : ' · ' + this.$t('ai.stateExit', { code: node.exitCode });
         if (node.state === 'failed') return this.$t('ai.stateFailed') + exit + secs;
+        if (node.state === 'background') return this.$t('ai.stateBackground') + secs;
+        if (node.state === 'unknown') return this.$t('ai.stateUnknown') + secs;
         return this.$t('ai.stateDone') + secs;
       }
       if (node.nk === 'ask') return node.decided ? this.$t('ai.decided.' + node.decided) : this.$t('ai.approveWait') + ' ' + this.elapsed(node.askedAt);
@@ -2328,13 +2399,14 @@ export default {
       await pending;
     },
 
-    connectWorkspaceTarget(assetId) {
+    connectWorkspaceTarget(assetId, automatic = false) {
+      if (!automatic) this._workspaceReconnectAvailable.add(assetId);
       const existing = this._workspaceConnections.get(assetId);
       if (existing) return existing;
       retainWorkspaceTargetTransport(assetId);
       if (store.aiSessions[assetId]?.state === 'ready') return;
       setAiSession(assetId, '', 'connecting');
-      const connection = api.aiTargetConnect(assetId).then((result) => {
+      const connection = api.aiTargetConnect(assetId, automatic).then((result) => {
         const { sessionId } = unwrap(result);
         if (this._disposed || aiTargetRefCount(assetId) === 0) {
           api.sshDisconnect(sessionId).catch(() => {});
@@ -2342,7 +2414,7 @@ export default {
         }
         setAiSession(assetId, sessionId, 'ready');
       }).catch(() => {
-        if (!this._disposed) setAiSession(assetId, '', 'error');
+        if (!this._disposed && aiTargetRefCount(assetId) > 0) setAiSession(assetId, '', 'error');
       }).finally(() => this._workspaceConnections.delete(assetId));
       this._workspaceConnections.set(assetId, connection);
       return connection;
@@ -2462,6 +2534,7 @@ export default {
       if (h.state === 'failed') return t('ai.hostFailed');
       if (h.state === 'denied') return t('ai.decided.deny');
       // 超时转后台的那台还没结束：既不是成功也没有退出码，别让它显示成「完成」
+      if (h.state === 'unknown') return t('ai.stateUnknown');
       if (h.state === 'background') return t('ai.stateBackground');
       // 还没有退出码（执行中占位、或连接失败没走到命令）时不编造 exit ?
       if (h.exitCode == null) return h.state === 'done' ? '' : t('ai.stateRunning');
@@ -3634,7 +3707,10 @@ export default {
       this.agentOpen = true;
       // 跑着的从底部开始跟；已经结束的从头看，别一打开就被拽到最后
       this.agFollow = node.state === 'running';
-      if (this.agFollow) this.scrollAgentLog();
+      if (this.agFollow) {
+        this.scrollAgentLog();
+        this.scrollAgentThink();
+      }
     },
 
     /** 过程流是否贴底：滚轮往上翻就停止跟随，避免一边看一边被拽回去 */
@@ -3648,6 +3724,19 @@ export default {
     scrollAgentLog() {
       this.$nextTick(() => {
         const el = this.$refs.agLogEl;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    },
+
+    /** 子代理思考块有最大高度，流式输出超出后自动滚到末尾，和主对话的思考块一致 */
+    scrollAgentThink() {
+      if (this._agThinkPending) return;
+      this._agThinkPending = true;
+      this.$nextTick(() => {
+        this._agThinkPending = false;
+        const root = this.$refs.agLogEl;
+        if (!root || !root.querySelector) return;
+        const el = root.querySelector('.think-text.typing');
         if (el) el.scrollTop = el.scrollHeight;
       });
     },
@@ -4521,11 +4610,13 @@ export default {
   padding: 2px 2px 2px 0;
   display: flex; flex-direction: column; gap: 2px;
 }
+/* 与主对话 .turn-body 一致：过程条目不能被 flex 压缩，否则展开的思考块会被压成只剩标题 */
+.ag-stream > * { flex: none; }
 .ag-say {
   padding: 1px 2px;
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-2);
-  line-height: 1.7; white-space: pre-wrap;
+  line-height: 1.7;
   animation: card-row-in 0.18s ease both;
 }
 /* 复用外层 .act：折叠体、箭头、输出块都走同一套样式，这里只压掉外层留的左边距 */
@@ -4546,7 +4637,7 @@ export default {
   border: 1px solid var(--border); border-radius: 7px;
   background: var(--bg-app);
   font-size: calc(12px * var(--fs-scale)); color: var(--text-2);
-  line-height: 1.75; white-space: pre-wrap;
+  line-height: 1.75;
 }
 /* 结论出现时淡入，而不是「啪」地插进来 */
 .ag-sum-text { animation: card-row-in 0.28s ease both; }
@@ -4794,6 +4885,26 @@ export default {
 .h-dot.failed { background: var(--danger); }
 .h-dot.stopped { background: var(--warning); }
 .h-dot.background { background: var(--accent); }
+.ops-results { list-style: none; margin: 0; padding: 0; }
+.ops-result {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 3px 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ops-state { margin-top: 2px; color: var(--text-3); }
+.ops-state.passed { color: var(--success); }
+.ops-state.failed { color: var(--danger); }
+.ops-state.unknown, .ops-state.stopped { color: var(--warning); }
+.ops-state.running { color: var(--accent); }
+.ops-subject, .ops-detail { min-width: 0; overflow-wrap: anywhere; }
+.ops-target { display: block; color: var(--text-3); }
+.ops-state-text { color: var(--text-2); white-space: nowrap; }
+.ops-detail { grid-column: 2 / -1; color: var(--text-2); white-space: pre-wrap; }
+.ops-raw { margin-top: 6px; color: var(--text-2); }
+.ops-raw summary { cursor: pointer; }
 .h-name { color: var(--text); }
 .h-stat { margin-left: auto; color: var(--text-3); }
 .ai-input { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--bg-panel); padding: 7px 9px 9px; }

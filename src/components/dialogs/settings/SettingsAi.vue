@@ -260,18 +260,23 @@
       {{ $t('settings.ai.rules') }}
       <el-tooltip :content="$t('settings.ai.rulesTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
     </template>
-    <div class="rule-list">
-      <div v-if="!ai.permissionRules.length" class="rule-empty">{{ $t('settings.ai.rulesEmpty') }}</div>
-      <div v-for="(rule, i) in ai.permissionRules" :key="rule.id" class="rule-row">
-        <span class="rule-act">{{ ruleActionLabel(rule.action) }}</span>
-        <span class="rule-res mono" :title="rule.resource">{{ rule.resource }}</span>
-        <span class="rule-effect" :class="'is-' + rule.effect">{{ ruleEffectLabel(rule.effect) }}</span>
-        <el-button link class="rule-del" :title="$t('settings.ai.ruleDelete')" @click="removeRule(i)">
-          <el-icon><Delete /></el-icon>
+    <div class="rules-entry">
+      <div class="rules-entry-top">
+        <span class="rules-entry-title">{{ rulesSummary.title }}</span>
+        <span v-if="rulesSummary.counts" class="rules-entry-stats">
+          <span class="is-allow">{{ $t('settings.ai.ruleEffect.allow') }} {{ rulesSummary.counts.allow }}</span>
+          · {{ $t('settings.ai.ruleEffect.ask') }} {{ rulesSummary.counts.ask }} ·
+          <span class="is-deny">{{ $t('settings.ai.ruleEffect.deny') }} {{ rulesSummary.counts.deny }}</span>
+        </span>
+        <span v-if="rulesDirty" class="rules-dirty">{{ $t('settings.ai.rulesUnsaved') }}</span>
+        <el-button link class="rules-manage" :title="$t('settings.ai.rulesManage')" @click="rulesOpen = true">
+          <el-icon><EditPen /></el-icon>
         </el-button>
       </div>
     </div>
   </el-form-item>
+
+  <ai-rules-dialog v-model="rulesOpen" :rules="ai.permissionRules" @apply="onRulesApply" />
 
   <el-dialog
     :title="$t('settings.ai.pickModels')"
@@ -404,12 +409,15 @@ import {
   AI_CONTEXT_PRESETS,
   AI_CTX_IN_PRESETS,
   AI_CTX_OUT_PRESETS,
+  AI_RULE_MAX,
 } from '../../../constants';
+import AiRulesDialog from './AiRulesDialog.vue';
 
 /** 上下文窗口：界面按 k token 输入（1k = 1000 token），落盘仍是 token。 */
 const K_UNIT = 1000;
 const MODEL_DRAG_TYPE = 'application/x-novoterminal-model';
 const clampK = (n) => Math.min(AI_LIMITS.contextK[1], Math.max(AI_LIMITS.contextK[0], n));
+const ruleKey = (rule) => rule.action + '\n' + rule.resource + '\n' + (rule.assetId || '');
 
 /** 模型 ID 对应的窗口初值（k token）：只在新增、拉取和旧记录缺字段时预填，保存后以设置值为准。 */
 function presetContextK(id) {
@@ -510,6 +518,7 @@ const emptyPicker = () => ({ visible: false, service: null, loading: false, erro
 
 export default {
   name: 'SettingsAi',
+  components: { AiRulesDialog },
   props: {
     /** 已落盘的 settings.ai 快照：父组件每次读设置都会换新引用，这里按引用变化重新载入 */
     seed: { type: Object, default: null },
@@ -520,6 +529,9 @@ export default {
       permissions: AI_PERMISSIONS,
       draft: {},
       manual: {},
+      /** 审批规则弹窗开关与入口卡片用来判断「未保存」的基线 */
+      rulesOpen: false,
+      rulesSeed: [],
       /** 编辑模型弹框：svcId/modelId 定位目标行，其余是可编辑的别名与高级配置副本。 */
       modelDlg: emptyModelDlg(),
       /** 思考模式可选值的待输入草稿。 */
@@ -559,6 +571,18 @@ export default {
       const hit = AI_SEARCH_PROVIDERS.find((p) => p.id === this.ai.search.provider);
       return hit ? hit.baseUrl : '';
     },
+    rulesSummary() {
+      const total = this.ai.permissionRules.length;
+      if (!total) return { title: t('settings.ai.rulesSummaryEmpty'), counts: null };
+      const counts = { allow: 0, ask: 0, deny: 0 };
+      for (const rule of this.ai.permissionRules) {
+        if (counts[rule.effect] !== undefined) counts[rule.effect] += 1;
+      }
+      return { title: t('settings.ai.rulesSummary', { n: total }), counts };
+    },
+    rulesDirty() {
+      return JSON.stringify(this.ai.permissionRules) !== JSON.stringify(this.rulesSeed);
+    },
   },
   watch: {
     seed(v) {
@@ -572,6 +596,8 @@ export default {
     this.AI_SEARCH_PROVIDERS = AI_SEARCH_PROVIDERS;
     this.AI_SEARCH_LIMITS = AI_SEARCH_LIMITS;
     this.AI_SEARCH_FRESHNESS = AI_SEARCH_FRESHNESS;
+    this._ruleBaseIds = new Set();
+    this._ruleBaseKeys = new Set();
     if (this.seed) this.applySeed(this.seed);
   },
   methods: {
@@ -586,11 +612,12 @@ export default {
       this.manual = {};
       this.modelDlg = emptyModelDlg();
       this.picker = emptyPicker();
+      this.rulesOpen = false;
       this.ai = {
         ...AI_DEFAULTS,
         ...ai,
         permission: AI_PERMISSIONS.some((p) => p.id === ai.permission) ? ai.permission : AI_DEFAULTS.permission,
-        // 规则只做展示与删除，主进程保存时会再归一化一次；这里只筛掉读不懂的条目
+        // 规则在弹窗里维护草稿，主进程保存时会再归一化一次；这里只筛掉读不懂的条目
         permissionRules: (Array.isArray(ai.permissionRules) ? ai.permissionRules : [])
           .filter((rule) => rule && typeof rule === 'object' && typeof rule.action === 'string' && typeof rule.resource === 'string')
           .map((rule) => ({ ...rule })),
@@ -598,6 +625,10 @@ export default {
         defaultRef: refOk ? { serviceId: ref.serviceId, modelId: ref.modelId } : null,
         search: { ...AI_DEFAULTS.search, ...(ai.search || {}) },
       };
+      const rules = this.ai.permissionRules;
+      this.rulesSeed = rules.map((rule) => ({ ...rule }));
+      this._ruleBaseIds = new Set(rules.map((rule) => rule.id).filter(Boolean));
+      this._ruleBaseKeys = new Set(rules.map(ruleKey));
       this.ensureDrafts();
     },
     /** 「完全访问」跳过所有审批，与面板内切换共用同一条风险确认；取消就不改级别。 */
@@ -612,20 +643,28 @@ export default {
         type: 'warning',
       }).then(() => { this.ai.permission = 'full'; }).catch(() => {});
     },
-    /** 规则的 action / effect 是协议值，展示时换成文案；未知值原样显示，手改过 JSON 也不会变成空白。 */
-    ruleActionLabel(action) {
-      // 通配 action 显示成「全部操作」；未知 action 原样显示，手改 JSON 也不会变成空白
-      const key = 'settings.ai.ruleAct.' + (action === '*' ? 'all' : action);
-      const text = t(key);
-      return text === key ? action : text;
+    /** 弹窗「应用」只写回设置草稿，落盘仍由设置底部「保存」统一提交。 */
+    onRulesApply(rules) {
+      this.ai.permissionRules = rules;
     },
-    ruleEffectLabel(effect) {
-      const key = 'settings.ai.ruleEffect.' + effect;
-      const text = t(key);
-      return text === key ? effect : text;
-    },
-    removeRule(index) {
-      this.ai.permissionRules.splice(index, 1);
+    /** 其它窗口的审批卡「始终允许」直接写盘；保存前把基线之外的新规则并入草稿，避免旧快照覆盖它们。 */
+    async mergePersistedRules() {
+      const latest = unwrap(await api.getSettings());
+      const persisted = Array.isArray(latest && latest.ai && latest.ai.permissionRules) ? latest.ai.permissionRules : [];
+      const extra = persisted.filter((rule) => rule && typeof rule === 'object'
+        && typeof rule.action === 'string' && typeof rule.resource === 'string'
+        && !this._ruleBaseKeys.has(ruleKey(rule))
+        && !(rule.id && this._ruleBaseIds.has(rule.id)));
+      if (!extra.length) return;
+      const list = this.ai.permissionRules.slice();
+      const seen = new Set(list.map(ruleKey));
+      for (const rule of extra) {
+        const key = ruleKey(rule);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        list.push({ ...rule });
+      }
+      this.ai.permissionRules = list.slice(-AI_RULE_MAX);
     },
     /* ---- AI 服务与模型：与终端面板共用同一份 settings.ai ---- */
     ensureDrafts() {
@@ -1034,6 +1073,7 @@ export default {
     },
     /** 清掉本次留下的临时状态：这些都是「点了但没保存」的东西，重开弹窗时不能带进来。 */
     reset() {
+      this.rulesOpen = false;
       this.reasonDraft = '';
       this.modelDrag = { svcId: '', from: -1, to: -1 };
       this.searchKey = { visible: false, checking: false };
@@ -1058,26 +1098,42 @@ export default {
 .el-radio-group.radio-row { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 20px; }
 .el-radio-group.radio-row .el-radio { margin-right: 0; white-space: nowrap; }
 .mono { font-family: var(--font-mono); }
-/* 审批规则：一行一条，资源列用等宽字体并省略，长命令前缀不把整行撑破 */
-.rule-list { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 0; }
-.rule-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  border-radius: var(--r-ctl);
+/* 审批规则入口：只展示摘要，规则的新增、编辑与删除都在弹窗里维护 */
+.rules-entry {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
   background: var(--bg-elevated);
-  font-size: 12px;
+  box-shadow: var(--shadow-1);
 }
-.rule-act { flex: 0 0 auto; color: var(--text-2); white-space: nowrap; }
-.rule-res { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rule-effect { flex: 0 0 auto; color: var(--text-3); white-space: nowrap; }
-.rule-effect.is-allow { color: var(--accent); }
-.rule-effect.is-deny { color: var(--danger); }
-.rule-del { flex: 0 0 auto; color: var(--text-3); }
-.rule-del:hover { color: var(--danger); }
-.rule-empty { color: var(--text-3); font-size: 12px; line-height: 20px; }
+.rules-entry-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.rules-entry-title { font-size: calc(13px * var(--fs-scale)); color: var(--text); white-space: nowrap; }
+.rules-entry-stats { font-size: calc(12px * var(--fs-scale)); color: var(--text-2); white-space: nowrap; }
+.rules-entry-stats .is-allow { color: var(--accent); }
+.rules-entry-stats .is-deny { color: var(--danger); }
+.rules-dirty {
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
+  font-size: calc(11px * var(--fs-scale));
+  line-height: 18px;
+  white-space: nowrap;
+}
+.rules-manage {
+  margin-left: auto;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  font-size: calc(15px * var(--fs-scale));
+  color: var(--text-3);
+}
+.rules-manage :deep(.el-icon) { font-size: calc(15px * var(--fs-scale)); }
+.rules-manage:hover { color: var(--accent); }
 .svc-list { display: flex; flex-direction: column; gap: 10px; width: 100%; min-width: 0; }
 /* 卡片要撑满整列，末尾的「添加服务商」按钮只按内容宽 */
 .svc-list > .el-button { align-self: flex-start; }
@@ -1144,9 +1200,10 @@ export default {
 .model-row.drop-after::after { bottom: 0; }
 .model-id { color: var(--text); font-family: var(--font-mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-alias { color: var(--text-2); font-size: calc(12px * var(--fs-scale)); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 操作列四颗图标钮统一尺寸与间距，整组在列内居中；星星与其他按钮同规格 */
-.model-ops { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
+/* 操作按钮组和表头从同一列起点开始 */
+.model-ops { display: flex; align-items: center; min-width: 0; }
 .model-op { width: 20px; height: 20px; margin: 0; padding: 0; font-size: calc(15px * var(--fs-scale)); color: var(--text-3); }
+.model-op + .model-op { margin-left: 8px; }
 .model-op :deep(.el-icon) { font-size: calc(15px * var(--fs-scale)); }
 .model-star.on { color: var(--warning); }
 /* hover 规则要压过 .model-op 的基础色，统一提亮；删除用警示色提示不可逆 */

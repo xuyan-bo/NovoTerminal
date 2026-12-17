@@ -11,6 +11,8 @@
  * - manual ：用 proxyUrl（支持 http:// 与 socks5://），proxyBypass 里是逗号分隔的例外
  */
 
+const { isDeepStrictEqual } = require('node:util');
+
 const PROXY_MODES = ['none', 'system', 'manual'];
 /** 代理地址必须是带协议的主机[:端口]；不带协议会让 Chromium 猜错类型 */
 const PROXY_URL_RE = /^(https?|socks[45]?):\/\/[^\s/]+$/i;
@@ -44,9 +46,10 @@ function setProxyConfig(network) {
 }
 
 /** 启动时与保存设置后都调这一个口子；旧连接要掐掉，否则 keep-alive 会继续走老路由 */
-async function applyProxy(network) {
-  const { session } = require('electron');
+async function applyProxy(network, previousNetwork) {
   const config = setProxyConfig(network);
+  if (previousNetwork !== undefined && isDeepStrictEqual(config, setProxyConfig(previousNetwork))) return null;
+  const { session } = require('electron');
   await session.defaultSession.setProxy(config);
   try {
     await session.defaultSession.closeAllConnections();
@@ -54,17 +57,27 @@ async function applyProxy(network) {
   return { mode: config.mode };
 }
 
-/** 「当前系统代理」那一行：解析 Chromium 的结果，直连时给人话而不是空串 */
+let systemProxySession;
+
+/** 单独解析系统代理，避免读取应用当前保存的直连或手动配置。 */
 async function systemProxyText(url = 'https://github.com') {
   try {
     const { session } = require('electron');
-    const raw = await session.defaultSession.resolveProxy(url);
-    const rule = String(raw || '').trim();
-    const proxy = rule.match(/PROXY\s+([^\s;]+)/i);
-    if (proxy) return proxy[1];
-    return '';
+    systemProxySession ??= (async () => {
+      const part = session.fromPartition('novo-system-proxy-status', { cache: false });
+      await part.setProxy(setProxyConfig({ proxyMode: 'system' }));
+      return part;
+    })().catch((error) => {
+      systemProxySession = undefined;
+      throw error;
+    });
+    const part = await systemProxySession;
+    const raw = await part.resolveProxy(url);
+    const rule = raw.split(';', 1)[0].trim();
+    if (rule === 'DIRECT') return '';
+    return rule.replace(/^PROXY\s+/i, '') || null;
   } catch (_) {
-    return '';
+    return null;
   }
 }
 

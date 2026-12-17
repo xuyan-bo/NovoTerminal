@@ -42,6 +42,26 @@
     </el-radio-group>
   </el-form-item>
 
+  <div class="set-group-title">{{ $t('settings.groupLog') }}</div>
+  <el-form-item>
+    <template #label>
+      {{ $t('settings.logTotal') }}
+      <el-tooltip :content="$t('settings.logTotalTip')" placement="top">
+        <el-icon><InfoFilled /></el-icon>
+      </el-tooltip>
+    </template>
+    <el-input-number
+      :model-value="logTotalMb"
+      :min="LOG_TOTAL_MIN_MB"
+      :max="LOG_TOTAL_MAX_MB"
+      :step="5"
+      controls-position="right"
+      @update:model-value="$emit('update:log-total-mb', $event)"
+    />
+  </el-form-item>
+
+  <slot />
+
   <div class="set-group-title">{{ $t('settings.groupNetwork') }}</div>
   <el-form-item>
     <template #label>
@@ -56,12 +76,11 @@
       <el-option value="manual" :label="$t('settings.proxyManual')" />
     </el-select>
   </el-form-item>
-  <!-- 系统档只读展示：让用户一眼确认梯子到底有没有被认到，而不是猜 -->
   <el-form-item v-if="network.proxyMode === 'system'" :label="$t('settings.proxySystemCurrent')">
-    <span class="proxy-note mono">{{ systemProxy || $t('settings.proxySystemNone') }}</span>
+    <span class="proxy-note mono">{{ systemProxy === null ? '—' : systemProxy || $t('settings.proxySystemNone') }}</span>
   </el-form-item>
   <el-form-item v-if="network.proxyMode === 'system'" :label="$t('settings.proxyBypass')">
-    <span class="proxy-note mono">{{ $t('settings.proxyBypassBuiltin') }}</span>
+    <span class="proxy-note mono">{{ $t('settings.proxyBypassSystem') }}</span>
   </el-form-item>
   <template v-if="network.proxyMode === 'manual'">
     <el-form-item :label="$t('settings.proxyUrl')" prop="network.proxyUrl">
@@ -83,30 +102,14 @@
       <el-button :loading="testing" @click="test">{{ $t('settings.proxyTest') }}</el-button>
     </el-form-item>
   </template>
-
-  <div class="set-group-title">{{ $t('settings.groupLog') }}</div>
-  <el-form-item>
-    <template #label>
-      {{ $t('settings.logTotal') }}
-      <el-tooltip :content="$t('settings.logTotalTip')" placement="top">
-        <el-icon><InfoFilled /></el-icon>
-      </el-tooltip>
-    </template>
-    <el-input-number
-      :model-value="logTotalMb"
-      :min="LOG_TOTAL_MIN_MB"
-      :max="LOG_TOTAL_MAX_MB"
-      :step="5"
-      controls-position="right"
-      @update:model-value="$emit('update:log-total-mb', $event)"
-    />
-  </el-form-item>
 </template>
 
 <script>
 import { api, unwrap } from '../../../store';
 import { t } from '../../../i18n';
 import { LOG_TOTAL_MIN_MB, LOG_TOTAL_MAX_MB } from '../../../constants';
+
+const PROXY_REFRESH_MS = 5000;
 
 export default {
   name: 'SettingsGeneral',
@@ -116,6 +119,7 @@ export default {
     lang: { type: String, default: 'zh' },
     closeAction: { type: String, default: 'ask' },
     logTotalMb: { type: Number, default: null },
+    active: { type: Boolean, default: false },
     /** 网络代理草稿：{ proxyMode, proxyUrl, proxyBypass }，保存由容器统一提交 */
     network: {
       type: Object,
@@ -132,23 +136,32 @@ export default {
   ],
   data() {
     return {
-      /** 系统档解析出来的代理地址；空串表示直连（或读不到） */
-      systemProxy: '',
+      systemProxy: null,
       testing: false,
     };
   },
+  computed: {
+    showSystemProxy() {
+      return this.active && this.network.proxyMode === 'system';
+    },
+  },
   watch: {
-    'network.proxyMode': {
-      immediate: true,
-      handler(v) {
-        if (v === 'system') this.loadSystemProxy();
-      },
+    showSystemProxy(show) {
+      this.stopProxyRefresh();
+      this.systemProxy = null;
+      if (show) this.startProxyRefresh();
     },
   },
   created() {
     // 模板里引用的静态界限值：普通实例字段，不需要 Vue 观测
     this.LOG_TOTAL_MIN_MB = LOG_TOTAL_MIN_MB;
     this.LOG_TOTAL_MAX_MB = LOG_TOTAL_MAX_MB;
+    this._proxyRefresh = null;
+    this._proxyTimer = null;
+    if (this.showSystemProxy) this.startProxyRefresh();
+  },
+  beforeUnmount() {
+    this.stopProxyRefresh();
   },
   methods: {
     patch(part) {
@@ -157,14 +170,25 @@ export default {
     onMode(v) {
       this.patch({ proxyMode: v });
     },
-    async loadSystemProxy() {
+    startProxyRefresh() {
       if (!api.proxyStatus) return;
+      this._proxyRefresh = new AbortController();
+      this.loadSystemProxy(this._proxyRefresh.signal);
+    },
+    stopProxyRefresh() {
+      this._proxyRefresh?.abort();
+      this._proxyRefresh = null;
+      clearTimeout(this._proxyTimer);
+    },
+    async loadSystemProxy(signal) {
+      let system = null;
       try {
         const r = unwrap(await api.proxyStatus());
-        this.systemProxy = (r && r.system) || '';
-      } catch (_) {
-        this.systemProxy = '';
-      }
+        system = r?.system ?? null;
+      } catch (_) { /* 查询失败时显示未知，下一次刷新重试。 */ }
+      if (signal.aborted) return;
+      this.systemProxy = system;
+      this._proxyTimer = setTimeout(() => this.loadSystemProxy(signal), PROXY_REFRESH_MS);
     },
     async test() {
       if (!api.proxyTest) return;

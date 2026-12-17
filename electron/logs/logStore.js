@@ -43,11 +43,18 @@ function scrubCliSecrets(text) {
   return String(text).replace(CLI_SECRET_RE, '$1[redacted]');
 }
 
+function redactToolOutput(text) {
+  return scrubCliSecrets(text ?? '')
+    .replace(/(-----BEGIN [^\r\n]*PRIVATE KEY-----)[\s\S]*?(?:-----END [^\r\n]*PRIVATE KEY-----|$)/g, '$1 [redacted]')
+    .replace(/^(.*?\b(?:requirepass|masterauth|sentinel\s+auth-pass\s+\S+)\s+).+$/gim, '$1[redacted]')
+    .replace(/^(.*?\b(?:[\w-]*(?:PASSWORD|PASSWD|SECRET|API_KEY|ACCESS_TOKEN|PRIVATE_KEY)|MINIO_ROOT_USER)\s*[:=]\s*).+$/gim, '$1[redacted]');
+}
+
 /** Log entries are technical facts (host/port/code/duration) — never credentials. */
 function sanitizeMeta(meta) {
   if (meta == null) return undefined;
   const t = typeof meta;
-  if (t === 'string') return scrubCliSecrets(meta);
+  if (t === 'string') return redactToolOutput(meta);
   if (t === 'number' || t === 'boolean') return meta;
   if (Array.isArray(meta)) return meta.map(sanitizeMeta);
   if (t === 'object') {
@@ -402,4 +409,4 @@ class LogStore {
   }
 }
 
-module.exports = { LogStore };
+module.exports = { LogStore, redactToolOutput };

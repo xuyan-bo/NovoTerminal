@@ -37,11 +37,21 @@ describe('规则链求值', () => {
     expect(baseline('auto', false)).toBe('ask');
   });
 
-  it('内置默认规则要求先确认敏感文件的读取，完全访问也不例外', () => {
+  it('完全访问取消默认的文件读取确认，显式审批规则仍生效', () => {
     expect(DEFAULT_RULES.some((rule) => rule.resource === '*.env')).toBe(true);
-    expect(evaluate({ action: 'read', resource: '/opt/app/.env', readOnly: true, mode: 'full' }).effect).toBe('ask');
+    const read = { action: 'read', resource: '/opt/app/.env', readOnly: true, mode: 'full' };
+    expect(evaluate(read).effect).toBe('allow');
+    expect(evaluate({ ...read, mode: 'auto' }).effect).toBe('ask');
+    expect(evaluate({ ...read, rules: [{ action: 'read', resource: '*.env', effect: 'deny' }] }).effect).toBe('deny');
+    expect(evaluate({ ...read, rules: [{ action: 'read', resource: '*.env', effect: 'ask' }] }).effect).toBe('ask');
     expect(evaluate({ action: 'read', resource: '/opt/app/.env.example', readOnly: true, mode: 'full' }).effect).toBe('allow');
     expect(evaluate({ action: 'read', resource: '/opt/app/README.md', readOnly: true, mode: 'auto' }).effect).toBe('allow');
+  });
+
+  it('旧版未绑定资产的远端文件放行不再跨主机匹配', () => {
+    const resource = '/opt/app/file';
+    const rules = [{ action: 'edit', resource, effect: 'allow' }];
+    expect(evaluate({ action: 'edit', resource, assetId: 'asset-a', rules }).effect).toBe('ask');
   });
 
   it('用户规则后匹配者胜，可把 ask 变 allow 或 deny', () => {
@@ -108,8 +118,12 @@ describe('「始终允许」的模式提取', () => {
     expect(urlPattern('file:///tmp/a')).toEqual([]);
   });
 
-  it('文件路径精确保存，不泛化成目录', () => {
-    expect(pathRule('edit', '/opt/app/conf/a.yml')).toEqual([{ action: 'edit', resource: '/opt/app/conf/a.yml', effect: 'allow' }]);
-    expect(pathRule('edit', '')).toEqual([]);
+  it('文件规则只允许批准过的资产和路径', () => {
+    const resource = '/opt/app/conf/a.yml';
+    const rules = normalizeRules(pathRule('edit', resource, 'asset-a'));
+    expect(rules[0]).toMatchObject({ action: 'edit', resource, assetId: 'asset-a', effect: 'allow' });
+    expect(evaluate({ action: 'edit', resource, assetId: 'asset-a', rules }).effect).toBe('allow');
+    expect(evaluate({ action: 'edit', resource, assetId: 'asset-b', rules }).effect).toBe('ask');
+    expect(pathRule('edit', resource)).toEqual([]);
   });
 });

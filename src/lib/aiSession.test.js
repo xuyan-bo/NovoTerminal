@@ -125,4 +125,13 @@ describe('落盘记录回放', () => {
     expect(rowsFromRecord([])).toEqual([]);
     expect(rowsFromRecord(null)).toEqual([]);
   });
+
+  it('巡检过程重开对话后仍保留结构化结果', () => {
+    const rows = [{ label: 'exists /etc/app.conf', target: 'web-1', state: 'unknown', detail: '目标不可用' }];
+    const history = rowsFromRecord([
+      { role: 'user', text: '检查资产' },
+      { role: 'step', name: 'run_checks', channel: 'ops', state: 'unknown', rows },
+    ]);
+    expect(history.find((item) => item.kind === 'turn').nodes[0]).toMatchObject({ nk: 'cmd', rows, state: 'unknown' });
+  });
 });

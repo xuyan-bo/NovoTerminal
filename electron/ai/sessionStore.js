@@ -13,6 +13,8 @@
  */
 
 const fs = require('fs');
+const { redactToolOutput } = require('../logs/logStore');
+const { normalizeRows, normalizeWorkflow, normalizeJob } = require('./aiOps');
 const fsp = require('fs/promises');
 const path = require('path');
 const { normalizeRules } = require('./aiPermission');
@@ -238,6 +240,10 @@ class AiSessionStore {
       context,
     };
     const targets = normalizeTargetAssets(record.targetAssets);
+    const workflows = record.workflows ?? prev?.workflows;
+    if (Array.isArray(workflows)) rec.workflows = workflows.slice(-12).map((item) => normalizeWorkflow(item, redactToolOutput)).filter(Boolean);
+    const jobs = record.jobs ?? prev?.jobs;
+    if (Array.isArray(jobs)) rec.jobs = jobs.slice(-24).map((item) => normalizeJob(item, redactToolOutput)).filter(Boolean);
     if (targets) rec.targetAssets = targets;
     // 会话覆盖项随记录落盘：只有调用方显式给了字段才覆盖，没给时沿用旧值，
     // 避免某条只写正文的归档路径把磁盘上的审批级别/模型选择洗掉
@@ -515,6 +521,10 @@ class AiSessionStore {
   _parseRecord(parsed, skipContext) {
     if (!parsed || !Array.isArray(parsed.messages) || typeof parsed.id !== 'string') return null;
     parsed.messages = parsed.messages.map(normalizeMessage).filter(Boolean);
+    if (Array.isArray(parsed.workflows)) {
+      parsed.workflows = parsed.workflows.slice(-12).map((item) => normalizeWorkflow(item, redactToolOutput)).filter(Boolean);
+    }
+    if (Array.isArray(parsed.jobs)) parsed.jobs = parsed.jobs.slice(-24).map((item) => normalizeJob(item, redactToolOutput)).filter(Boolean);
     parsed.title = str(parsed.title, 120);
     const ov = normalizeOverrides(parsed);
     delete parsed.permission;
@@ -546,7 +556,7 @@ function normalizeAgentEntry(e) {
       k: 'step',
       tool: str(e.tool, 60),
       label: str(e.label, 200),
-      out: str(e.out, OUTPUT_CHARS),
+      out: str(redactToolOutput(e.out), OUTPUT_CHARS),
       failed: !!e.failed,
       elapsed: numOrNull(e.elapsed),
       exitCode: Number.isInteger(e.exitCode) ? e.exitCode : null,
@@ -645,7 +655,8 @@ function normalizeMessage(m) {
     const out = {
       role: 'agent',
       agentId: str(m.agentId, 60),
-      task: str(m.task, TEXT_CHARS),
+      // 任务提示是用户/主助手决定的完整输入，和用户消息同档，不按过程文本的长度砍
+      task: str(m.task, ANSWER_CHARS),
       steps: Number.isInteger(m.steps) && m.steps >= 0 ? m.steps : 0,
       entries,
       state: ['done', 'failed', 'canceled', 'running'].includes(m.state) ? m.state : 'done',
@@ -660,12 +671,13 @@ function normalizeMessage(m) {
       name: str(m.name, 60),
       command: str(m.command, TEXT_CHARS),
       channel: str(m.channel, 20),
-      state: ['done', 'denied', 'failed', 'stopped'].includes(m.state) ? m.state : 'done',
+      state: ['done', 'denied', 'failed', 'stopped', 'background', 'unknown'].includes(m.state) ? m.state : 'done',
       exitCode: Number.isInteger(m.exitCode) ? m.exitCode : null,
       ms: Number.isFinite(m.ms) ? m.ms : null,
       auto: !!m.auto,
-      output: str(m.output, OUTPUT_CHARS),
+      output: str(redactToolOutput(m.output), OUTPUT_CHARS),
     };
+    if (Array.isArray(m.rows)) out.rows = normalizeRows(m.rows, redactToolOutput);
     // 多机命令卡按主机逐条落盘，hosts 行带资产名，回放时才能继续按资产名标注
     const hosts = normalizeHostRows(m.hosts);
     if (hosts) out.hosts = hosts;
@@ -684,7 +696,7 @@ function normalizeHostRows(list) {
       sessionId: str(h.sessionId, 100),
       host: str(h.host, 200),
       assetName: str(h.assetName, 120),
-      state: ['done', 'failed', 'stopped'].includes(h.state) ? h.state : 'done',
+      state: ['done', 'failed', 'stopped', 'background', 'unknown', 'denied'].includes(h.state) ? h.state : 'done',
     };
     if (Number.isInteger(h.exitCode)) row.exitCode = h.exitCode;
     out.push(row);

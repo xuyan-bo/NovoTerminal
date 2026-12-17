@@ -4,6 +4,7 @@
  */
 const path = require('path');
 const { BrowserWindow, dialog, screen } = require('electron');
+const { createHostKeyVerifier } = require('../ssh/hostKeys');
 
 /** 拆分窗分组序号：只在 session 通道里递增，跨窗口搬运时用来生成 gid */
 let detachedGroupSeq = 0;
@@ -154,7 +155,7 @@ module.exports = function registerSessionIpc(ctx) {
    * 弹一次输入框），但不建页签——像首页监控一样静默连，chips 的状态点由 ssh:state 广播驱动。
    * 不记「最近连接」：这是 AI 面板代用户建立的通道，不该污染连接历史。
    */
-  handle('ai:target-connect', async (sender, assetId) => {
+  handle('ai:target-connect', async (sender, assetId, automatic) => {
     const hit = store.findAsset(String(assetId || ''));
     if (!hit) throw Object.assign(new Error('asset not found'), { code: 'SSH_ASSET' });
     if (hit.asset.aiAccess !== 'allow') {
@@ -163,9 +164,20 @@ module.exports = function registerSessionIpc(ctx) {
     const method = hit.asset.methods && hit.asset.methods.ssh;
     if (!method) throw Object.assign(new Error('method not found'), { code: 'SSH_METHOD' });
     const port = method.port || 22;
-    const { auth } = await resolveAuthForWindow(sender, hit.asset, 'ssh', port);
+    const reconnecting = automatic === true;
+    const auth = reconnecting
+      ? store.resolveAssetAuth(hit.asset, 'ssh')
+      : (await resolveAuthForWindow(sender, hit.asset, 'ssh', port)).auth;
+    if (reconnecting) {
+      logger.info('ssh', 'ai workspace reconnecting', { assetId: hit.asset.id, host: hit.asset.host, port });
+      if (auth.needsPrompt) {
+        throw Object.assign(new Error('Saved SSH credentials required for automatic reconnect'), { code: 'AUTH_REQUIRED' });
+      }
+    }
     const result = await sshSessions.connect({
-      ...sshRequestContext(sender),
+      ...(reconnecting
+        ? { ownerId: sender.id, verifyHostKey: createHostKeyVerifier({ log: logger }) }
+        : sshRequestContext(sender)),
       assetId: hit.asset.id,
       asset: { host: hit.asset.host },
       auth,

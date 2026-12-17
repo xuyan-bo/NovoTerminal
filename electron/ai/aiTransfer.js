@@ -5,8 +5,8 @@
  * 已建好的连接上开通道，不新建 TCP，也不走 SftpManager（那套 connId 绑窗口，AI 用不了）。
  *
  * 三个方向共用一套「读取端 / 写入端」描述符，所以目录递归、进度节流、中止只有一份实现：
- *   本地 → 远端  fastPut
- *   远端 → 本地  fastGet
+ *   本地 → 远端  SFTP 流写入暂存文件，校验后发布
+ *   远端 → 本地  SFTP 流写入暂存文件，校验后发布
  *   远端 → 远端  createReadStream().pipe(createWriteStream())，不落本地磁盘
  *
  * 列举与递归共用一个遍历器：先看目录再决定传什么，和整目录上传需要的是同一件事。
@@ -14,6 +14,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const { pipeline } = require('stream/promises');
+const { Writable } = require('stream');
+const { acquireChannel, channelOpened } = require('../ssh/exec');
 
 /** 单次列举返回的条目上限。列 /usr/lib 这种目录有上万项，全塞给模型会撑爆上下文。 */
 const LIST_DEFAULT_LIMIT = 200;
@@ -28,11 +32,12 @@ const WALK_MAX_DEPTH = 24;
 const PROGRESS_MS = 400;
 /** SFTP 通道空闲多久后主动关掉；SSH 连接本身由会话管理器管生命周期。 */
 const SFTP_IDLE_MS = 5 * 60 * 1000;
+const SFTP_OPEN_TIMEOUT_MS = 10000;
+const SFTP_IDLE_TIMEOUT_MS = 30000;
 
-/** sessionId → { sftp, client, at, timer }；SFTP 子系统握手有开销，一个回合里反复用同一个。 */
+/** 按 SSH client 复用通道，活跃传输期间不触发空闲回收。 */
 const handles = new Map();
-/** 连接断开只需要挂一次监听，重复挂会累积。 */
-const watched = new WeakSet();
+const pendingHandles = new WeakMap();
 
 function xferError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -95,69 +100,107 @@ function matcher(pattern) {
 /** 空闲回收：只摘自己这张表，不动 SSH 连接本身。 */
 function touchIdle(key, rec) {
   if (rec.timer) clearTimeout(rec.timer);
+  if (rec.users) return;
   rec.timer = setTimeout(() => {
     const cur = handles.get(key);
     if (cur !== rec) return;
-    handles.delete(key);
     try { rec.sftp.end(); } catch (_) {}
   }, SFTP_IDLE_MS);
   if (rec.timer.unref) rec.timer.unref();
 }
 
-function openSftp(host) {
+async function openSftp(host, signal) {
   const client = host && host.target && host.target.client;
   if (!client) return Promise.reject(xferError('AI_XFER_NO_CHANNEL', 'no live ssh channel'));
-  const key = host.sessionId || host.host;
-  const hit = handles.get(key);
-  if (hit && hit.client === client) {
-    hit.at = Date.now();
-    touchIdle(key, hit);
-    return Promise.resolve(hit.sftp);
-  }
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    client.sftp((err, sftp) => {
-      if (settled) return;
-      settled = true;
-      if (err) return reject(xferError('AI_XFER_NO_SFTP', 'sftp unavailable: ' + err.message));
-      const rec = { sftp, client, at: Date.now(), timer: null };
-      handles.set(key, rec);
-      touchIdle(key, rec);
-      if (!watched.has(client)) {
-        watched.add(client);
-        const drop = () => {
-          const cur = handles.get(key);
-          if (cur && cur.client === client) {
-            if (cur.timer) clearTimeout(cur.timer);
-            handles.delete(key);
-          }
+  checkCanceled(signal);
+  let record = handles.get(client);
+  if (!record) {
+    if (!pendingHandles.has(client)) {
+      const opening = acquireChannel(client).then((release) => new Promise((resolve, reject) => {
+        let finished = false;
+        const claim = () => {
+          if (finished) return false;
+          finished = true;
+          clearTimeout(timer);
+          client.removeListener?.('close', onClose);
+          return true;
         };
-        try {
-          client.once('close', drop);
-          client.once('end', drop);
-        } catch (_) { /* 老连接可能已摘掉监听接口，忽略即可 */ }
+        const fail = (error) => {
+          if (!claim()) return;
+          release(false);
+          reject(error);
+        };
+        const onClose = () => fail(xferError('AI_XFER_NO_CHANNEL', 'SSH connection closed during SFTP handshake'));
+        const timer = setTimeout(() => fail(xferError('AI_XFER_OPEN_TIMEOUT', 'SFTP handshake timed out')), SFTP_OPEN_TIMEOUT_MS);
+        client.once?.('close', onClose);
+        const onOpen = (err, sftp) => {
+          if (err) {
+            fail(xferError('AI_XFER_NO_SFTP', 'sftp unavailable: ' + err.message));
+            return;
+          }
+          if (!claim()) {
+            try { sftp.end(); } catch (_) {}
+            return;
+          }
+          channelOpened(client);
+          const rec = { sftp, users: 0, timer: null };
+          const drop = () => {
+            if (handles.get(client) !== rec) return;
+            clearTimeout(rec.timer);
+            handles.delete(client);
+            sftp.removeListener?.('close', drop);
+            client.removeListener?.('close', drop);
+            release();
+          };
+          handles.set(client, rec);
+          client.once?.('close', drop);
+          sftp.once?.('close', drop);
+          touchIdle(client, rec);
+          resolve(rec);
+        };
+        try { client.sftp(onOpen); }
+        catch (error) { onOpen(error); }
+      })).finally(() => pendingHandles.delete(client));
+      pendingHandles.set(client, opening);
+    }
+    const pending = pendingHandles.get(client);
+    if (!signal) record = await pending;
+    else {
+      let cancel;
+      try {
+        const aborted = new Promise((_, reject) => {
+          cancel = () => reject(xferError('AI_XFER_CANCELED', 'SFTP operation canceled'));
+          if (signal.aborted) cancel();
+          else signal.addEventListener('abort', cancel, { once: true });
+        });
+        record = await Promise.race([pending, aborted]);
+      } finally {
+        signal.removeEventListener('abort', cancel);
       }
-      resolve(sftp);
-    });
-  });
+    }
+  }
+  checkCanceled(signal);
+  record.users += 1;
+  touchIdle(client, record);
+  return {
+    sftp: record.sftp,
+    release: () => {
+      record.users -= 1;
+      if (handles.get(client) === record) touchIdle(client, record);
+    },
+  };
 }
 
 function remoteDir(sftp, p) {
-  return new Promise((resolve, reject) => {
-    sftp.readdir(p, (err, list) => (err ? reject(err) : resolve(list)));
-  });
+  return sftpRequest(sftp, 'readdir', p);
 }
 
 function remoteStat(sftp, p) {
-  return new Promise((resolve, reject) => {
-    sftp.stat(p, (err, st) => (err ? reject(err) : resolve(st)));
-  });
+  return sftpRequest(sftp, 'stat', p);
 }
 
 function remoteMkdir(sftp, p) {
-  return new Promise((resolve, reject) => {
-    sftp.mkdir(p, (err) => (err ? reject(err) : resolve()));
-  });
+  return sftpRequest(sftp, 'mkdir', p);
 }
 
 /**
@@ -174,7 +217,7 @@ async function ensureRemoteDir(sftp, dirPath, seen) {
     return;
   } catch (err) {
     // stat 失败基本等于「还不存在」，往下逐级创建；不是这原因的（比如权限）交给 mkdir 报出来
-    if (err && err.code === 'AI_XFER_NOT_DIR') throw err;
+    if (err.code !== 2 && err.code !== 'ENOENT') throw err;
     const parent = posixDir(dirPath);
     if (parent && parent !== dirPath) await ensureRemoteDir(sftp, parent, seen);
     try {
@@ -335,107 +378,170 @@ async function listDir(side, opts = {}) {
   return { ok: true, text: head + '：\n' + lines.join('\n') + tail };
 }
 
-function putFile(localPath, sftp, remotePath, onBytes, signal) {
-  return new Promise((resolve, reject) => {
-    let last = 0;
-    let canceled = false;
-    const step = (transferred, chunk, total) => {
-      if (signal && signal.aborted) {
-        canceled = true;
-        return false;
-      }
-      const now = Date.now();
-      if (onBytes && (now - last >= PROGRESS_MS || transferred === total)) {
-        last = now;
-        onBytes(transferred, total);
-      }
-      return true;
-    };
-    sftp.fastPut(localPath, remotePath, { concurrency: 16, chunkSize: 64 * 1024, step }, (err) => {
-      if (canceled) return reject(xferError('AI_XFER_CANCELED', 'transfer canceled'));
-      if (err) return reject(err);
-      resolve();
-    });
-  });
+async function streamFile(source, destination, onBytes, signal, onChunk) {
+  let transferred = 0;
+  let last = 0;
+  const idle = new AbortController();
+  const timeout = () => idle.abort(xferError('AI_XFER_TIMEOUT', '文件传输长时间没有进展'));
+  const timer = setTimeout(timeout, SFTP_IDLE_TIMEOUT_MS);
+  const progress = (chunk) => {
+    timer.refresh();
+    onChunk?.(chunk);
+    transferred += chunk.length;
+    const now = Date.now();
+    if (now - last >= PROGRESS_MS) {
+      last = now;
+      onBytes?.(transferred);
+    }
+  };
+  source.on('data', progress);
+  try {
+    await pipeline(source, destination, { signal: signal ? AbortSignal.any([signal, idle.signal]) : idle.signal });
+  } catch (error) {
+    checkCanceled(signal);
+    if (idle.signal.aborted) throw idle.signal.reason;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    source.removeListener('data', progress);
+  }
+  onBytes?.(transferred);
+  return transferred;
 }
 
-function getFile(sftp, remotePath, localPath, onBytes, signal) {
+function sftpRequest(sftp, method, ...args) {
   return new Promise((resolve, reject) => {
-    let last = 0;
-    let canceled = false;
-    const step = (transferred, chunk, total) => {
-      if (signal && signal.aborted) {
-        canceled = true;
-        return false;
-      }
-      const now = Date.now();
-      if (onBytes && (now - last >= PROGRESS_MS || transferred === total)) {
-        last = now;
-        onBytes(transferred, total);
-      }
-      return true;
-    };
-    sftp.fastGet(remotePath, localPath, { concurrency: 16, chunkSize: 64 * 1024, step }, (err) => {
-      if (canceled) return reject(xferError('AI_XFER_CANCELED', 'transfer canceled'));
-      if (err) return reject(err);
-      resolve();
-    });
-  });
-}
-
-/**
- * 远端到远端：两条 SFTP 流直接对接。数据过内存不过磁盘，
- * 带宽是一倍而不是「先落本地再传」的两倍。
- */
-function pipeFile(srcSftp, srcPath, dstSftp, dstPath, onBytes, signal) {
-  return new Promise((resolve, reject) => {
-    let done = 0;
-    let last = 0;
-    let settled = false;
-    let rs;
-    let ws;
-    const finish = (fn, arg) => {
-      if (settled) return;
-      settled = true;
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-      fn(arg);
-    };
-    const onAbort = () => {
-      try { if (rs) rs.destroy(); } catch (_) {}
-      try { if (ws) ws.destroy(); } catch (_) {}
-      finish(reject, xferError('AI_XFER_CANCELED', 'transfer canceled'));
-    };
+    const timer = setTimeout(() => reject(xferError('AI_XFER_TIMEOUT', 'SFTP ' + method + ' 等待响应超时')), SFTP_IDLE_TIMEOUT_MS);
     try {
-      rs = srcSftp.createReadStream(srcPath);
-      ws = dstSftp.createWriteStream(dstPath);
-    } catch (err) {
-      return finish(reject, err);
+      sftp[method](...args, (error, value) => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve(value);
+      });
+    } catch (error) {
+      clearTimeout(timer);
+      reject(error);
     }
-    if (signal) {
-      if (signal.aborted) return onAbort();
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    rs.on('data', (chunk) => {
-      done += chunk.length;
-      const now = Date.now();
-      if (onBytes && now - last >= PROGRESS_MS) {
-        last = now;
-        onBytes(done, 0);
-      }
-    });
-    rs.on('error', (err) => finish(reject, err));
-    ws.on('error', (err) => finish(reject, err));
-    ws.on('close', () => finish(resolve));
-    rs.pipe(ws);
   });
 }
 
-/** 把源端一个文件搬到目标端一个文件；三方向在这里分派。 */
-async function copyOne(from, to, fromPath, toPath, onBytes, signal) {
-  if (isRemote(from) && isRemote(to)) return pipeFile(from.sftp, fromPath, to.sftp, toPath, onBytes, signal);
-  if (!isRemote(from) && isRemote(to)) return putFile(fromPath, to.sftp, toPath, onBytes, signal);
-  if (isRemote(from) && !isRemote(to)) return getFile(from.sftp, fromPath, toPath, onBytes, signal);
-  throw xferError('AI_XFER_BAD_PAIR', 'local to local transfer is not supported');
+function checkCanceled(signal) {
+  if (signal?.aborted) throw xferError('AI_XFER_CANCELED', 'transfer canceled');
+}
+
+async function remoteVersion(sftp, file, signal) {
+  const stat = await sftpRequest(sftp, 'lstat', file).catch((error) => {
+    if (error.code === 2 || error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!stat) return null;
+  if (!stat.isFile()) throw xferError('AI_XFER_TARGET_TYPE', '目标必须是普通文件');
+  checkCanceled(signal);
+  const hash = crypto.createHash('sha256');
+  const sink = new Writable({ write(chunk, encoding, next) { next(); } });
+  const size = await streamFile(sftp.createReadStream(file), sink, null, signal, (chunk) => hash.update(chunk));
+  if (size !== stat.size) throw xferError('AI_XFER_CONFLICT', '读取目标版本期间文件发生变化');
+  return { stat, digest: hash.digest('hex') };
+}
+
+async function uploadOne(from, to, fromPath, toPath, size, onBytes, opts) {
+  const { signal, expectedSha256 } = opts;
+  checkCanceled(signal);
+  const version = await remoteVersion(to.sftp, toPath, signal);
+  const publish = () => stageRemoteFile(from, to, fromPath, toPath, size, onBytes, signal, version, expectedSha256);
+  return to.withWriteLock ? to.withWriteLock(toPath, publish) : publish();
+}
+
+async function stageRemoteFile(from, to, fromPath, toPath, size, onBytes, signal, version, expectedSha256) {
+  const sftp = to.sftp;
+  const existing = version?.stat;
+  const dir = posixJoin(posixDir(toPath), '.novo-upload-' + crypto.randomUUID());
+  const staged = posixJoin(dir, 'file');
+  checkCanceled(signal);
+  await sftpRequest(sftp, 'mkdir', dir, { mode: 0o700 });
+  let published = false;
+  let uncertain = false;
+  try {
+    checkCanceled(signal);
+    const source = isRemote(from) ? from.sftp.createReadStream(fromPath) : fs.createReadStream(fromPath);
+    const destination = sftp.createWriteStream(staged, { flags: 'wx' });
+    const hash = crypto.createHash('sha256');
+    const sent = await streamFile(source, destination, onBytes, signal, (chunk) => hash.update(chunk));
+    const expected = hash.digest('hex');
+    if (expectedSha256 && expected !== expectedSha256) throw xferError('AI_XFER_CHECKSUM', '上传内容与预期 SHA256 不符，未发布文件');
+    checkCanceled(signal);
+    const actual = await remoteStat(sftp, staged);
+    if (sent !== size || actual.size !== size) {
+      throw xferError('AI_XFER_SIZE', '暂存文件大小与源文件不一致');
+    }
+    if (expectedSha256 && (await remoteVersion(sftp, staged, signal))?.digest !== expectedSha256) {
+      throw xferError('AI_XFER_CHECKSUM', '目标暂存文件的 SHA256 与清单不符，未发布文件');
+    }
+    if (existing) {
+      if (Number.isInteger(existing.uid) && Number.isInteger(existing.gid)
+        && (existing.uid !== actual.uid || existing.gid !== actual.gid)) {
+        await sftpRequest(sftp, 'chown', staged, existing.uid, existing.gid);
+      }
+      if (Number.isInteger(existing.mode) && (existing.mode & 0o777) !== (actual.mode & 0o777)) {
+        await sftpRequest(sftp, 'chmod', staged, existing.mode & 0o777);
+      }
+    }
+    const current = await remoteVersion(sftp, toPath, signal);
+    if (current?.digest !== version?.digest || current?.stat.mode !== existing?.mode
+      || current?.stat.uid !== existing?.uid || current?.stat.gid !== existing?.gid) {
+      throw xferError('AI_XFER_CONFLICT', '目标文件在发布前发生变化，未覆盖，请重新核对目标');
+    }
+    checkCanceled(signal);
+    try {
+      await sftpRequest(sftp, existing ? 'ext_openssh_rename' : 'rename', staged, toPath);
+    } catch (error) {
+      const explicit = Number.isInteger(error.code) || ['EEXIST', 'EACCES', 'EPERM', 'ENOENT'].includes(error.code)
+        || error.message === 'Server does not support this extended request';
+      if (explicit) throw error;
+      uncertain = true;
+      const [remote, stagedGone] = await Promise.all([
+        remoteVersion(sftp, toPath, signal).catch(() => null),
+        sftpRequest(sftp, 'lstat', staged).then(() => false, (error) => error.code === 2 || error.code === 'ENOENT'),
+      ]);
+      if (remote?.digest !== expected || !stagedGone) {
+        throw xferError('AI_XFER_UNVERIFIED', '未收到发布确认，当前无法核实目标文件。请先回读目标后再重试。');
+      }
+      uncertain = false;
+    }
+    published = true;
+  } finally {
+    if (!uncertain) {
+      if (!published) await sftpRequest(sftp, 'unlink', staged).catch(() => {});
+      await sftpRequest(sftp, 'rmdir', dir).catch(() => {});
+    }
+  }
+}
+
+function publishLocalFile(staged, file, overwrite) {
+  return overwrite === true ? fs.promises.rename(staged, file) : fs.promises.link(staged, file);
+}
+
+async function downloadOne(from, fromPath, toPath, size, onBytes, opts) {
+  const dir = await fs.promises.mkdtemp(path.join(path.dirname(toPath), '.novo-download-'));
+  const staged = path.join(dir, 'file');
+  try {
+    checkCanceled(opts.signal);
+    await streamFile(from.sftp.createReadStream(fromPath), fs.createWriteStream(staged), onBytes, opts.signal);
+    if ((await fs.promises.stat(staged)).size !== size) {
+      throw xferError('AI_XFER_SIZE', '下载的文件大小与源文件不一致');
+    }
+    if (opts.expectedSha256) {
+      const hash = crypto.createHash('sha256');
+      for await (const chunk of fs.createReadStream(staged, { signal: opts.signal })) hash.update(chunk);
+      if (hash.digest('hex') !== opts.expectedSha256) {
+        throw xferError('AI_XFER_CHECKSUM', '下载的文件 SHA256 与清单不符');
+      }
+    }
+    checkCanceled(opts.signal);
+    await publishLocalFile(staged, toPath, opts.overwrite);
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
+  }
 }
 
 /** 目标端补父目录：远端要逐级 mkdir，本地用 mkdir -p 语义。 */
@@ -475,19 +581,23 @@ async function transfer(from, to, opts = {}) {
     const total = Number(st.size) || 0;
     let sent = 0;
     // 单文件不报件数：total=0 时面板只显示「已传 / 总量」，比「1/1 文件」更符合直觉
-    await copyOne(from, to, srcPath, dstPath, (n, t) => {
+    const progress = (n, t) => {
       sent = n;
       if (onProgress) onProgress({ files: 1, done: 0, total: 0, bytes: sent, totalBytes: t || total });
-    }, signal);
+    };
+    if (isRemote(to)) await uploadOne(from, to, srcPath, dstPath, total, progress, opts);
+    else await downloadOne(from, srcPath, dstPath, total, progress, opts);
     return { files: 1, bytes: total, isDir: false };
   }
 
   if (!opts.recursive) {
     throw xferError('AI_XFER_NEED_RECURSIVE', 'source is a directory; pass recursive=true to transfer it');
   }
+  if (opts.expectedSha256) throw xferError('AI_XFER_CHECKSUM', '指定 SHA256 时只支持传输单个文件');
 
   const reader = readerOf(from);
   const { items, truncated } = await collectTree(reader, srcPath, { maxDepth: WALK_MAX_DEPTH, maxItems: WALK_MAX_FILES });
+  if (truncated) throw xferError('AI_XFER_TOO_MANY_FILES', '目录超过单次传输范围，请缩小范围后重试');
   const files = items.filter((it) => !it.isDir);
   if (!files.length) return { files: 0, bytes: 0, isDir: true, empty: true };
 
@@ -504,14 +614,16 @@ async function transfer(from, to, opts = {}) {
     const fromPath = isRemote(from) ? posixJoin(srcPath, it.rel) : path.join(srcPath, it.rel.split('/').join(path.sep));
     const toPath = isRemote(to) ? posixJoin(dstPath, it.rel) : path.join(dstPath, it.rel.split('/').join(path.sep));
     await ensureParent(to, toPath, seen);
-    await copyOne(from, to, fromPath, toPath, (n) => {
+    const progress = (n) => {
       if (onProgress) {
         onProgress({
           files: doneFiles + 1, done: doneFiles + 1, total: files.length,
           bytes: doneBytes + n, totalBytes,
         });
       }
-    }, signal);
+    };
+    if (isRemote(to)) await uploadOne(from, to, fromPath, toPath, Number(it.size) || 0, progress, opts);
+    else await downloadOne(from, fromPath, toPath, Number(it.size) || 0, progress, opts);
     doneFiles += 1;
     doneBytes += Number(it.size) || 0;
     if (onProgress) onProgress({ files: doneFiles, done: doneFiles, total: files.length, bytes: doneBytes, totalBytes, name: it.rel });
@@ -577,7 +689,7 @@ async function resolveTargetPath(from, to, srcPath) {
 }
 
 module.exports = {
-  listDir, transfer, inspectSource, resolveTargetPath, openSftp,
+  listDir, transfer, inspectSource, resolveTargetPath, openSftp, publishLocalFile,
   posixJoin, posixBase, posixDir, fmtSize, fmtTime,
   LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, LIST_MAX_DEPTH, WALK_MAX_FILES,
 };

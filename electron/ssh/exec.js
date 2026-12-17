@@ -1,9 +1,101 @@
 const iconv = require('iconv-lite');
 
 const DEFAULT_TIMEOUT_CODE = 'SSH_EXEC_TIMEOUT';
+const CHANNEL_QUEUE_TIMEOUT_MS = 30000;
+const EXEC_OUTPUT_CHARS = 1024 * 1024;
+const STOP_GRACE_MS = 3000;
+const channelPools = new WeakMap();
+
+function acquireChannel(client, signal) {
+  if (!client) return Promise.reject(execError('SSH_EXEC_UNAVAILABLE', 'no live SSH connection'));
+  let pool = channelPools.get(client);
+  if (!pool) {
+    pool = { active: 0, waiting: [], failedAt: null, closed: false };
+    channelPools.set(client, pool);
+    client.once?.('close', () => {
+      pool.closed = true;
+      while (pool.waiting.length) pool.waiting.shift()();
+    });
+  }
+  return new Promise((resolve, reject) => {
+    let timer;
+    const fail = (code, message) => {
+      const index = pool.waiting.indexOf(start);
+      if (index >= 0) pool.waiting.splice(index, 1);
+      cleanup();
+      reject(execError(code, message));
+    };
+    const cancel = () => fail('SSH_EXEC_CANCELED', 'remote operation canceled before opening channel');
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    };
+    const start = () => {
+      cleanup();
+      if (pool.closed) {
+        reject(execError('SSH_EXEC_UNAVAILABLE', 'SSH connection closed before opening channel'));
+        return;
+      }
+      if (pool.failedAt !== null && Date.now() - pool.failedAt < 1000) {
+        reject(execError('SSH_CHANNEL_BACKOFF', 'SSH channel unavailable, retry after a short delay'));
+        pool.waiting.shift()?.();
+        return;
+      }
+      pool.active += 1;
+      resolve((opened) => {
+        if (opened === false) pool.failedAt = Date.now();
+        pool.active -= 1;
+        pool.waiting.shift()?.();
+      });
+    };
+    if (signal?.aborted) return cancel();
+    if (pool.active < 2) return start();
+    pool.waiting.push(start);
+    signal?.addEventListener('abort', cancel, { once: true });
+    timer = setTimeout(() => fail('SSH_CHANNEL_QUEUE_TIMEOUT', 'SSH channel queue timed out before execution'), CHANNEL_QUEUE_TIMEOUT_MS);
+  });
+}
+
+function channelOpened(client) {
+  const pool = channelPools.get(client);
+  if (pool) pool.failedAt = null;
+}
+
+function channelDegraded(client) {
+  return channelPools.get(client)?.failedAt != null;
+}
 
 function execError(code, message) {
   return Object.assign(new Error(message), { code });
+}
+
+function outputBuffer() {
+  let chunks = [];
+  let head = 0;
+  let size = 0;
+  let dropped = 0;
+  return {
+    append(value) {
+      if (!value) return;
+      chunks.push(value);
+      size += value.length;
+      let excess = Math.max(0, size - EXEC_OUTPUT_CHARS);
+      size -= excess;
+      dropped += excess;
+      while (excess && excess >= chunks[head].length) {
+        excess -= chunks[head].length;
+        chunks[head] = '';
+        head += 1;
+      }
+      if (excess) chunks[head] = chunks[head].slice(excess);
+      if (head >= 128 && head * 2 >= chunks.length) {
+        chunks = chunks.slice(head);
+        head = 0;
+      }
+    },
+    text: () => chunks.slice(head).join(''),
+    dropped: () => dropped,
+  };
 }
 
 /**
@@ -11,11 +103,15 @@ function execError(code, message) {
  * `done` 在通道关闭时给出 { stdout, stderr, code }，`cancel` 销毁通道并以带部分输出的错误拒绝它，
  * `output()` 随时取回已累积的文本。超时转后台（run_command 的长任务）就是靠它把通道继续持有。
  */
-function spawn(client, command, charset) {
-  let stdout = '';
-  let stderr = '';
-  let decoder;
+function spawn(client, command, charset, signal) {
+  const stdout = outputBuffer();
+  const stderr = outputBuffer();
+  let stopTimer;
+  let stdoutDecoder;
+  let stderrDecoder;
+  const opening = new AbortController();
   let settled = false;
+  let startedAt = 0;
   let channel;
   let resolveDone;
   let rejectDone;
@@ -23,80 +119,119 @@ function spawn(client, command, charset) {
     resolveDone = resolve;
     rejectDone = reject;
   });
+  const output = () => ({
+    stdout: stdout.text(), stderr: stderr.text(), stdoutDropped: stdout.dropped(), stderrDropped: stderr.dropped(),
+  });
   const settle = (fn, arg) => {
     if (settled) return;
     settled = true;
+    clearTimeout(stopTimer);
+    opening.abort();
     fn(arg);
   };
   const cancel = (code, message) => {
     if (settled) return;
     // 先占住 settled：destroy 有可能同步触发 close，不能让它把取消当成正常结束
     settled = true;
+    clearTimeout(stopTimer);
+    opening.abort();
     try { if (channel) channel.close(); } catch (_) {}
     try { if (channel) channel.destroy(); } catch (_) {}
     // 取消也要带上已收到的输出：调用方要靠它判断命令跑到哪一步
-    rejectDone(Object.assign(execError(code, message), { stdout, stderr }));
+    rejectDone(Object.assign(execError(code, message), output()));
+  };
+  const requestStop = () => {
+    if (settled || stopTimer) return;
+    if (!channel && !startedAt) {
+      cancel('SSH_EXEC_CANCELED', 'remote command canceled before dispatch');
+      return;
+    }
+    stopTimer = setTimeout(() => cancel('SSH_EXEC_STOP_UNCONFIRMED', 'remote exit was not confirmed'), STOP_GRACE_MS);
+    try { channel?.signal('TERM'); } catch (_) {}
   };
   try {
-    decoder = iconv.getDecoder(charset || 'UTF-8');
+    stdoutDecoder = iconv.getDecoder(charset || 'UTF-8');
+    stderrDecoder = iconv.getDecoder(charset || 'UTF-8');
   } catch (_) {
-    decoder = iconv.getDecoder('UTF-8');
+    stdoutDecoder = iconv.getDecoder('UTF-8');
+    stderrDecoder = iconv.getDecoder('UTF-8');
   }
-  try {
-    client.exec(command, (err, chan) => {
+  const abortOpen = () => cancel('SSH_EXEC_CANCELED', 'remote command canceled');
+  if (signal?.aborted) abortOpen();
+  // The caller starts its execution timeout after a slot is assigned.
+  const started = acquireChannel(client, opening.signal).then((release) => {
+    if (settled) {
+      release();
+      return;
+    }
+    const onOpen = (err, chan) => {
       if (err) {
+        release(false);
         settle(rejectDone, err);
         return;
       }
+      channelOpened(client);
+      let released = false;
+      const free = () => {
+        if (released) return;
+        released = true;
+        client.removeListener?.('close', onClose);
+        release();
+      };
+      const onClose = () => {
+        free();
+        settle(rejectDone, Object.assign(execError('SSH_EXEC_UNAVAILABLE', 'SSH connection closed while the command was running'), output()));
+      };
+      client.once?.('close', onClose);
+      chan.once('close', free);
       if (settled) {
         try { chan.destroy(); } catch (_) {}
         return;
       }
       channel = chan;
-      chan.on('data', (data) => { stdout += decoder.write(Buffer.from(data)); });
-      if (chan.stderr) chan.stderr.on('data', (data) => { stderr += decoder.write(Buffer.from(data)); });
-      chan.on('close', (code) => {
+      if (stopTimer) {
+        try { chan.signal('TERM'); } catch (_) {}
+      }
+      chan.on('data', (data) => stdout.append(stdoutDecoder.write(Buffer.from(data))));
+      if (chan.stderr) chan.stderr.on('data', (data) => stderr.append(stderrDecoder.write(Buffer.from(data))));
+      chan.on('close', (code, exitSignal) => {
         if (settled) return;
         try {
-          stdout += decoder.end();
-          stderr += decoder.end();
+          stdout.append(stdoutDecoder.end());
+          stderr.append(stderrDecoder.end());
         } catch (_) {}
         // ssh2 在进程被信号杀死时给出 code=null，归一成 null 让调用方不必区分两种「拿不到退出码」
-        settle(resolveDone, { stdout, stderr, code: Number.isInteger(code) ? code : null });
+        settle(resolveDone, { ...output(), code: Number.isInteger(code) ? code : null, exitSignal: exitSignal || null });
       });
       chan.on('error', (e) => settle(rejectDone, e));
-    });
-  } catch (e) {
-    settle(rejectDone, e);
-  }
-  return { done, cancel, output: () => ({ stdout, stderr }) };
+    };
+    startedAt = Date.now();
+    try { client.exec(command, onOpen); }
+    catch (error) { onOpen(error); }
+  }, (error) => settle(rejectDone, error));
+  signal?.addEventListener('abort', abortOpen, { once: true });
+  const unbind = () => signal?.removeEventListener('abort', abortOpen);
+  done.then(unbind, unbind);
+  return { done, started, cancel, requestStop, get startedAt() { return startedAt; }, output };
 }
 
 /** Run one command over an ssh2 client and collect its decoded output.
  *  signal 可选：外部中止与超时走同一条销毁路径，都带上已经收到的输出。 */
 function exec(client, command, charset, timeoutMs, timeoutCode, signal) {
-  // 已经中止的回合不该再把命令发出去：spawn 会立刻建通道，先挡住这一种情况
-  if (signal && signal.aborted) return Promise.reject(execError('SSH_EXEC_CANCELED', 'remote command canceled'));
-  const handle = spawn(client, command, charset);
+  const handle = spawn(client, command, charset, signal);
   return new Promise((resolve, reject) => {
     let settled = false;
-    let onAbort = null;
+    let timer;
     const finish = (fn, arg) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       fn(arg);
     };
     handle.done.then((out) => finish(resolve, out), (error) => finish(reject, error));
-    const timer = setTimeout(() => handle.cancel(timeoutCode || DEFAULT_TIMEOUT_CODE, 'remote command timed out'), timeoutMs);
-    if (signal) {
-      if (signal.aborted) handle.cancel('SSH_EXEC_CANCELED', 'remote command canceled');
-      else {
-        onAbort = () => handle.cancel('SSH_EXEC_CANCELED', 'remote command canceled');
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-    }
+    handle.started.then(() => {
+      if (!settled) timer = setTimeout(() => handle.cancel(timeoutCode || DEFAULT_TIMEOUT_CODE, 'remote command timed out'), timeoutMs);
+    });
   });
 }
 
@@ -134,9 +269,14 @@ async function detectPlatform(client, charset, timeoutMs) {
 async function platformOf(target, timeoutMs) {
   const cache = target && target.cache;
   if (cache && cache.platformInfo) return cache.platformInfo;
-  const info = await detectPlatform(target.client, target.charset, timeoutMs);
-  if (cache) cache.platformInfo = info;
-  return info;
+  if (!cache) return detectPlatform(target.client, target.charset, timeoutMs);
+  if (!cache.platformPending) {
+    cache.platformPending = detectPlatform(target.client, target.charset, timeoutMs).then((info) => {
+      if (info.platform) cache.platformInfo = info;
+      return info;
+    }).finally(() => { delete cache.platformPending; });
+  }
+  return cache.platformPending;
 }
 
-module.exports = { exec, spawn, platformOf };
+module.exports = { exec, spawn, platformOf, acquireChannel, channelOpened, channelDegraded };
