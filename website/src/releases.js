@@ -67,16 +67,23 @@ export function classifyAsset(name) {
   return { platform, arch, ext };
 }
 
+function archRank(asset, arch) {
+  if (!arch) {
+    if (asset.arch === 'universal') return 3;
+    if (asset.arch === 'x64' || asset.arch === 'any') return 2;
+    return 1;
+  }
+  if (asset.arch === arch) return 4;
+  if (asset.arch === 'universal') return 3;
+  if (asset.arch === 'any') return 2;
+  return 1;
+}
+
 function scoreAsset(asset, platform, arch) {
   if (asset.platform !== platform) return -1;
-  if (asset.arch !== arch && asset.arch !== 'any' && asset.arch !== 'universal') return -1;
   const base = (PLATFORM_SCORE[platform] || {})[asset.ext] || 0;
   if (!base) return -1;
-  let bonus = 0;
-  if (asset.arch === arch) bonus += 6;
-  else if (asset.arch === 'universal') bonus += 4;
-  else if (asset.arch === 'any') bonus += 2;
-  return base + bonus;
+  return archRank(asset, arch) * 100 + base;
 }
 
 export function recommendedAsset(assets, platform, arch) {
@@ -124,6 +131,15 @@ function normalizeRelease(raw) {
       };
     })
     .filter((asset) => asset.platform);
+  // 部分产物（如默认命名的 AppImage、mac zip）不带架构标识，存在同名 arm64 版本时视为 x64
+  assets.forEach((asset) => {
+    if (asset.arch !== 'any') return;
+    const hasArm64Twin = assets.some((other) => other !== asset
+      && other.platform === asset.platform
+      && other.ext === asset.ext
+      && other.arch === 'arm64');
+    if (hasArm64Twin) asset.arch = 'x64';
+  });
   return {
     tag,
     version: tag.replace(/^v/i, ''),

@@ -20,51 +20,47 @@ import settings2 from '@/screenshots/settings-2.png';
 import settings3 from '@/screenshots/settings-3.png';
 
 export const HERO_SHOTS = [
+  { id: 'home', src: homeDark },
   { id: 'ai', src: ssh3 },
   { id: 'terminal', src: ssh1 },
-  { id: 'monitor', src: ssh2 },
   { id: 'rdp', src: rdp1 },
-  { id: 'sftp', src: sftp },
+  { id: 'vnc', src: vnc1 },
 ];
 
+// 功能一览左侧页签按用户感知顺序由浅入深排序
 export const TOUR_ITEMS = [
   {
     id: 'home',
     icon: 'grid',
-    shots: [
+    points: [
       { id: 'dark', src: homeDark },
       { id: 'light', src: homeLight },
+      { id: 'layout', src: homeDark },
     ],
   },
   {
-    id: 'assets',
-    icon: 'folder',
-    shots: [
-      { id: 'tree', src: assetTree },
-      { id: 'asset', src: asset },
-      { id: 'credentials1', src: credentials1 },
-      { id: 'credentials2', src: credentials2 },
+    id: 'ai',
+    icon: 'spark',
+    points: [
+      { id: 'chat', src: ssh3 },
+      { id: 'multi', src: ssh3 },
+      { id: 'plan', src: ssh3 },
+      { id: 'approval', src: ssh3 },
     ],
   },
   {
     id: 'ssh',
     icon: 'terminal',
-    shots: [{ id: 'terminal', src: ssh1 }],
-  },
-  {
-    id: 'monitor',
-    icon: 'chart',
-    shots: [{ id: 'panel', src: ssh2 }],
-  },
-  {
-    id: 'ai',
-    icon: 'spark',
-    shots: [{ id: 'chat', src: ssh3 }],
+    points: [
+      { id: 'terminal', src: ssh1 },
+      { id: 'search', src: ssh1 },
+      { id: 'jump', src: ssh1 },
+    ],
   },
   {
     id: 'remote',
     icon: 'display',
-    shots: [
+    points: [
       { id: 'rdp', src: rdp1 },
       { id: 'rdpConfig', src: rdp3 },
       { id: 'vnc', src: vnc1 },
@@ -74,23 +70,69 @@ export const TOUR_ITEMS = [
   {
     id: 'sftp',
     icon: 'transfer',
-    shots: [{ id: 'panel', src: sftp }],
+    points: [
+      { id: 'panel', src: sftp },
+      { id: 'queue', src: sftp },
+      { id: 'edit', src: sftp },
+    ],
+  },
+  {
+    id: 'monitor',
+    icon: 'chart',
+    points: [
+      { id: 'panel', src: ssh2 },
+      { id: 'rotate', src: homeDark },
+    ],
+  },
+  {
+    id: 'assets',
+    icon: 'folder',
+    points: [
+      { id: 'tree', src: assetTree },
+      { id: 'asset', src: asset },
+      { id: 'credentials1', src: credentials1 },
+      { id: 'credentials2', src: credentials2 },
+    ],
   },
   {
     id: 'tabs',
     icon: 'tabs',
-    shots: [{ id: 'split', src: tabs }],
+    points: [
+      { id: 'split', src: tabs },
+      { id: 'detach', src: tabs },
+    ],
   },
   {
-    id: 'ops',
+    id: 'personalize',
+    icon: 'palette',
+    points: [
+      { id: 'colors', src: ssh1 },
+      { id: 'font', src: ssh1 },
+      { id: 'scroll', src: ssh1 },
+    ],
+  },
+  {
+    id: 'shortcuts',
+    icon: 'keyboard',
+    points: [
+      { id: 'groups', src: settings1 },
+      { id: 'conflict', src: settings1 },
+    ],
+  },
+  {
+    id: 'settings',
+    icon: 'settings',
+    points: [
+      { id: 'general', src: settings1 },
+      { id: 'data', src: settings2 },
+      { id: 'ai', src: settings3 },
+    ],
+  },
+  {
+    id: 'logs',
     icon: 'log',
-    shots: [
+    points: [
       { id: 'logs', src: logs },
-      { id: 'settings1', src: settings1 },
-      { id: 'settings2', src: settings2 },
-      { id: 'settings3', src: settings3 },
     ],
   },
 ];
-
-export const AI_SHOT = ssh3;

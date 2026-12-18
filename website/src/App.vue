@@ -3,16 +3,17 @@
   <SiteNav :theme="theme" @toggle-theme="toggleTheme" @open-changelog="changelogOpen = true" />
   <main id="top">
     <HeroSection />
-    <ProtocolStrip />
     <FeaturesSection />
     <TourSection />
-    <AiSection />
     <SecuritySection />
     <DownloadSection />
     <FaqSection />
     <CtaSection />
   </main>
-  <SiteFooter @open-changelog="changelogOpen = true" />
+  <SiteFooter />
+  <a class="to-top" :class="{ show: showToTop }" href="#top" :title="$t('footer.backTop')" :aria-label="$t('footer.backTop')">
+    <SiteIcon name="arrow" />
+  </a>
   <ChangelogDrawer :open="changelogOpen" @close="changelogOpen = false" />
 </template>
 
@@ -20,14 +21,13 @@
 import IconSprite from '@/website/src/components/IconSprite.vue';
 import SiteNav from '@/website/src/components/SiteNav.vue';
 import HeroSection from '@/website/src/components/HeroSection.vue';
-import ProtocolStrip from '@/website/src/components/ProtocolStrip.vue';
 import FeaturesSection from '@/website/src/components/FeaturesSection.vue';
 import TourSection from '@/website/src/components/TourSection.vue';
-import AiSection from '@/website/src/components/AiSection.vue';
 import SecuritySection from '@/website/src/components/SecuritySection.vue';
 import DownloadSection from '@/website/src/components/DownloadSection.vue';
 import FaqSection from '@/website/src/components/FaqSection.vue';
 import CtaSection from '@/website/src/components/CtaSection.vue';
+import SiteIcon from '@/website/src/components/SiteIcon.vue';
 import SiteFooter from '@/website/src/components/SiteFooter.vue';
 import ChangelogDrawer from '@/website/src/components/ChangelogDrawer.vue';
 
@@ -39,14 +39,13 @@ export default {
     IconSprite,
     SiteNav,
     HeroSection,
-    ProtocolStrip,
     FeaturesSection,
     TourSection,
-    AiSection,
     SecuritySection,
     DownloadSection,
     FaqSection,
     CtaSection,
+    SiteIcon,
     SiteFooter,
     ChangelogDrawer,
   },
@@ -54,6 +53,7 @@ export default {
     return {
       theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
       changelogOpen: false,
+      showToTop: false,
     };
   },
   created() {
@@ -71,12 +71,28 @@ export default {
     if (this._themeMedia && this._themeMedia.addEventListener) {
       this._themeMedia.addEventListener('change', this._themeListener);
     }
+    this._scrollTick = 0;
+    this._onScroll = () => {
+      if (this._scrollTick) return;
+      this._scrollTick = requestAnimationFrame(() => {
+        this._scrollTick = 0;
+        this.updateToTop();
+      });
+    };
+    this.updateToTop();
+    window.addEventListener('scroll', this._onScroll, { passive: true });
+    window.addEventListener('resize', this._onScroll, { passive: true });
   },
   beforeUnmount() {
     if (this._revealObserver) this._revealObserver.disconnect();
     if (this._themeMedia && this._themeMedia.removeEventListener) {
       this._themeMedia.removeEventListener('change', this._themeListener);
     }
+    if (this._onScroll) {
+      window.removeEventListener('scroll', this._onScroll);
+      window.removeEventListener('resize', this._onScroll);
+    }
+    if (this._scrollTick) cancelAnimationFrame(this._scrollTick);
   },
   methods: {
     readStoredTheme() {
@@ -88,15 +104,29 @@ export default {
       }
     },
     applyTheme(theme, persist = false) {
-      this.theme = theme;
-      document.documentElement.dataset.theme = theme;
-      this.syncThemeMeta();
-      if (!persist) return;
+      const commit = () => {
+        this.theme = theme;
+        document.documentElement.dataset.theme = theme;
+        this.syncThemeMeta();
+      };
+      if (!persist) {
+        commit();
+        return;
+      }
       try {
         localStorage.setItem(THEME_KEY, theme);
       } catch (error) {
         /* 隐私模式下写入失败时仅本次生效 */
       }
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduce || typeof document.startViewTransition !== 'function') {
+        commit();
+        return;
+      }
+      document.startViewTransition(async () => {
+        commit();
+        await this.$nextTick();
+      });
     },
     syncThemeMeta() {
       const meta = document.querySelector('meta[name="theme-color"]');
@@ -104,6 +134,11 @@ export default {
     },
     toggleTheme() {
       this.applyTheme(this.theme === 'light' ? 'dark' : 'light', true);
+    },
+    updateToTop() {
+      const hero = document.querySelector('.hero');
+      const limit = hero ? Math.max(hero.offsetHeight - 80, 200) : window.innerHeight * 0.8;
+      this.showToTop = window.scrollY > limit;
     },
     setupReveal() {
       const elements = document.querySelectorAll('.rv');

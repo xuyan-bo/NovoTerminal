@@ -6,8 +6,8 @@
       <p>{{ $t('cta.body') }}</p>
       <div class="cta-btns">
         <a class="btn primary" :href="links.github" target="_blank" rel="noopener"><SiteIcon name="github" solid />{{ $t('cta.github') }}</a>
-        <a class="btn" :href="links.githubDocs" target="_blank" rel="noopener"><SiteIcon name="doc" />{{ $t('cta.docs') }}</a>
-        <a class="btn ghost" :href="links.githubReleases" target="_blank" rel="noopener"><SiteIcon name="history" />{{ $t('cta.releases') }}</a>
+        <a class="btn" :href="links.gitee" target="_blank" rel="noopener"><SiteIcon name="gitee" />{{ $t('cta.gitee') }}</a>
+        <a class="btn" :href="links.githubReleases" target="_blank" rel="noopener"><SiteIcon name="history" />{{ $t('cta.releases') }}</a>
       </div>
     </div>
   </section>

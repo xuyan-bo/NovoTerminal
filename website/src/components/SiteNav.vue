@@ -7,7 +7,6 @@
       <div class="nav-links">
         <a href="#features">{{ $t('nav.features') }}</a>
         <a href="#tour">{{ $t('nav.tour') }}</a>
-        <a href="#ai">{{ $t('nav.ai') }}</a>
         <a href="#security">{{ $t('nav.security') }}</a>
         <a href="#faq">{{ $t('nav.faq') }}</a>
       </div>
@@ -44,7 +43,6 @@
   <div class="mobile-menu" :class="{ show: mobileOpen }" @click="closeMobile">
     <a href="#features">{{ $t('nav.features') }}</a>
     <a href="#tour">{{ $t('nav.tour') }}</a>
-    <a href="#ai">{{ $t('nav.ai') }}</a>
     <a href="#security">{{ $t('nav.security') }}</a>
     <a href="#download">{{ $t('nav.download') }}</a>
     <a href="#faq">{{ $t('nav.faq') }}</a>

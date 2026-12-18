@@ -4,7 +4,6 @@
       <div class="sec-head rv">
         <div class="eyebrow">{{ $t('faq.eyebrow') }}</div>
         <h2>{{ $t('faq.title') }}</h2>
-        <p>{{ $t('faq.lead') }}</p>
       </div>
       <div class="faq">
         <details v-for="item in items" :key="item.q" class="rv">

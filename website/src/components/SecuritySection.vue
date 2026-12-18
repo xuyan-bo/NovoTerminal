@@ -13,7 +13,6 @@
           <p>{{ item.body }}</p>
         </div>
       </div>
-      <div class="sec-note rv">{{ $t('security.note') }}</div>
     </div>
   </section>
 </template>

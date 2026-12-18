@@ -7,14 +7,12 @@
       </div>
 
       <div class="dl-bar rv">
-        <span class="dl-ver">{{ $t('download.version', { version }) }}</span>
+        <span class="dl-ver">
+          <span class="dl-ver-label">{{ $t('download.versionLabel') }}</span>
+          <span class="dl-ver-num">v{{ version }}</span>
+        </span>
         <span v-if="pending" class="dl-hint">{{ $t('download.loading') }}</span>
         <span v-else-if="failed" class="dl-hint">{{ $t('download.failed') }}</span>
-        <div v-if="giteeEnabled" class="dl-source">
-          <span class="label">{{ $t('download.sourceLabel') }}</span>
-          <button type="button" :class="{ active: source === 'github' }" @click="source = 'github'">GitHub</button>
-          <button type="button" :class="{ active: source === 'gitee' }" @click="source = 'gitee'">Gitee</button>
-        </div>
       </div>
 
       <div class="os-grid">
@@ -24,15 +22,11 @@
           class="os-card rv"
           :class="{ 'is-current': card.id === current }"
         >
-          <div class="oico"><SiteIcon :name="card.icon" /></div>
+          <div class="oico" v-html="card.icon"></div>
           <h3>
             {{ card.copy.name }}
             <span v-if="card.id === current" class="cur-badge">{{ $t('download.current') }}</span>
           </h3>
-          <div class="meta">
-            <span v-for="line in card.copy.meta" :key="line">{{ line }}</span>
-          </div>
-          <div class="arch">{{ card.copy.arch }}</div>
           <a class="btn primary" :href="card.url">
             <SiteIcon name="download" />{{ card.button }}
           </a>
@@ -46,37 +40,18 @@
               :title="asset.name"
             >
               <span class="asset-name">{{ asset.name }}</span>
-              <span v-if="card.recommended && asset.name === card.recommended.name" class="asset-flag">{{ $t('download.recommend') }}</span>
               <span class="asset-size">{{ formatSize(asset.size) }}</span>
             </a>
           </div>
           <div v-else class="asset-fallback">
-            <a :href="links.githubReleases" target="_blank" rel="noopener">
-              <SiteIcon name="github" solid />{{ $t('download.fallbackGithub') }}
-            </a>
             <a v-if="giteeEnabled" :href="links.giteeReleases" target="_blank" rel="noopener">
               {{ $t('download.fallbackGitee') }}
             </a>
+            <a :href="links.githubReleases" target="_blank" rel="noopener">
+              <SiteIcon name="github" solid />{{ $t('download.fallbackGithub') }}
+            </a>
           </div>
         </div>
-      </div>
-
-      <div class="req rv">
-        <table>
-          <thead>
-            <tr><th v-for="head in $t('download.table.head')" :key="head">{{ head }}</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in $t('download.table.rows')" :key="row[0]">
-              <td v-for="(cell, index) in row" :key="index">{{ cell }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="req-foot rv">{{ $t('download.foot') }}</p>
-      <div class="stack-row rv">
-        <span class="label">{{ $t('download.stackLabel') }}</span>
-        <code v-for="tech in $t('download.stack')" :key="tech">{{ tech }}</code>
       </div>
     </div>
   </section>
@@ -93,11 +68,14 @@ import {
   detectArch,
   formatSize,
 } from '@/website/src/releases.js';
+import winIcon from '@/website/src/assets/os-win.svg?raw';
+import macIcon from '@/website/src/assets/os-mac.svg?raw';
+import linuxIcon from '@/website/src/assets/os-linux.svg?raw';
 
 const PLATFORMS = [
-  { id: 'win', icon: 'win' },
-  { id: 'mac', icon: 'apple' },
-  { id: 'linux', icon: 'linux' },
+  { id: 'win', icon: winIcon },
+  { id: 'mac', icon: macIcon },
+  { id: 'linux', icon: linuxIcon },
 ];
 
 export default {
@@ -109,7 +87,6 @@ export default {
       links: LINKS,
       release: null,
       failed: false,
-      source: SITE.gitee.enabled && LINKS.gitee ? 'gitee' : 'github',
       current: detectPlatform(),
       arch: '',
     };
@@ -124,8 +101,11 @@ export default {
     version() {
       return (this.release && this.release.version) || SITE.version;
     },
+    source() {
+      return this.release && this.release.provider === 'github' ? 'github' : 'gitee';
+    },
     releaseUrl() {
-      return this.source === 'gitee' && this.giteeEnabled ? LINKS.giteeReleases : LINKS.githubReleases;
+      return this.giteeEnabled ? LINKS.giteeReleases : LINKS.githubReleases;
     },
     cards() {
       return this.platforms.map((platform) => {
@@ -136,7 +116,6 @@ export default {
           icon: platform.icon,
           copy: this.$t('download.os.' + platform.id) || {},
           assets,
-          recommended,
           url: recommended ? assetDownloadUrl(recommended, this.source) : this.releaseUrl,
           button: recommended ? this.$t('download.os.' + platform.id + '.button') : this.$t('download.fallbackBtn'),
         };

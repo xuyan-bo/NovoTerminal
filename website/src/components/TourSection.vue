@@ -4,7 +4,6 @@
       <div class="sec-head rv">
         <div class="eyebrow">{{ $t('tour.eyebrow') }}</div>
         <h2>{{ $t('tour.title') }}</h2>
-        <p>{{ $t('tour.lead') }}</p>
       </div>
       <div class="tour">
         <div class="tour-nav" role="tablist" :aria-label="$t('tour.eyebrow')">
@@ -23,29 +22,29 @@
           </button>
         </div>
         <div class="tour-panel">
-          <div class="panel-head">
-            <h3>{{ copy.title }}</h3>
-            <p>{{ copy.lead }}</p>
-          </div>
-          <ul class="panel-bullets">
-            <li v-for="bullet in copy.bullets" :key="bullet"><SiteIcon name="check" /><span>{{ bullet }}</span></li>
-          </ul>
-          <div v-if="shots.length > 1" class="media-thumbs">
+          <div class="tour-points" role="tablist">
             <button
-              v-for="shot in shots"
-              :key="shot.id"
-              class="media-thumb"
-              :class="{ active: shot.id === activeShotId }"
+              v-for="point in points"
+              :key="point.id"
+              class="tour-point"
+              :class="{ active: point.id === activePointId }"
               type="button"
-              @click="activeShotId = shot.id"
+              role="tab"
+              :aria-selected="point.id === activePointId ? 'true' : 'false'"
+              @click="activePointId = point.id"
             >
-              {{ shot.label }}
+              {{ point.label }}
             </button>
           </div>
           <div class="media-frame">
-            <img :src="currentShot.src" :alt="$t('tour.shotAlt', { name: copy.nav, label: currentShot.label })" loading="lazy" />
+            <img
+              :key="activeItem.id + '-' + currentPoint.id"
+              :src="currentPoint.src"
+              :alt="$t('tour.shotAlt', { name: copy.nav, label: currentPoint.label })"
+              loading="lazy"
+              decoding="async"
+            />
           </div>
-          <div class="media-note">{{ copy.nav }} · {{ currentShot.label }}</div>
         </div>
       </div>
     </div>
@@ -63,7 +62,7 @@ export default {
     return {
       items: TOUR_ITEMS,
       activeId: TOUR_ITEMS[0].id,
-      activeShotId: TOUR_ITEMS[0].shots[0].id,
+      activePointId: TOUR_ITEMS[0].points[0].id,
     };
   },
   computed: {
@@ -73,12 +72,12 @@ export default {
     copy() {
       return this.$t('tour.items.' + this.activeItem.id) || {};
     },
-    shots() {
-      const labels = this.copy.shots || {};
-      return this.activeItem.shots.map((shot) => ({ ...shot, label: labels[shot.id] || '' }));
+    points() {
+      const labels = this.copy.points || {};
+      return this.activeItem.points.map((point) => ({ ...point, label: labels[point.id] || '' }));
     },
-    currentShot() {
-      return this.shots.find((shot) => shot.id === this.activeShotId) || this.shots[0];
+    currentPoint() {
+      return this.points.find((point) => point.id === this.activePointId) || this.points[0];
     },
   },
   methods: {
@@ -89,7 +88,7 @@ export default {
       const item = this.items.find((entry) => entry.id === id);
       if (!item) return;
       this.activeId = item.id;
-      this.activeShotId = item.shots[0].id;
+      this.activePointId = item.points[0].id;
     },
   },
 };
