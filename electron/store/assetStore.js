@@ -769,6 +769,24 @@ class AssetStore {
     return null;
   }
 
+  requireUniqueAsset(aid) {
+    let hit;
+    for (const group of this.data.groups) {
+      for (const asset of group.nodes) {
+        if (asset.id !== aid) continue;
+        if (hit) {
+          this.logEvent('warn', 'asset change rejected: duplicate ID', { assetId: aid });
+          throw Object.assign(new Error(this.L('资产标识重复，无法确定要修改的资产', 'Duplicate asset ID. Cannot identify the asset to change.')), {
+            code: 'DUPLICATE_ASSET_ID',
+          });
+        }
+        hit = { group, asset };
+      }
+    }
+    if (!hit) throw new Error(this.L('资产不存在', 'Asset not found'));
+    return hit;
+  }
+
   requireGroup(gid) {
     const g = this.findGroup(gid);
     if (!g) throw new Error(this.L('分组不存在', 'Group not found'));
@@ -883,8 +901,7 @@ class AssetStore {
    */
   async reorderAsset(p) {
     const assetId = p && p.assetId;
-    const hit = assetId ? this.findAsset(assetId) : null;
-    if (!hit) throw new Error(this.L('资产不存在', 'Asset not found'));
+    const hit = this.requireUniqueAsset(assetId);
     const source = hit.group;
     const target = p.toGid ? this.requireGroup(p.toGid) : source;
     const fromG = { ...source, nodes: source.nodes.filter((n) => n.id !== assetId) };
@@ -931,11 +948,20 @@ class AssetStore {
     return this.snapshot();
   }
 
+  assertAssetAuth(payload) {
+    if (payload.auth?.mode === 'inline') this.assertCredentialSecrets(payload.auth);
+    for (const method of Object.values(payload.methods || {})) {
+      const auth = method?.auth;
+      if (auth?.use === 'custom' && auth.mode !== 'credential') this.assertCredentialSecrets(auth);
+    }
+  }
+
   async createAsset(gid, payload) {
     if (!this.data.groups.length) {
       throw new Error(this.L('还没有分组，请先新建一个分组', 'No group yet; create a group first'));
     }
     const g = this.requireGroup(gid);
+    this.assertAssetAuth(payload);
     const asset = {
       id: newId('a'),
       name: payload.name || this.L('未命名资产', 'Unnamed asset'),
@@ -956,10 +982,10 @@ class AssetStore {
   }
 
   async updateAsset(aid, payload) {
-    const hit = this.findAsset(aid);
-    if (!hit) throw new Error('asset not found');
+    const hit = this.requireUniqueAsset(aid);
     const { group } = hit;
     const target = payload.gid && payload.gid !== group.id ? this.requireGroup(payload.gid) : group;
+    this.assertAssetAuth(payload);
     const asset = { ...hit.asset };
     Object.assign(asset, {
       name: payload.name != null ? payload.name : asset.name,
@@ -997,8 +1023,7 @@ class AssetStore {
   }
 
   async deleteAsset(aid) {
-    const hit = this.findAsset(aid);
-    if (!hit) throw new Error('asset not found');
+    const hit = this.requireUniqueAsset(aid);
     const groups = this.data.groups.map((group) => group === hit.group
       ? { ...group, nodes: group.nodes.filter((n) => n.id !== aid) }
       : group);
@@ -1074,6 +1099,7 @@ class AssetStore {
       throw Object.assign(new Error(this.L('连接已取消', 'Connection canceled')), { code: 'AUTH_CANCELED' });
     }
     const row = { ...methods[methodId] };
+    if (answer.mode !== 'credential') this.assertCredentialSecrets(answer);
     const auth = normalizeMethodAuth(
       answer.mode === 'credential'
         ? { use: 'custom', mode: 'credential', credentialId: answer.credentialId }
@@ -1130,6 +1156,7 @@ class AssetStore {
   assertCredentialSecrets(payload) {
     const src = payload && typeof payload === 'object' ? payload : {};
     const labels = {
+      user: [this.L('用户名', 'The username'), CREDENTIAL_USER_MAX],
       pass: [this.L('口令', 'The password'), CREDENTIAL_SECRET_MAX],
       privateKey: [this.L('私钥内容', 'The private key'), CREDENTIAL_SECRET_MAX],
       passphrase: [this.L('私钥口令', 'The private key passphrase'), CREDENTIAL_PASSPHRASE_MAX],
@@ -1275,7 +1302,34 @@ class AssetStore {
       data.credentials = this.parseCredentials(credentials);
     }
     if (assets !== null) this.normalizeTree(data);
+    if (assets !== null || credentials !== null) {
+      const ids = new Set(data.credentials.map((c) => c.id));
+      for (const group of data.groups) {
+        for (const asset of group.nodes) {
+          const auths = [asset.auth, ...Object.values(asset.methods || {}).map((m) => m.auth)];
+          if (auths.some((auth) => auth?.mode === 'credential' && !ids.has(auth.credentialId))) {
+            this.logEvent('warn', 'restore rejected: missing credential', { assetId: asset.id });
+            throw Object.assign(new Error(this.L(
+              '恢复后部分资产将缺少凭证，请同时恢复匹配的资产和凭证',
+              'Some assets would lose their credentials. Restore matching assets and credentials together.'
+            )), { code: 'BACKUP_MISSING_CREDENTIAL' });
+          }
+        }
+      }
+    }
     await this.replaceData(data);
+  }
+
+  checkImportIds(items, seen = new Set()) {
+    for (const item of items) {
+      if (typeof item?.id !== 'string' || !item.id.trim() || seen.has(item.id)) {
+        this.logEvent('warn', 'restore rejected: invalid or duplicate ID');
+        throw Object.assign(new Error(this.L('备份中存在无效或重复的标识', 'Invalid or duplicate ID in backup')), {
+          code: 'BACKUP_BAD_FORMAT',
+        });
+      }
+      seen.add(item.id);
+    }
   }
 
   parseGroups(jsonText) {
@@ -1284,14 +1338,20 @@ class AssetStore {
       throw new Error(this.L('导入内容不是有效的分组列表', 'Not a valid group list'));
     }
     // 导入内容是外部输入，与读库走同一条收敛，脏值不能绕过校验直接进运行时
-    groups.forEach((g) => normalizeAssets(g && g.nodes));
+    this.checkImportIds(groups);
+    const assetIds = new Set();
+    for (const group of groups) {
+      if (group.nodes == null) group.nodes = [];
+      if (!Array.isArray(group.nodes)) throw new Error(this.L('无效的资产列表', 'Invalid asset list'));
+      this.checkImportIds(group.nodes, assetIds);
+      group.nodes.forEach((asset) => this.assertAssetAuth(asset));
+      normalizeAssets(group.nodes);
+    }
     return groups;
   }
 
   async importGroups(jsonText) {
-    const data = { ...this.data, groups: this.parseGroups(jsonText) };
-    this.normalizeTree(data);
-    await this.replaceData(data);
+    await this.restoreData({ assets: jsonText, credentials: null });
     return this.snapshot();
   }
 
@@ -1306,11 +1366,12 @@ class AssetStore {
       throw new Error(this.L('导入内容不是有效的凭证列表', 'Not a valid credential list'));
     }
     // 保留原 id：资产里的 credentialId 只有在不换主键的情况下才还指得上
-    return parsed.map((c) => normalizeCredential(c, c));
+    this.checkImportIds(parsed);
+    return parsed.map((c) => normalizeCredential(this.assertCredentialSecrets(c), c));
   }
 
   async importCredentials(jsonText) {
-    await this.replaceData({ ...this.data, credentials: this.parseCredentials(jsonText) });
+    await this.restoreData({ assets: null, credentials: jsonText });
     return this.snapshot();
   }
 }

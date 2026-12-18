@@ -47,7 +47,8 @@
 | `electron/logs/` | `logStore.js`：日志落盘、查询与脱敏；各 manager 通过注入的 `logger` 写入，渲染端经 preload 的 `logWrite` 写入 |
 | `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
-| `website/` | 独立官网工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/dist/` 可直接静态托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；下载链接指向代码托管平台 Releases，不自建资源托管 |
+| `website/frontend/` | 官网前端工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/dist/` 由后端一体托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；模块引用仍统一使用 `@/` 别名；下载链接指向代码托管平台 Releases，不自建资源托管 |
+| `website/backend/` | 官网 Node 服务（`server.js`，`node:http` + `node:sqlite` 零依赖）：一体托管静态站点、访问/下载打点接口与一个带双页签和分页的 Basic Auth 日志页；SQLite 文件落在 `website/backend/data/`（不入库）；不引入第三方依赖，不访问渲染端 `src/` |
 | `tests/` | Vitest 单测集中目录，按被测源码层级镜像（`tests/src/…`、`tests/electron/…`）；统一用 `*.test.js`，不把测试放进业务目录；模块引用统一使用 `@/` 别名，`tests/setup.js` 为 `createRequire` 等 CommonJS 解析补齐同一别名；`require.resolve`、`createRequire` 等按测试文件位置解析的路径也同步使用 `@/` |
 | `.github/workflows/` | CI（`ci.yml`）：Node 24 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
 
@@ -59,7 +60,7 @@
 ## 3. 编码风格
 
 - 沿用当前 JavaScript 风格：两空格缩进、单引号、分号；Vue 单文件组件按 template、script、style 排列。
-- **模块引用路径**：项目源码（`src/`、`electron/`、`tests/`、`website/src/`）内的模块引用统一使用 `@/` 别名，`@` 指向仓库根（`vite.config.mjs` 与 `website/vite.config.mjs` 的 `resolve.alias`），例如 `@/src/store`、`@/electron/sftp/EditManager`、`@/screenshots/ssh-1.png`；包括 JS/Vue 的 `import`、动态 `import()`、`require`、`require.resolve`、`vi.mock` 以及模板资源（如 `<img src="@/src/assets/logo.svg">`）。禁止使用 `./`、`../`、`../../../../` 等相对路径；CommonJS 侧由 `electron/main.js` 与 `tests/setup.js` 注册 `@/` 解析钩子，`jsconfig.json` 的 `paths` 同步映射 `@/*` 供 IDE 解析。
+- **模块引用路径**：项目源码（`src/`、`electron/`、`tests/`、`website/frontend/src/`）内的模块引用统一使用 `@/` 别名，`@` 指向仓库根（`vite.config.mjs` 与 `website/frontend/vite.config.mjs` 的 `resolve.alias`），例如 `@/src/store`、`@/electron/sftp/EditManager`、`@/screenshots/ssh-1.png`；包括 JS/Vue 的 `import`、动态 `import()`、`require`、`require.resolve`、`vi.mock` 以及模板资源（如 `<img src="@/src/assets/logo.svg">`）。禁止使用 `./`、`../`、`../../../../` 等相对路径；CommonJS 侧由 `electron/main.js` 与 `tests/setup.js` 注册 `@/` 解析钩子，`jsconfig.json` 的 `paths` 同步映射 `@/*` 供 IDE 解析。
 - Vue 组件文件使用 PascalCase，普通变量与函数使用 camelCase，协议 ID 使用稳定的小写字符串，常量使用 UPPER_SNAKE_CASE。
 - 不为局部需求引入 TypeScript、把既有组件改写成 Composition API/`setup`，或新状态库（Pinia/Vuex）。注意区分：**不为了风格而迁移写法**，不等于可以用 Vue 2 API——语义必须符合 Vue 3，见第 4 节。第三方依赖（现成轮子）可以引入，但必须先给出候选、实测体积与模块格式、说明取舍并获得用户批准；做技术调研时应主动优先推荐可用的轮子，而不是默认自研。
 - 简单条件赋值优先用清晰的三目表达式；复杂分支使用早返回，不堆叠多层三目或重复状态守卫。

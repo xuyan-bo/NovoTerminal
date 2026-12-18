@@ -1,6 +1,6 @@
 import { reactive } from 'vue';
-import zh from '@/website/src/i18n/zh.js';
-import en from '@/website/src/i18n/en.js';
+import zh from '@/website/frontend/src/i18n/zh.js';
+import en from '@/website/frontend/src/i18n/en.js';
 
 const MESSAGES = { zh, en };
 const LOCALE_KEY = 'novoterminal-site-locale';

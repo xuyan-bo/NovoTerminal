@@ -52,8 +52,8 @@
 </template>
 
 <script>
-import SiteIcon from '@/website/src/components/SiteIcon.vue';
-import { SITE, LINKS } from '@/website/src/config.js';
+import SiteIcon from '@/website/frontend/src/components/SiteIcon.vue';
+import { SITE, LINKS } from '@/website/frontend/src/config.js';
 
 export default {
   name: 'SiteNav',

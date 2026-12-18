@@ -86,6 +86,7 @@ import {
   store,
   tabDrag,
   closeTab,
+  isLiveTab,
   refreshSessionTab,
   api,
   detachTab,
@@ -466,15 +467,11 @@ export default {
       else if (tr.right > wr.right) wrap.scrollLeft += Math.ceil(tr.right - wr.right);
       this.updateTabArrows();
     },
-    /** 页签点与关闭确认共用这一判定：连接中或已连接都算活动会话。 */
-    isLiveTab(tab) {
-      return tab.connState === 'connecting' || tab.connState === 'ready';
-    },
     closeTabById(id) {
       if (tabDrag.tabId || Date.now() < this._tabClickBlockedUntil) return;
       const tab = store.tabs.find((t) => t.id === id);
       if (!tab) return;
-      if (this.isLiveTab(tab)) {
+      if (isLiveTab(tab)) {
         this.$confirm(
           t('tab.closeConfirmMsg', { name: tab.title }),
           t('tab.closeConfirmTitle'),
@@ -556,7 +553,7 @@ export default {
     closeTabsBulk(targets) {
       const closable = targets.filter((tb) => tb.closable);
       if (!closable.length) return;
-      const connected = closable.filter((tb) => this.isLiveTab(tb)).length;
+      const connected = closable.filter(isLiveTab).length;
       const run = () => closable.forEach((tb) => closeTab(tb.id));
       if (!connected) {
         run();

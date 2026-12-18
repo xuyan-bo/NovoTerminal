@@ -5,7 +5,7 @@ import SftpPage from '@/src/components/views/SftpPage.vue';
 vi.mock('@/src/store', () => ({
   api: {
     sftpLocalUnlink: vi.fn(), sftpUnlink: vi.fn(), sftpPickLocalDir: vi.fn(),
-    sftpList: vi.fn(), sftpOpen: vi.fn(), sftpLocalList: vi.fn(), sftpChmod: vi.fn(),
+    sftpList: vi.fn(), sftpOpen: vi.fn(), sftpClose: vi.fn(), sftpLocalList: vi.fn(), sftpChmod: vi.fn(),
   },
   unwrap: (value) => value,
   connectionErrorMessage: (error) => error.message,
@@ -28,6 +28,93 @@ beforeEach(() => {
     $confirm: async () => {}, $message: { success: vi.fn(), error: vi.fn() },
     goLocal: vi.fn(), syncTasks: vi.fn(), downloadPaths: vi.fn(),
   };
+});
+
+function startDrag() {
+  const event = {
+    preventDefault() {}, stopPropagation() {},
+    dataTransfer: { setData() {}, getData: () => '' },
+  };
+  Object.assign(view, { s: session, _dropLock: {}, localSel: [], itemsOf: () => [], runTransfers: vi.fn().mockResolvedValue() });
+  view.onDragStart(event, 'local', selected[0]);
+  return event;
+}
+
+it.each(['connecting', 'listing', 'failed', 'closed'])('拖放共用连接并等待首个目录，失败或关闭时不上传 (%s)', async (phase) => {
+  vi.useFakeTimers();
+  try {
+    const opened = Promise.withResolvers();
+    const listed = Promise.withResolvers();
+    api.sftpOpen.mockReturnValue(opened.promise);
+    api.sftpList.mockReturnValue(listed.promise);
+    api.sftpClose.mockResolvedValue({});
+    Object.assign(session, { connId: null, remotePath: '/', assetId: 'demo', id: 'one' });
+    const boot = view.bootSession(session);
+    if (phase === 'listing') {
+      opened.resolve({ connId: 'one', home: '/home/test' });
+      await Promise.resolve();
+    }
+    const event = startDrag();
+    const drop = view.onZoneDrop(event, 'remote');
+    view.onDragEnd();
+    if (phase === 'closed') session.alive = false;
+    opened.resolve({ connId: 'one', home: '/home/test' });
+    await Promise.resolve();
+    expect(view.runTransfers).not.toHaveBeenCalled();
+    if (phase === 'failed') listed.reject(new Error('listing failed'));
+    else listed.resolve({ path: '/actual', items: [] });
+    await Promise.all([boot, drop]);
+    expect(api.sftpOpen).toHaveBeenCalledOnce();
+    if (phase === 'failed') {
+      expect(session).toMatchObject({ status: 'ready', directoryReady: false });
+      expect(view.$message.error).toHaveBeenCalledOnce();
+    }
+    if (phase === 'failed' || phase === 'closed') expect(view.runTransfers).not.toHaveBeenCalled();
+    else expect(view.runTransfers).toHaveBeenCalledExactlyOnceWith(session, expect.any(Array), 'remote', '/actual');
+    if (phase === 'failed') {
+      const retry = startDrag();
+      await view.onZoneDrop(retry, 'remote');
+      expect(view.runTransfers).not.toHaveBeenCalled();
+      api.sftpList.mockResolvedValueOnce({ path: '/recovered', items: [] });
+      await view.goRemote(session, '/recovered');
+      const next = startDrag();
+      await view.onZoneDrop(next, 'remote');
+      expect(view.runTransfers).toHaveBeenCalledOnce();
+    }
+    if (phase === 'closed') expect(api.sftpClose).toHaveBeenCalledExactlyOnceWith('one');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('外部文件拖入等待连接和目录，同一个事件仅处理一次', async () => {
+  const opened = Promise.withResolvers();
+  api.sftpOpen.mockReturnValue(opened.promise);
+  api.sftpList.mockResolvedValue({ path: '/home/target', items: [] });
+  Object.assign(session, { connId: null, remotePath: '/', assetId: 'demo' });
+  view.s = session;
+  view.startUpload = vi.fn();
+  const event = {
+    preventDefault() {}, stopPropagation() {},
+    dataTransfer: { getData: (type) => type === 'text/uri-list' ? 'file:///C:/file.txt' : '' },
+  };
+  const boot = view.bootSession(session);
+  const drop = view.onZoneDrop(event, 'remote');
+  await view.runDrop(event, 'remote');
+  expect(view.startUpload).not.toHaveBeenCalled();
+  opened.resolve({ connId: 'one', home: '/home/test' });
+  await Promise.all([boot, drop]);
+  expect(view.startUpload).toHaveBeenCalledExactlyOnceWith(session, 'C:\\file.txt', '/home/target/file.txt');
+});
+
+it('拖动取消后立即接收外部 URI，不复用旧文件', () => {
+  const event = startDrag();
+  view.onDragEnd();
+  event.dataTransfer.getData = (type) => type === 'text/uri-list' ? 'file:///C:/wanted.txt' : '';
+  view.handleExternalDrop = vi.fn();
+  view.onZoneDrop(event, 'remote');
+  expect(view.handleExternalDrop.mock.calls[0][1].map((item) => item.path)).toEqual(['C:\\wanted.txt']);
+  expect(view.runTransfers).not.toHaveBeenCalled();
 });
 
 it('批量删除期间切换本地目录，剩余文件仍按原目录删除', async () => {

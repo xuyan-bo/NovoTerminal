@@ -87,6 +87,7 @@
 <script>
 import { store, api, unwrap } from '@/src/store';
 import { t } from '@/src/i18n';
+import { AUTH_LIMITS } from '@/src/constants';
 
 const MODES = ['inline', 'credential'];
 
@@ -105,7 +106,9 @@ export default {
             validator: (rule, value, cb) => {
               const inline = this.use === 'custom' && this.form.mode === 'inline';
               if (inline && !String(this.form.user || '').trim()) cb(new Error(t('msg.userRequired')));
-              else cb();
+              else if (inline && this.form.user.length > AUTH_LIMITS.user) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.user })));
+              } else cb();
             },
             trigger: 'blur',
           },
@@ -116,7 +119,9 @@ export default {
             validator: (rule, value, cb) => {
               const inline = this.use === 'custom' && this.form.mode === 'inline';
               if (inline && !String(this.form.pass || '').trim()) cb(new Error(t('msg.passRequired')));
-              else cb();
+              else if (inline && this.form.pass.length > AUTH_LIMITS.pass) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.pass })));
+              } else cb();
             },
             trigger: 'blur',
           },

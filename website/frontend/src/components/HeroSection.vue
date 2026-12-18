@@ -55,9 +55,9 @@
 </template>
 
 <script>
-import SiteIcon from '@/website/src/components/SiteIcon.vue';
-import { SITE } from '@/website/src/config.js';
-import { HERO_SHOTS } from '@/website/src/data/shots.js';
+import SiteIcon from '@/website/frontend/src/components/SiteIcon.vue';
+import { SITE } from '@/website/frontend/src/config.js';
+import { HERO_SHOTS } from '@/website/frontend/src/data/shots.js';
 
 const ROTATE_INTERVAL = 4200;
 

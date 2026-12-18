@@ -101,6 +101,74 @@ describe('凭证加密落盘', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it('备份恢复按最终资产和凭证校验主凭证与方式级引用', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const auth = { mode: 'credential', credentialId: 'main' };
+    const methods = { ssh: { auth: { ...auth, use: 'custom', credentialId: 'custom' } } };
+    const assets = JSON.stringify([{ id: 'g', nodes: [{ id: 'a', auth, methods }] }]);
+    const credentials = JSON.stringify([{ id: 'main' }, { id: 'custom' }]);
+    const missing = { code: 'BACKUP_MISSING_CREDENTIAL' };
+    await expect(store.importGroups(assets)).rejects.toMatchObject(missing);
+    await store.restoreData({ assets, credentials });
+    const before = fs.readFileSync(store.file);
+    for (const id of ['main', 'custom']) {
+      await expect(store.importCredentials(JSON.stringify([{ id }]))).rejects.toMatchObject(missing);
+      expect(store.snapshot().credentials).toHaveLength(2);
+      expect(fs.readFileSync(store.file)).toEqual(before);
+    }
+    await store.restoreData({ assets: '[]', credentials: '[]' });
+    expect(store.snapshot().credentials).toEqual([]);
+  });
+
+  it('拒绝同组和跨组的重复资产 ID，保留原库', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'original' });
+    const before = store.snapshot();
+    const node = { id: 'dup' };
+    for (const groups of [
+      [{ id: 'g', nodes: [node, node] }],
+      [{ id: 'g', nodes: [node] }, { id: 'h', nodes: [node] }],
+    ]) {
+      await expect(store.importGroups(JSON.stringify(groups))).rejects.toMatchObject({ code: 'BACKUP_BAD_FORMAT' });
+      expect(store.snapshot()).toEqual(before);
+    }
+  });
+
+  it('已有库中资产 ID 重复时拒绝批量误删或误改', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'fixture' });
+    const nodes = store.data.groups[0].nodes;
+    nodes.push({ id: 'dup', host: 'first' }, { id: 'dup', host: 'second' });
+    const error = { code: 'DUPLICATE_ASSET_ID' };
+    await expect(store.deleteAsset('dup')).rejects.toMatchObject(error);
+    await expect(store.updateAsset('dup', { host: 'third' })).rejects.toMatchObject(error);
+    await expect(store.reorderAsset({ assetId: 'dup' })).rejects.toMatchObject(error);
+    expect(store.data.groups[0].nodes.map((a) => a.host)).toEqual(['first', 'second']);
+  });
+
+  it('手填凭证允许边界长度，超长时拒绝新建、编辑和记住凭证', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'fixture' });
+    const gid = store.getGroups()[0].id;
+    const auth = { mode: 'inline', user: 'u'.repeat(256), pass: 'p'.repeat(8192) };
+    const error = { code: 'CREDENTIAL_TOO_LONG' };
+    await expect(store.createAsset(gid, { auth: { ...auth, user: auth.user + 'u' } })).rejects.toMatchObject(error);
+    const { asset } = await store.createAsset(gid, { auth, methods: { ssh: {} } });
+    const custom = { ...auth, use: 'custom', pass: auth.pass + 'p' };
+    await expect(store.updateAsset(asset.id, { methods: { ssh: { auth: custom } } })).rejects.toMatchObject(error);
+    await expect(store.rememberMethodAuth(asset.id, 'ssh', custom)).rejects.toMatchObject(error);
+    expect(store.findAsset(asset.id).asset.auth).toEqual(auth);
+    expect(store.findAsset(asset.id).asset.methods.ssh.auth).toBeUndefined();
+  });
+
   it('资产删除后忽略晚到的连接记录', async () => {
     const { AssetStore } = await loadStore();
     const store = new AssetStore();

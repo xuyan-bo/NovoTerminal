@@ -36,6 +36,62 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+it('本地目录已存在时告知调用方，并允许文件夹下载复用', () => {
+  expect(manager.localMkdir(root, 'folder').created).toBe(true);
+  expect(manager.localMkdir(root, 'folder').created).toBe(false);
+});
+
+it('下载关闭文件报错时不提交临时文件或覆盖原件', async () => {
+  vi.useFakeTimers();
+  const destination = path.join(root, 'existing');
+  fs.writeFileSync(destination, 'original');
+  conn.sftp.stat = (_, cb) => cb(null, { size: 1 });
+  conn.sftp.open.mockImplementation((name, mode, cb) => cb(null, name));
+  conn.sftp.read = (handle, buffer, offset, length, pos, cb) => {
+    buffer[0] = 65;
+    setImmediate(() => cb(null, 1));
+  };
+  const { taskId } = await manager.download({ connId: conn.connId, remotePath: '/a', localPath: destination });
+  const close = fs.closeSync;
+  const spy = vi.spyOn(fs, 'closeSync').mockImplementationOnce((fd) => {
+    close(fd);
+    throw Object.assign(new Error('close failed'), { code: 'EIO' });
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(50);
+  } finally {
+    spy.mockRestore();
+  }
+  const task = manager.tasks.get(taskId);
+  expect(task).toMatchObject({ status: 'error', errorCode: 'LOCAL_WRITE' });
+  expect(fs.existsSync(task.partPath)).toBe(false);
+  expect(fs.readFileSync(destination, 'utf8')).toBe('original');
+});
+
+it('恢复下载时等待空位，在途短读也不能越过队列', async () => {
+  vi.useFakeTimers();
+  const reads = [];
+  conn.sftp.stat = (_, cb) => cb(null, { size: 2 });
+  conn.sftp.open.mockImplementation((name, mode, cb) => cb(null, name));
+  conn.sftp.read = (handle, buffer, offset, length, pos, cb) => {
+    buffer.fill(65);
+    reads.push({ handle, cb });
+  };
+  const add = (name) => manager.download({ connId: conn.connId, remotePath: name, localPath: path.join(root, name) });
+  const a = await add('a');
+  const b = await add('b');
+  manager.pauseTask(a.taskId, true);
+  manager.pauseTask(a.taskId, false);
+  reads[0].cb(null, 1);
+  expect(reads.map((r) => r.handle)).toEqual(['a', 'b']);
+  expect(manager.tasks.get(a.taskId).status).toBe('queued');
+  reads[1].cb(null, 2);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(reads[2].handle).toBe('a');
+  reads[2].cb(null, 1);
+  for (const id of [a.taskId, b.taskId]) expect(manager.tasks.get(id).status).toBe('done');
+});
+
 function sftpHandlers(clipboard, context = {}) {
   const load = Module._load;
   let registerSftpIpc;

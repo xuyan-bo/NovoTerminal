@@ -145,7 +145,7 @@ import {
   openMethodAdvanced,
   openMethodAuth,
 } from '@/src/store';
-import { ASSET_ICONS, assetIcon } from '@/src/constants';
+import { ASSET_ICONS, AUTH_LIMITS, assetIcon } from '@/src/constants';
 import { getProtocol } from '@/src/protocols';
 import { cascaderOptions, folderIdPath } from '@/src/lib/assetTree';
 import { t } from '@/src/i18n';
@@ -282,7 +282,9 @@ export default {
           {
             validator: (rule, value, cb) => {
               if (this.form.auth.mode === 'inline' && !String(value || '').trim()) cb(new Error(t('msg.userRequired')));
-              else cb();
+              else if (this.form.auth.mode === 'inline' && value.length > AUTH_LIMITS.user) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.user })));
+              } else cb();
             },
             trigger: 'blur',
           },
@@ -291,7 +293,9 @@ export default {
           {
             validator: (rule, value, cb) => {
               if (this.form.auth.mode === 'inline' && !String(value || '').trim()) cb(new Error(t('msg.passRequired')));
-              else cb();
+              else if (this.form.auth.mode === 'inline' && value.length > AUTH_LIMITS.pass) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.pass })));
+              } else cb();
             },
             trigger: 'blur',
           },

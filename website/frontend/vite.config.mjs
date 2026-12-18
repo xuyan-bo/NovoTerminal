@@ -3,10 +3,10 @@ import vue from '@vitejs/plugin-vue';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// 官网是独立工程：root 指向本目录，产物为 website/dist，可直接静态托管。
+// 官网前端是独立工程：root 指向本目录，产物仍为 website/dist，由后端一体托管。
 // 截图素材位于仓库根 screenshots/，开发期需要把文件访问范围放宽到仓库根。
 const websiteRoot = fileURLToPath(new URL('.', import.meta.url));
-const repoRoot = path.resolve(websiteRoot, '..');
+const repoRoot = path.resolve(websiteRoot, '../..');
 
 export default defineConfig({
   plugins: [vue()],
@@ -19,7 +19,7 @@ export default defineConfig({
   base: './',
   publicDir: 'public',
   build: {
-    outDir: 'dist',
+    outDir: '../dist',
     emptyOutDir: true,
     assetsDir: 'assets',
     target: 'es2020',

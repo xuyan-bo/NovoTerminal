@@ -45,7 +45,6 @@ export default {
       : [pathOf(f)];
     const payload = { side, list };
     this.dragPayload = payload;
-    this._lastDrag = payload;
     try {
       e.dataTransfer.effectAllowed = 'copyMove';
       e.dataTransfer.setData('text/plain', list.map((x) => x.path).join('\n'));
@@ -56,22 +55,14 @@ export default {
   },
   onDragEnd() {
     this.dropHi = '';
-    // keep _lastDrag until drop handled; clear payload late
-    clearTimeout(this._dragPayloadTimer);
-    clearTimeout(this._dragClearTimer);
-    this._dragPayloadTimer = setTimeout(() => {
-      this.dragPayload = null;
-    }, 100);
-    this._dragClearTimer = setTimeout(() => {
-      this._lastDrag = null;
-    }, 4000);
+    this.dragPayload = null;
   },
   onZoneDragOver(e, zoneSide) {
     e.preventDefault();
     try {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
     } catch (_) {}
-    const payload = this._lastDrag || this.dragPayload;
+    const payload = this.dragPayload;
     if (!payload || payload.side === zoneSide) {
       // still allow OS file drops into remote
       if (zoneSide === 'remote' && e.dataTransfer && e.dataTransfer.types) {
@@ -91,7 +82,7 @@ export default {
   onRowOver(e, targetSide, f) {
     this.onZoneDragOver(e, targetSide);
     if (f && f.isDir && !f.isParent && !f.isDrive && targetSide) {
-      const payload = this._lastDrag || this.dragPayload;
+      const payload = this.dragPayload;
       if (payload && payload.side !== targetSide) {
         this.dropHi = (targetSide === 'local' ? 'l:' : 'r:') + f.name;
       }
@@ -102,25 +93,25 @@ export default {
     e.preventDefault();
     e.stopPropagation();
     // 页签排序的拖拽经过面板时不是文件拖放
-    if (this._tabDragging) return;
+    if (this._tabDragging || e._novoHandled) return;
     const s = this.s;
-    const payload = this._lastDrag || this.dragPayload;
+    const payload = this.dragPayload;
     const external = this.collectExternalPaths(e);
 
     // OS files from Explorer / Desktop
     if (external.length) {
-      this._lastDrag = null;
+      e._novoHandled = true;
       this.dragPayload = null;
-      this.handleExternalDrop(s, external, zoneSide, e);
-      return;
+      return this.handleExternalDrop(s, external, zoneSide, e);
     }
 
     // In-app drag from the other panel: files and folders both land here.
-    if (payload && payload.side !== zoneSide && s && s.connId) {
+    if (payload && payload.side !== zoneSide && s?.connId && !s.opening) {
+      e._novoHandled = true;
       const items = payload.list || [];
       const rowEl = e.target && e.target.closest ? e.target.closest('.file-row') : null;
-      this._lastDrag = null;
       this.dragPayload = null;
+      if (zoneSide === 'remote' && s.directoryReady === false) return this.$message.error(t('err.SFTP_LIST'));
       // 高亮的是目录行就要落进那个目录，不能只按面板当前目录
       this.runTransfers(s, items, zoneSide, this.dropRowPath(zoneSide, rowEl)).catch((err) => {
         this.$message.error(connectionErrorMessage(err));
@@ -128,7 +119,7 @@ export default {
       return;
     }
 
-    this.runDrop(e, zoneSide);
+    return this.runDrop(e, zoneSide);
   },
   /** Fallback for panel zones and document drops; keep distinct from direct transfers. */
   async runDrop(e, zoneSide) {
@@ -136,12 +127,11 @@ export default {
     if (e && e._novoHandled) return;
     if (e) e._novoHandled = true;
     this.dropHi = '';
-    let s = this.s;
-    const payload = this._lastDrag || this.dragPayload;
+    const s = this.s;
+    const payload = this.dragPayload;
     const external = this.collectExternalPaths(e);
+    this.dragPayload = null;
     if (external.length) {
-      this._lastDrag = null;
-      this.dragPayload = null;
       await this.handleExternalDrop(s, external, zoneSide || 'remote', e);
       return;
     }
@@ -161,43 +151,26 @@ export default {
       return;
     }
     const rowEl = e.target && e.target.closest ? e.target.closest('.file-row') : null;
-    const dropDest = this.dropRowPath(side, rowEl) || (side === 'remote' ? s.remotePath : this.localDropDir());
+    const rowPath = this.dropRowPath(side, rowEl);
+    const dropDest = rowPath || (side === 'remote' ? null : this.localDropDir());
 
     if (payload.side === side) return;
 
     // 先去重锁再重连：若等重连返回后才上锁，这段窗口期里的第二次 drop 会失效并重复传输
-    const lockKey = `${payload.side}:${(payload.list || []).map((x) => x.path).join(', ')}>${side}:${dropDest}`;
+    const lockKey = JSON.stringify([s.id, payload.side, payload.list.map((x) => x.path), side, dropDest || s.remotePath]);
     if (this._dropLock[lockKey]) return;
     this._dropLock[lockKey] = true;
     setTimeout(() => {
       delete this._dropLock[lockKey];
     }, 1500);
 
-    if (!s.connId) {
-      try {
-        const r = unwrap(await api.sftpOpen({ assetId: s.assetId }));
-        // 重连返回时页签可能已关闭：新连接必须立刻释放，否则没人再管它
-        if (!s.alive) {
-          if (r.connId && api.sftpClose) api.sftpClose(r.connId).catch(() => {});
-          return;
-        }
-        s.connId = r.connId;
-        s.status = 'ready';
-      } catch (err) {
-        this.$message.error(connectionErrorMessage(err));
-        return;
-      }
-    }
-    // Reopening can outlive the tab it belongs to; re-resolve before touching its state.
-    s = this.sessionById(s.id) || s;
-
     try {
-      await this.runTransfers(s, payload.list || [], side, dropDest);
+      const connId = await this.bootSession(s);
+      if (!s.alive || !connId || s.connId !== connId) return;
+      if (side === 'remote' && s.directoryReady === false) return this.$message.error(t('err.SFTP_LIST'));
+      await this.runTransfers(s, payload.list, side, dropDest || s.remotePath);
     } catch (err) {
       this.$message.error(connectionErrorMessage(err));
-    } finally {
-      this._lastDrag = null;
-      this.dragPayload = null;
     }
   },
   filePathOf(file) {
@@ -248,19 +221,29 @@ export default {
       // Windows often puts the absolute path into text/plain (first working version).
       // An in-app drag already carries its payload in dataTransfer; its text/plain is that
       // payload's own path, so only treat these candidates as OS files when no drag payload is set.
-      if (!out.length && !(this._lastDrag || this.dragPayload)) {
+      if (!out.length && !this.dragPayload) {
         const txt = dt.getData('text/plain') || '';
         const uri = dt.getData('text/uri-list') || '';
         const candidates = [];
         if (txt) candidates.push(txt);
         if (uri) {
           uri.split(/\r?\n/).forEach((line) => {
-            if (line.indexOf('file://') === 0) {
-              let p = decodeURIComponent(line.slice(7));
-              // Only a Windows drive URL needs separator fixing; POSIX paths keep their slashes.
-              if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1).replace(/\//g, '\\');
-              candidates.push(p);
+            if (!/^file:\/\//i.test(line) || !URL.canParse(line)) return;
+            const url = new URL(line);
+            if (/%2f/i.test(url.pathname) || (api.platform === 'win32' && /%5c/i.test(url.pathname))) return;
+            let p;
+            try {
+              p = decodeURIComponent(url.pathname);
+            } catch {
+              return;
             }
+            if (url.hostname) {
+              if (api.platform !== 'win32' || p === '/') return;
+              p = '\\\\' + url.hostname + p.replace(/\//g, '\\');
+            } else if (/^\/[A-Za-z]:/.test(p)) {
+              p = p.slice(1).replace(/\//g, '\\');
+            }
+            candidates.push(p);
           });
         }
         candidates.forEach((raw) => {
@@ -292,12 +275,18 @@ export default {
 
   /** Upload OS files into remote / copy into local folder */
   async handleExternalDrop(s, external, zoneSide, e) {
-    if (zoneSide === 'remote' && (!s || !s.connId)) {
+    const opening = zoneSide === 'remote' && s?.opening;
+    if (zoneSide === 'remote' && !opening && !s?.connId) {
       this.$message.error(t('err.SFTP_NO_CONN'));
       return;
     }
     const rowEl = e && e.target && e.target.closest ? e.target.closest('.file-row') : null;
     const rowPath = this.dropRowPath(zoneSide, rowEl);
+    if (opening) {
+      const connId = await opening;
+      if (!s.alive || !connId || s.connId !== connId) return;
+    }
+    if (zoneSide === 'remote' && s.directoryReady === false) return this.$message.error(t('err.SFTP_LIST'));
     const dest =
       rowPath || (zoneSide === 'remote' ? s.remotePath : this.localDropDir());
     if (zoneSide === 'remote') {

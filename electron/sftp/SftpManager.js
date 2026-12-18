@@ -665,8 +665,9 @@ class SftpManager {
 
   localMkdir(dirPath, name) {
     const target = path.join(dirPath || os.homedir(), name);
-    fs.mkdirSync(target, { recursive: true });
-    return { ok: true, path: target };
+    const created = fs.mkdirSync(target, { recursive: true }) !== undefined;
+    this.log?.info('sftp', 'local directory ready', { created });
+    return { ok: true, path: target, created };
   }
 
   /** 新建空文件：同名目标已存在时直接失败，绝不截断已有内容。 */
@@ -943,7 +944,7 @@ class SftpManager {
         release();
         return;
       }
-      if (task.paused) {
+      if (task.status !== 'running') {
         task._resume = pump;
         return;
       }
@@ -1148,6 +1149,7 @@ class SftpManager {
       sftp.open(remotePath, 'r', (err, h) => {
         if (err) return fail(err);
         handle = h;
+        const shortReads = [];
         const readRange = (buffer, start, offset, pump) => {
           const remaining = buffer.length - offset;
           sftp.read(handle, buffer, offset, remaining, start + offset, (rerr, br) => {
@@ -1158,7 +1160,9 @@ class SftpManager {
               return fail(new Error(`remote file ended at byte ${start + offset}, expected ${task.size} bytes`));
             }
             if (br && knownSize && br < remaining) {
-              readRange(buffer, start, offset + br, pump);
+              inFlight--;
+              shortReads.push({ buffer, start, offset: offset + br });
+              pump();
               return;
             }
             inFlight--;
@@ -1187,9 +1191,14 @@ class SftpManager {
             release();
             return;
           }
-          if (task.paused) {
+          if (task.status !== 'running') {
             task._resume = pump;
             return;
+          }
+          while (shortReads.length && inFlight < task.flight) {
+            const { buffer, start, offset } = shortReads.pop();
+            inFlight++;
+            readRange(buffer, start, offset, pump);
           }
           // 大小未知时按实际收到的字节推进，避免短读在并行区间之间留下空洞。
           while (!eof && (knownSize ? inFlight < task.flight && queued < task.size : inFlight === 0)) {
@@ -1201,10 +1210,13 @@ class SftpManager {
           }
           if (inFlight === 0 && (eof || (knownSize && queued >= task.size))) {
             finished = true;
+            const fd = outFd;
+            outFd = null;
             try {
-              fs.closeSync(outFd);
-              outFd = null;
-            } catch (_) {}
+              fs.closeSync(fd);
+            } catch (error) {
+              return fail(Object.assign(error, { code: 'LOCAL_WRITE' }));
+            }
             sftp.close(handle, (ce) => {
               handle = null;
               if (ce) return fail(ce);
@@ -1227,6 +1239,7 @@ class SftpManager {
   pauseTask(taskId, pause) {
     const task = this.tasks.get(taskId);
     if (!task || task._placement || this._isFinished(task)) return { ok: false };
+    if (task.paused === pause) return { ok: true, status: task.status };
     const c = this.conns.get(task.connId);
     if (pause) {
       task.paused = true;
@@ -1234,10 +1247,8 @@ class SftpManager {
       task.speed = 0;
       if (c) {
         this._freeSlot(c, task);
-        if (!task._started) {
-          const i = c.xferQueue.indexOf(taskId);
-          if (i >= 0) c.xferQueue.splice(i, 1);
-        }
+        const i = c.xferQueue.indexOf(taskId);
+        if (i >= 0) c.xferQueue.splice(i, 1);
         this._drainConn(task.connId);
       }
     } else {

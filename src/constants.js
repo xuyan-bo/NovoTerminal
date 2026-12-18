@@ -1,5 +1,7 @@
 import { getProtocol } from '@/src/protocols';
 
+export const AUTH_LIMITS = { user: 256, pass: 8192 };
+
 // 资产类型（界面文案旧称「资产图标」）— win/mac/linux 是操作系统，router/nas/firewall 是操作系统那一维失效的设备类别
 const ASSET_SVG = {
   win: `<svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><path d="M426.285714 574.857143v372l-389.714285-53.714286v-318.285714h389.714285z m0-424.571429v376.571429H36.571429V204z m561.142857 424.571429v449.142857l-518.285714-71.428571v-377.714286h518.285714z m0-501.714286v453.714286H469.142857V144.571429z" fill="#1296db"></path></svg>`,

@@ -2,6 +2,7 @@ node_modules/
 *.7z
 .idea/
 dist/
+website/backend/data/
 release/
 electron-dl/
 *.log

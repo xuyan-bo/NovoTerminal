@@ -358,6 +358,10 @@ export function openTab(tab, anchorTabId) {
   if (anchorTabId) placeTabAfterAnchor(tab.id, anchorTabId);
 }
 
+export function isLiveTab(tab) {
+  return tab.connState === 'connecting' || tab.connState === 'ready';
+}
+
 export function closeTab(id) {
   const i = store.tabs.findIndex((t) => t.id === id);
   if (i < 0 || !store.tabs[i].closable) return;
@@ -373,12 +377,6 @@ export function closeTab(id) {
   store.tabs.splice(i, 1);
   // 分屏布局同步摘除：区域空了就地收拢，视图立刻卸载而不是等下一帧快照。
   removeTabFromLayout(id);
-  if (store.activeTab === id) {
-    // 独立窗口里 store.tabs 只含本组页签，关掉最后一条后会变空：此时没有可激活的邻位，
-    // activeTab 置空即可（主窗口始终留着首页，不会走到这里）。直接索引 [0].id 会抛错。
-    const next = store.tabs[Math.max(0, i - 1)];
-    store.activeTab = next ? next.id : '';
-  }
   // 独立窗口里的页签归主进程记账：主窗口那份副本要靠这条广播一起消失。
   if (hostedGroupId && api.sessionTabClose) api.sessionTabClose({ tabId: id }).catch(() => {});
   // 主窗口自己关页签时要清掉主进程按 tabId 记账的搬运描述符与监控偏好，独立窗口那份由上面的广播顺带清理。
@@ -503,12 +501,6 @@ export function applyDetached(tabId, detached) {
   }
   // 拆出后立即从布局树摘除：区域空了就地收拢，停放副本不再占任何区域。
   removeTabFromLayout(tabId);
-  if (store.activeTab !== tabId) return;
-  const i = store.tabs.indexOf(tab);
-  const next =
-    store.tabs.slice(i + 1).find((t) => !t.detached) ||
-    store.tabs.slice(0, i).reverse().find((t) => !t.detached);
-  store.activeTab = next ? next.id : 'home';
 }
 
 /**
@@ -519,6 +511,7 @@ let hostedGroupId = '';
 
 export function setHostedGroup(gid) {
   hostedGroupId = String(gid || '');
+  pendingCopyAnchor = null;
   store.layout = null;
   if (!hostedGroupId) return;
   // 组快照到达前，本地那份（含主窗口的首页）必须先清空，否则独立窗口会先闪出一条"首页"页签。
@@ -565,19 +558,23 @@ export function applyGroupTabs(tabs) {
   store.tabs = list;
   const added = list.filter((tab) => !previous.has(tab.id));
   if (added.length === 1 && previous.has(store.activeTab)) store.activeTab = added[0].id;
-  else if (!list.some((tab) => tab.id === store.activeTab)) store.activeTab = list.length ? list[0].id : '';
+  else if (!list.some((tab) => tab.id === store.activeTab)) store.activeTab = '';
   // 一次消费：快照到达时若记着拖放落点，把新页签从主栏挪进瞄准的区域与位置；
   // 记着复制锚点且恰好新增一枚时，把复制页签落进源页签所在区域紧跟其后。
   const drop = pendingRegionDrop;
   const anchor = pendingCopyAnchor;
   reconcileLayout();
+  if (!store.activeTab) store.activeTab = layoutMainRegion()?.active || '';
   if (drop && list.some((tab) => tab.id === drop.tabId) && store.layout) {
     pendingRegionDrop = null;
     placeDroppedTab(drop);
-  } else if (anchor && added.length === 1 && list.some((tab) => tab.id === anchor)) {
-    placeTabAfterAnchor(added[0].id, anchor);
+  } else if (anchor && added.length === 1 && list.some((tab) => tab.id === anchor.tabId)) {
+    const id = added[0].id;
+    const region = layoutRegionOfTab(anchor.tabId);
+    if (anchor.zone && region) layoutSplitTab(id, region, anchor.zone);
+    else placeTabAfterAnchor(id, anchor.tabId);
     pendingCopyAnchor = null;
-  } else if (anchor && (added.length > 1 || !list.some((tab) => tab.id === anchor))) {
+  } else if (anchor && (added.length > 1 || !list.some((tab) => tab.id === anchor.tabId))) {
     // 锚点已消失或一次来了多枚新页签，无法确定复制对象：放弃锚定，避免滞留影响以后的快照。
     pendingCopyAnchor = null;
   }
@@ -602,8 +599,8 @@ export function reportActiveTab(tabId) {
 }
 
 /** 独立窗口里的"复制会话"：本窗口只提请求，页签由主窗口代建后再交回来；源页签记为落位锚点。 */
-export async function copySessionToGroup(tabId) {
-  pendingCopyAnchor = tabId;
+export async function copySessionToGroup(tabId, zone) {
+  pendingCopyAnchor = { tabId, zone };
   try {
     unwrap(await api.sessionTabCopy({ tabId }));
   } catch (e) {
@@ -685,11 +682,7 @@ export function dropDetachedTab(tabId) {
   if (tab.detached && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId && api.sshDisconnect) {
     api.sshDisconnect(tab.liveSessionId).catch(() => {});
   }
-  if (store.activeTab === tabId) {
-    // 独立窗口收回的最后一条页签可能让列表变空，直接索引会抛错；主窗口恒有首页兜底
-    const next = store.tabs[Math.max(0, i - 1)];
-    store.activeTab = next ? next.id : '';
-  }
+  if (store.activeTab === tabId) removeTabFromLayout(tabId);
 }
 
 /** 连接状态只存在于当前宿主窗口，回灌给主窗口的副本，否则收回后小圆点与关闭确认都是旧的。 */
@@ -791,22 +784,22 @@ function handoverAllLive() {
   }
 }
 
-/** 摘除一枚页签后区域的回退活动页签：取被摘位置上的下一枚（否则末枚），而不是总回首页——
- * 否则把第二条会话拆出去时，左边剩下的第一条会话会被首页顶掉。 */
-function activeAfterRemoval(g, removedId) {
-  const idx = g.tabs.indexOf(removedId);
-  const at = idx >= 0 ? Math.min(idx, g.tabs.length - 1) : g.tabs.length - 1;
-  return g.tabs[at] || null;
+/** 从区域摘除页签并回退活动项：取被摘位置上的下一枚（否则上一枚），而不是总回首页——
+ * 否则把第二条会话拆出去时，左边剩下的第一条会话会被首页顶掉；空区域由 pruneLayout 收拢。 */
+function removeRegionTab(g, tabId) {
+  const index = g.tabs.indexOf(tabId);
+  g.tabs.splice(index, 1);
+  if (g.active === tabId) g.active = g.tabs[index] || g.tabs[index - 1] || null;
+  pruneLayout();
 }
 
-export function removeTabFromLayout(tabId) {
-  if (!store.layout) return;
+function removeTabFromLayout(tabId) {
   handoverAllLive();
   const g = regionOfTab(store.layout, tabId);
-  if (!g) return;
-  g.tabs.splice(g.tabs.indexOf(tabId), 1);
-  if (g.active === tabId) g.active = activeAfterRemoval(g, tabId);
-  pruneLayout();
+  if (g) removeRegionTab(g, tabId);
+  if (store.activeTab === tabId) {
+    store.activeTab = g?.active || layoutMainRegion()?.active || store.tabs.find((tab) => !tab.detached)?.id || '';
+  }
 }
 
 export function reconcileLayout() {
@@ -898,9 +891,7 @@ export function layoutMoveTab(tabId, toRegionId, beforeTabId) {
   const target = findRegion(store.layout, toRegionId);
   if (!target) return;
   if (from && from.id !== toRegionId) {
-    from.tabs.splice(from.tabs.indexOf(tabId), 1);
-    if (from.active === tabId) from.active = activeAfterRemoval(from, tabId);
-    pruneLayout();
+    removeRegionTab(from, tabId);
   }
   const to = findRegion(store.layout, toRegionId);
   if (!to) return;
@@ -923,9 +914,7 @@ export function layoutSplitTab(tabId, regionId, zone) {
   const from = regionOfTab(store.layout, tabId);
   if (from && from.id === regionId && from.tabs.length === 1) return;
   if (from) {
-    from.tabs.splice(from.tabs.indexOf(tabId), 1);
-    if (from.active === tabId) from.active = activeAfterRemoval(from, tabId);
-    pruneLayout();
+    removeRegionTab(from, tabId);
   }
   const ng = newRegion([tabId], tabId);
   const dir = zone === 'left' || zone === 'right' ? 'row' : 'col';
@@ -976,10 +965,9 @@ export function layoutUnsplit() {
   else store.activeTab = main.active || main.tabs[0] || '';
 }
 
-/** 同资产同方式再开一条会话；非 SSH 的页签 id 稳定，会命中原页签而不是新开。 */
 export function duplicateSessionTab(tabId) {
-  const tab = store.tabs.find((t) => t.id === tabId);
-  if (!tab || !tab.assetId || !tab.kind) return '';
+  const tab = findTab(tabId);
+  if (hostedInGroup() || !tab?.assetId || tab.kind !== 'ssh' || tab.detached) return '';
   const hit = findAsset(tab.assetId);
   if (!hit) return '';
   const method = enabledMethods(hit.asset).find((m) => m.id === (tab.methodId || tab.kind));

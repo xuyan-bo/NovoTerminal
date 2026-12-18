@@ -14,7 +14,7 @@
 </template>
 
 <script>
-import SiteIcon from '@/website/src/components/SiteIcon.vue';
+import SiteIcon from '@/website/frontend/src/components/SiteIcon.vue';
 
 export default {
   name: 'SiteFooter',

@@ -27,7 +27,7 @@
             {{ card.copy.name }}
             <span v-if="card.id === current" class="cur-badge">{{ $t('download.current') }}</span>
           </h3>
-          <a class="btn primary" :href="card.url">
+          <a class="btn primary" :href="card.url" @click="trackDownload({ platform: card.id, asset: card.assetName || card.button })">
             <SiteIcon name="download" />{{ card.button }}
           </a>
           <div v-if="card.assets.length" class="asset-list">
@@ -38,16 +38,17 @@
               class="asset-row"
               :href="assetUrl(asset)"
               :title="asset.name"
+              @click="trackDownload({ platform: card.id, asset: asset.name })"
             >
               <span class="asset-name">{{ asset.name }}</span>
               <span class="asset-size">{{ formatSize(asset.size) }}</span>
             </a>
           </div>
           <div v-else class="asset-fallback">
-            <a v-if="giteeEnabled" :href="links.giteeReleases" target="_blank" rel="noopener">
+            <a v-if="giteeEnabled" :href="links.giteeReleases" target="_blank" rel="noopener" @click="trackDownload({ platform: 'link', asset: 'Gitee Releases' })">
               {{ $t('download.fallbackGitee') }}
             </a>
-            <a :href="links.githubReleases" target="_blank" rel="noopener">
+            <a :href="links.githubReleases" target="_blank" rel="noopener" @click="trackDownload({ platform: 'link', asset: 'GitHub Releases' })">
               <SiteIcon name="github" solid />{{ $t('download.fallbackGithub') }}
             </a>
           </div>
@@ -58,8 +59,9 @@
 </template>
 
 <script>
-import SiteIcon from '@/website/src/components/SiteIcon.vue';
-import { SITE, LINKS } from '@/website/src/config.js';
+import SiteIcon from '@/website/frontend/src/components/SiteIcon.vue';
+import { trackDownload } from '@/website/frontend/src/track.js';
+import { SITE, LINKS } from '@/website/frontend/src/config.js';
 import {
   loadReleases,
   assetDownloadUrl,
@@ -67,10 +69,10 @@ import {
   detectPlatform,
   detectArch,
   formatSize,
-} from '@/website/src/releases.js';
-import winIcon from '@/website/src/assets/os-win.svg?raw';
-import macIcon from '@/website/src/assets/os-mac.svg?raw';
-import linuxIcon from '@/website/src/assets/os-linux.svg?raw';
+} from '@/website/frontend/src/releases.js';
+import winIcon from '@/website/frontend/src/assets/os-win.svg?raw';
+import macIcon from '@/website/frontend/src/assets/os-mac.svg?raw';
+import linuxIcon from '@/website/frontend/src/assets/os-linux.svg?raw';
 
 const PLATFORMS = [
   { id: 'win', icon: winIcon },
@@ -117,6 +119,7 @@ export default {
           copy: this.$t('download.os.' + platform.id) || {},
           assets,
           url: recommended ? assetDownloadUrl(recommended, this.source) : this.releaseUrl,
+          assetName: recommended ? recommended.name : '',
           button: recommended ? this.$t('download.os.' + platform.id + '.button') : this.$t('download.fallbackBtn'),
         };
       });
@@ -127,6 +130,7 @@ export default {
     detectArch().then((arch) => { this.arch = arch; });
   },
   methods: {
+    trackDownload,
     async fetchReleases() {
       try {
         this.release = await loadReleases();

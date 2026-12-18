@@ -202,6 +202,7 @@ function createSession(meta, id, seq) {
     host: meta.host || '',
     port: Number(meta.port) || 22,
     connId: null,
+    opening: null,
     status: 'idle',
     error: '',
     // 上一次握手属于认证类失败：下次「重试」要当场重问凭证，别拿同一条被拒的口令再撞一次
@@ -217,6 +218,7 @@ function createSession(meta, id, seq) {
     remoteAnchor: '',
     remoteSort: { key: 'name', dir: 'asc' },
     remoteLoading: false,
+    directoryReady: false,
     remoteListConnId: null,
     tasks: [],
     // Tree bookkeeping is per session so a background transfer keeps updating its own rows.
@@ -313,7 +315,6 @@ export default {
     // Vue does not proxy data keys beginning with an underscore.
     this._dropLock = {};
     this._pasting = false;
-    this._lastDrag = null;
     this._marqueeBase = null;
     this._split = null;
     this._pollTimer = null;
@@ -345,6 +346,7 @@ export default {
         const s = this.sessions.find((x) => x.connId === ev.connId);
         if (!s || !s.alive) return;
         s.connId = null;
+        s.opening = null;
         s.remoteListConnId = null;
         s.remoteLoading = false;
         s.status = 'error';
@@ -374,7 +376,7 @@ export default {
     this._docOver = (e) => {
       if (!e.dataTransfer) return;
       const types = Array.from(e.dataTransfer.types || []);
-      if (types.indexOf('Files') >= 0 || this._lastDrag || this.dragPayload) {
+      if (types.indexOf('Files') >= 0 || this.dragPayload) {
         e.preventDefault();
         try {
           e.dataTransfer.dropEffect = 'copy';
@@ -437,10 +439,6 @@ export default {
     this._pollTimer = null;
     if (this._doneToastTimer) clearTimeout(this._doneToastTimer);
     this._doneToastTimer = null;
-    if (this._dragPayloadTimer) clearTimeout(this._dragPayloadTimer);
-    this._dragPayloadTimer = null;
-    if (this._dragClearTimer) clearTimeout(this._dragClearTimer);
-    this._dragClearTimer = null;
     this.sessions.forEach((s) => this.releaseSession(s));
     if (this._offProgress) this._offProgress();
     if (this._offState) this._offState();
@@ -525,8 +523,17 @@ export default {
         this.$message.error(connectionErrorMessage(e));
       }
     },
-    async bootSession(s) {
-      if (!s || !s.alive || !api.sftpOpen) return;
+    bootSession(s) {
+      if (!s?.alive || !api.sftpOpen) return;
+      if (s.opening) return s.opening;
+      if (s.connId) return s.connId;
+      const opening = this.openSession(s).finally(() => {
+        if (s.opening === opening) s.opening = null;
+      });
+      s.opening = opening;
+      return opening;
+    },
+    async openSession(s) {
       s.status = 'connecting';
       s.error = '';
       try {
@@ -537,6 +544,7 @@ export default {
           return;
         }
         s.connId = r.connId;
+        s.directoryReady = false;
         s.remoteItems = [];
         s.remoteSel = [];
         s.remoteAnchor = '';
@@ -545,9 +553,13 @@ export default {
         s.reask = false;
         const start = s.initialPath || s.remoteHome;
         s.initialPath = '';
-        await this.goRemote(s, start, start === s.remoteHome ? null : s.remoteHome);
-        if (!s.alive) return;
+        const listed = await this.goRemote(s, start, start === s.remoteHome ? null : s.remoteHome);
+        if (!s.alive || s.connId !== r.connId) return;
         await this.syncTasks(s);
+        if (listed) return r.connId;
+        api.logWrite?.({
+          level: 'warn', source: 'sftp', message: 'initial directory unavailable', meta: { connId: r.connId },
+        })?.catch(() => {});
       } catch (e) {
         if (!s.alive) return;
         s.status = 'error';
@@ -906,6 +918,7 @@ export default {
         if (!s.alive || s.connId !== connId) return;
         s.remotePath = normalizeRemotePath(r.path || target);
         s.remotePathInput = s.remotePath;
+        s.directoryReady = true;
         const items = (r.items || []).filter((x) => x.name !== '.' && x.name !== '..');
         s.remoteItems = sortItems([PARENT_ROW, ...items], s.remoteSort);
         s.remoteSel = [];
@@ -918,7 +931,8 @@ export default {
           s.remoteLoading = false;
         }
       }
-      if (!failed || !s.alive || s.connId !== connId) return;
+      if (!s.alive || s.connId !== connId) return;
+      if (!failed) return true;
       if (fallback) return this.goRemote(s, fallback);
       this.$message.error(connectionErrorMessage(failed));
     },
@@ -1114,11 +1128,15 @@ export default {
           );
           if (!name) return;
           if (side === 'local') {
-            unwrap(
-              isDir
-                ? await api.sftpLocalMkdir(localPath, name)
-                : await api.sftpLocalCreateFile(localPath, name)
-            );
+            if (isDir) {
+              const result = unwrap(await api.sftpLocalMkdir(localPath, name));
+              if (!result.created) {
+                await refreshListing();
+                return this.$message.warning(t('sftp.dirExists', { name }));
+              }
+            } else {
+              unwrap(await api.sftpLocalCreateFile(localPath, name));
+            }
           } else {
             unwrap(
               isDir

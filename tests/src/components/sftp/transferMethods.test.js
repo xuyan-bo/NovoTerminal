@@ -19,6 +19,19 @@ vi.mock('@/src/store', () => ({
 let session;
 let view;
 
+it('Windows 文件 URI 保留共享主机、解码文件名，并跳过损坏的条目', () => {
+  const original = api.platform;
+  api.platform = 'win32';
+  try {
+    const uri = 'file:///bad%ZZ\r\nfile://server/share/a%20b.txt\r\nfile:///C:/dir/b.txt';
+    const dataTransfer = { getData: (type) => type === 'text/uri-list' ? uri : '' };
+    const files = dragDropMethods.collectExternalPaths.call({}, { dataTransfer });
+    expect(files.map((f) => f.path)).toEqual(['\\\\server\\share\\a b.txt', 'C:\\dir\\b.txt']);
+  } finally {
+    api.platform = original;
+  }
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.useFakeTimers();

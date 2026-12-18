@@ -65,6 +65,7 @@
 <script>
 import { store, api } from '@/src/store';
 import { t } from '@/src/i18n';
+import { AUTH_LIMITS } from '@/src/constants';
 
 function emptyForm() {
   // 走到这个弹窗就是「没配好凭证」，所以默认落在手填；选已有凭证是次要分支
@@ -93,7 +94,9 @@ export default {
             required: true,
             validator: (rule, value, cb) => {
               if (this.form.mode === 'inline' && !String(value || '').trim()) cb(new Error(t('msg.userRequired')));
-              else cb();
+              else if (this.form.mode === 'inline' && value.length > AUTH_LIMITS.user) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.user })));
+              } else cb();
             },
             trigger: 'blur',
           },
@@ -103,7 +106,9 @@ export default {
             required: true,
             validator: (rule, value, cb) => {
               if (this.form.mode === 'inline' && !String(value || '').trim()) cb(new Error(t('msg.passRequired')));
-              else cb();
+              else if (this.form.mode === 'inline' && value.length > AUTH_LIMITS.pass) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.pass })));
+              } else cb();
             },
             trigger: 'blur',
           },

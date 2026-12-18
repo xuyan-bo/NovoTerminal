@@ -12,6 +12,9 @@ import { api } from '@/src/api';
 import {
   store,
   closeTab,
+  isLiveTab,
+  hostedInGroup,
+  copySessionToGroup,
   focusSessionTab,
   duplicateSessionTab,
   layoutSplitTab,
@@ -332,14 +335,23 @@ function activeTab() {
   return store.tabs.find((tab) => tab.id === store.activeTab) || null;
 }
 
-function isLive(tab) {
-  return !!(tab && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId);
+function duplicateActive(zone) {
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'ssh' || tab.detached) return false;
+  if (hostedInGroup()) {
+    copySessionToGroup(tab.id, zone).catch(() => ElMessage.error(t('tab.copyFail')));
+    return true;
+  }
+  const id = duplicateSessionTab(tab.id);
+  if (!id) return false;
+  if (zone) layoutSplitTab(id, layoutRegionOfTab(tab.id), zone);
+  return true;
 }
 
 async function closeActiveTab(force) {
   const tab = activeTab();
   if (!tab || !tab.closable) return false;
-  if (!force && isLive(tab)) {
+  if (!force && isLiveTab(tab)) {
     try {
       await ElMessageBox.confirm(t('tab.closeConfirmMsg', { name: tab.title || tab.assetName || '' }), t('tab.closeConfirmTitle'), {
         confirmButtonText: t('msg.confirm'),
@@ -388,10 +400,7 @@ function splitActive(zone) {
     layoutSplitTab(id, region, zone);
     return true;
   }
-  const dup = duplicateSessionTab(id);
-  if (!dup || dup === id) return false;
-  layoutSplitTab(dup, region, zone);
-  return true;
+  return duplicateActive(zone);
 }
 
 function zoomStep(payload) {
@@ -489,7 +498,7 @@ const ACTIONS = {
     closeActiveTab(true);
     return true;
   },
-  'tab.duplicate': () => store.workspaceMode !== 'ai' && !!duplicateSessionTab(store.activeTab),
+  'tab.duplicate': () => duplicateActive(),
   'tab.switchPrev': () => switchTabSibling(-1),
   'tab.switchNext': () => switchTabSibling(1),
   'tab.switchTo': (slot) => switchTabAt(slot),

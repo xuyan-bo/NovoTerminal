@@ -21,7 +21,7 @@
 </template>
 
 <script>
-import SiteIcon from '@/website/src/components/SiteIcon.vue';
+import SiteIcon from '@/website/frontend/src/components/SiteIcon.vue';
 
 const ICONS = ['spark', 'terminal', 'key', 'grid', 'chart', 'transfer', 'tabs', 'keyboard', 'log'];
 
