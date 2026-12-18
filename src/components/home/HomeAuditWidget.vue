@@ -25,7 +25,7 @@
 </template>
 
 <script>
-import { api, store } from '@/src/store';
+import { api, store, unwrap } from '@/src/store';
 import { formatTime } from '@/src/i18n';
 
 /** 只消费日志里已经持久化的技术事件，不新增采集 */
@@ -44,15 +44,15 @@ function classify(entry, tr) {
   const msg = String(entry.message || '').toLowerCase();
   if (entry.source === 'sftp') return { act: tr('home.w.aXfer'), actBg: 'var(--accent)', color: 'var(--accent)' };
   if (msg.includes('failed') || msg.includes('error')) return { act: tr('home.w.aFail'), actBg: 'var(--warning)', color: 'var(--warning)' };
-  if (msg.includes('connected')) return { act: tr('home.w.aConn'), actBg: 'var(--success)', color: 'var(--success)' };
   if (msg.includes('disconnected') || msg.includes('closed') || msg.includes('stopped')) {
     return { act: tr('home.w.aClose'), actBg: 'var(--text-3)', color: 'var(--text-3)' };
   }
+  if (msg.includes('connected')) return { act: tr('home.w.aConn'), actBg: 'var(--success)', color: 'var(--success)' };
   return null;
 }
 
 function entryKey(entry) {
-  return entry.time + '-' + entry.source + '-' + entry.message + '-' + ((entry.meta && entry.meta.host) || '');
+  return entry.id || JSON.stringify([entry.time, entry.level, entry.source, entry.message, entry.meta]);
 }
 
 export default {
@@ -74,7 +74,12 @@ export default {
         this._dirty = false;
         this.refreshTop();
       }
+      this.$nextTick(this.onScroll);
     },
+  },
+  created() {
+    this._refreshing = false;
+    this._disposed = false;
   },
   mounted() {
     this.load();
@@ -86,6 +91,7 @@ export default {
     }, 60000);
   },
   beforeUnmount() {
+    this._disposed = true;
     if (this._offLog) this._offLog();
     clearInterval(this._timeTimer);
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
@@ -93,9 +99,9 @@ export default {
   methods: {
     onScroll() {
       const el = this.$refs.root;
-      if (!el || this.exhausted) return;
-      if (el.scrollHeight > el.clientHeight && el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_AHEAD) {
-        this.loadMore();
+      if (!this.visible || !el?.clientHeight || this.exhausted || this._disposed) return;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_AHEAD) {
+        return this.loadMore();
       }
     },
     scheduleRefresh() {
@@ -110,6 +116,20 @@ export default {
         this._refreshTimer = null;
         this.refreshTop();
       }, 400);
+    },
+    auditRow(entry, key) {
+      if (!SOURCES.has(entry.source) || IGNORED_ORIGINS.has(entry.meta?.origin)) return null;
+      const kind = classify(entry, (k) => this.$t(k));
+      if (!kind) return null;
+      const { host, port } = entry.meta || {};
+      return {
+        key,
+        time: entry.time,
+        timeText: formatTime(entry.time, this.nowMs),
+        text: entry.message,
+        detail: host ? (port ? `${host}:${port}` : host) : '',
+        ...kind,
+      };
     },
     async load() {
       if (this._loading) return;
@@ -127,6 +147,8 @@ export default {
       } finally {
         this._loading = false;
         this.loaded = true;
+        if (!this.exhausted && !this._disposed) this.$nextTick(() => this.onScroll());
+        if (this._dirty && this.visible && !this._disposed) this.scheduleRefresh();
       }
     },
     /** 从 offset 起向后翻页筛选，直到攒够 want 行；cap 限制本次最多扫过的日志条数 */
@@ -135,7 +157,8 @@ export default {
       const gained = [];
       let scanned = 0;
       while (gained.length < want && !this.exhausted && scanned < limit) {
-        const r = await api.logList({ limit: Math.min(PAGE_SIZE, limit - scanned), offset: this.offset });
+        const r = unwrap(await api.logList({ limit: Math.min(PAGE_SIZE, limit - scanned), offset: this.offset }));
+        if (this._disposed) return [];
         const entries = (r && r.entries) || [];
         this.total = Number(r && r.total) || 0;
         if (!entries.length) {
@@ -150,32 +173,23 @@ export default {
           if (this.seen.has(key)) continue;
           // 过滤掉的条目也要记入 seen，作为新日志增量扫描时的边界
           this.seen.add(key);
-          if (!SOURCES.has(entry.source)) continue;
-          if (entry.meta && IGNORED_ORIGINS.has(entry.meta.origin)) continue;
-          const kind = classify(entry, (k) => this.$t(k));
-          if (!kind) continue;
-          const host = (entry.meta && entry.meta.host) || '';
-          const port = entry.meta && entry.meta.port;
-          gained.push({
-            key,
-            time: entry.time,
-            timeText: formatTime(entry.time, this.nowMs),
-            text: entry.message,
-            detail: host ? (port ? `${host}:${port}` : host) : '',
-            ...kind,
-          });
+          const row = this.auditRow(entry, key);
+          if (row) gained.push(row);
         }
       }
       if (gained.length) this.rows = this.rows.concat(gained);
       return gained;
     },
     async loadMore() {
-      if (this._loading || this._loadingMore || this.exhausted || !this.loaded) return;
+      if (this._loading || this._loadingMore || this._refreshing || this.exhausted || !this.loaded) return;
       this._loadingMore = true;
       this.loadingMore = true;
+      let advanced = false;
       try {
         const isFallback = !!this.rows.length && String(this.rows[0].key).indexOf('recent-') === 0;
+        const offset = this.offset;
         const gained = await this.scan(BATCH);
+        advanced = this.offset > offset;
         if (gained.length && isFallback) this.rows = gained;
       } catch (_) {
         // 翻页失败保持现状，下次触底重试
@@ -183,44 +197,65 @@ export default {
         this._loadingMore = false;
         this.loadingMore = false;
         // 新追加的行还不足以撑出滚动条时继续补一批，直到能滚或扫完
-        if (!this.exhausted) this.$nextTick(() => this.onScroll());
+        if (this._dirty && this.visible && !this._disposed) this.scheduleRefresh();
+        if (advanced && !this.exhausted && !this._disposed) this.$nextTick(() => this.onScroll());
       }
     },
     /** 新日志只会插在头部：扫到已见过的条目即停，前置插入并顺延翻页偏移 */
     async refreshTop() {
-      if (!this.loaded || this._loading || this._loadingMore) return;
+      if (this._disposed) return;
+      if (!this.loaded || this._loading || this._loadingMore || this._refreshing) {
+        this._dirty = true;
+        return;
+      }
+      this._refreshing = true;
+      this._dirty = false;
       try {
-        const r = await api.logList({ limit: PAGE_SIZE, offset: 0 });
-        const entries = (r && r.entries) || [];
         const fresh = [];
-        let consumed = 0;
-        for (const entry of entries) {
-          const key = entryKey(entry);
-          if (this.seen.has(key)) break;
-          consumed += 1;
-          this.seen.add(key);
-          if (!SOURCES.has(entry.source)) continue;
-          if (entry.meta && IGNORED_ORIGINS.has(entry.meta.origin)) continue;
-          const kind = classify(entry, (k) => this.$t(k));
-          if (!kind) continue;
-          const host = (entry.meta && entry.meta.host) || '';
-          const port = entry.meta && entry.meta.port;
-          fresh.push({
-            key,
-            time: entry.time,
-            timeText: formatTime(entry.time, this.nowMs),
-            text: entry.message,
-            detail: host ? (port ? `${host}:${port}` : host) : '',
-            ...kind,
-          });
+        const keys = new Set();
+        let offset = 0;
+        let total = Infinity;
+        let found = false;
+        while (!found && offset < total) {
+          const r = unwrap(await api.logList({ limit: PAGE_SIZE, offset }));
+          if (this._disposed) return;
+          const entries = r.entries || [];
+          total = Number(r.total) || 0;
+          if (!entries.length) break;
+          offset += entries.length;
+          for (const entry of entries) {
+            const key = entryKey(entry);
+            if (this.seen.has(key)) {
+              found = true;
+              break;
+            }
+            if (keys.has(key)) continue;
+            keys.add(key);
+            const row = this.auditRow(entry, key);
+            if (row) fresh.push(row);
+          }
         }
-        if (consumed) this.offset += consumed;
-        if (r && r.total) this.total = Number(r.total);
-        if (fresh.length) {
-          const isFallback = !!this.rows.length && String(this.rows[0].key).indexOf('recent-') === 0;
-          this.rows = isFallback ? fresh : fresh.concat(this.rows);
+        this.total = total;
+        if (!found) {
+          this.seen = keys;
+          this.offset = Math.min(offset, total);
+          this.rows = fresh.length ? fresh : this.recentRows();
+        } else {
+          keys.forEach((key) => this.seen.add(key));
+          this.offset = Math.min(this.offset + keys.size, total);
+          if (fresh.length) {
+            const isFallback = String(this.rows[0]?.key || '').startsWith('recent-');
+            this.rows = isFallback ? fresh : fresh.concat(this.rows);
+          }
         }
-      } catch (_) {}
+        this.exhausted = this.offset >= total;
+      } catch (_) {
+        // 出错时保留原分页和已见标记，下一次刷新还能补齐整段。
+      } finally {
+        this._refreshing = false;
+        if (!this.exhausted && this.visible && !this._disposed) this.$nextTick(this.onScroll);
+        if (this._dirty && this.visible && !this._disposed) this.scheduleRefresh();
+      }
     },
     recentRows() {
       const recent = (store.snapshot && store.snapshot.recent) || [];

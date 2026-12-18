@@ -23,16 +23,16 @@ export default {
    * 取消即逐个跳过（把行摘出树，不提交传输）。
    */
   async allowFolderTarget(s, root, row, direction) {
-    if (!row || !row.targetPath) return true;
+    if (!row || !row.targetPath) return false;
     const policy = this.sftpOverwritePolicy(s);
-    // replace 不关心目标是否已存在，跳过每个文件一次远端 stat——这是串行提交的主要往返开销
+    // replace 在界面无需查目标；主进程在替换前读取原文件权限。
     if (policy === 'replace') return true;
     const target = unwrap(await (direction === 'upload'
       ? api.sftpStat(s.connId, row.targetPath)
       : api.sftpLocalExists(row.targetPath)));
-    if (!target?.exists || target.isDir) return true;
+    if (!target?.exists || target.isDir) return false;
     const state = this.folderState(s, root.taskId);
-    if (!state) return true;
+    if (!state) return null;
     if (state.overwrite === undefined) {
       // 并发提交时多个子任务可能同时撞上已存在目标：整棵树只弹一次确认，共用一个决定
       if (!state.overwritePromise) {
@@ -57,7 +57,7 @@ export default {
     }
     if (state.overwrite) return true;
     this.dropChildRow(s, row);
-    return false;
+    return null;
   },
   /** 有界并发提交：让主进程 16 个传输槽位始终有活干，又不让 stat/IPC 往返串行拖垮提交速度。 */
   async submitFolderBatch(s, root, jobs) {
@@ -85,7 +85,8 @@ export default {
     const connId = s.connId;
     let taskId;
     try {
-      if (!(await this.allowFolderTarget(s, root, row, direction))) return;
+      const overwrite = await this.allowFolderTarget(s, root, row, direction);
+      if (overwrite === null) return;
       while (state.paused && !state.canceled && s.alive && !row.dropped && s.connId === connId) {
         await this.waitForResume(state);
       }
@@ -95,7 +96,7 @@ export default {
       this.bindTransfer(s, row, taskId);
       const upload = direction === 'upload';
       const request = {
-        connId, taskId,
+        connId, taskId, overwrite,
         localPath: upload ? row.sourcePath : row.targetPath,
         remotePath: upload ? row.targetPath : row.sourcePath,
       };
@@ -221,10 +222,14 @@ export default {
 
   /** 建不成根目录就把这条文件夹任务判失败，别让它永远挂在「传输中」。 */
   async ensureFolderRoot(s, root, pending) {
+    const connId = s.connId;
+    const state = this.folderState(s, root.taskId);
+    const active = () => s.alive && s.connId === connId && !!state && !state.canceled;
     try {
       unwrap(await pending);
-      return true;
+      return active();
     } catch (e) {
+      if (!active()) return false;
       root.status = 'error';
       root.error = e.message || String(e);
       root.errorCode = e.code || '';
@@ -237,9 +242,13 @@ export default {
   /** Breadth-first: list one directory, publish it to the queue, then start its files. */
   async scanFolderUpload(s, root) {
     const state = this.folderState(s, root.taskId);
+    if (!state) return;
+    const connId = s.connId;
+    const active = () => !state.canceled && s.alive && s.connId === connId;
     const queue = [{ row: root, source: root.sourcePath, target: root.targetPath }];
     while (queue.length) {
-      if (!state || state.canceled || !s.alive) return;
+      while (active() && state.paused) await this.waitForResume(state);
+      if (!active()) return;
       const cur = queue.shift();
       let entries = [];
       try {
@@ -254,7 +263,7 @@ export default {
         continue;
       }
       // The task may have been removed while the listing was in flight.
-      if (!state || state.canceled || !s.alive) return;
+      if (!active()) return;
       const rows = this.addDiscoveredChildren(s, root, cur.row, entries, 'upload', (x) => ({
         sourcePath: joinLocal(cur.source, x.name),
         targetPath: joinRemote(cur.target, x.name),
@@ -264,11 +273,13 @@ export default {
       this.scheduleRecalc(s, root);
       const files = [];
       for (let i = 0; i < entries.length; i++) {
-        if (state.canceled) return;
+        if (!active()) return;
         const row = rows[i];
         if (entries[i].isDir) {
+          while (active() && state.paused) await this.waitForResume(state);
+          if (!active()) return;
           try {
-            unwrap(await api.sftpMkdirp(s.connId, row.targetPath));
+            unwrap(await api.sftpMkdirp(connId, row.targetPath));
           } catch (e) {
             row.status = 'error';
             row.error = e.message || String(e);
@@ -315,13 +326,17 @@ export default {
 
   async scanFolderDownload(s, root) {
     const state = this.folderState(s, root.taskId);
+    if (!state) return;
+    const connId = s.connId;
+    const active = () => !state.canceled && s.alive && s.connId === connId;
     const queue = [{ row: root, source: root.sourcePath, target: root.targetPath }];
     while (queue.length) {
-      if (!state || state.canceled || !s.alive) return;
+      while (active() && state.paused) await this.waitForResume(state);
+      if (!active()) return;
       const cur = queue.shift();
       let entries = [];
       try {
-        const listing = unwrap(await api.sftpList(s.connId, cur.source));
+        const listing = unwrap(await api.sftpList(connId, cur.source));
         entries = (listing.items || []).filter(
           (x) => !x.isParent && x.name !== '.' && x.name !== '..'
         );
@@ -334,7 +349,7 @@ export default {
         continue;
       }
       // The task may have been removed while the listing was in flight.
-      if (!state || state.canceled || !s.alive) return;
+      if (!active()) return;
       const rows = this.addDiscoveredChildren(s, root, cur.row, entries, 'download', (x) => ({
         sourcePath: joinRemote(cur.source, x.name),
         targetPath: joinLocal(cur.target, x.name),
@@ -344,9 +359,11 @@ export default {
       this.scheduleRecalc(s, root);
       const files = [];
       for (let i = 0; i < entries.length; i++) {
-        if (state.canceled) return;
+        if (!active()) return;
         const row = rows[i];
         if (entries[i].isDir) {
+          while (active() && state.paused) await this.waitForResume(state);
+          if (!active()) return;
           try {
             unwrap(await api.sftpLocalMkdir(cur.target, entries[i].name));
           } catch (e) {
@@ -406,10 +423,14 @@ export default {
         target = unwrap(await api.sftpStat(connId, remotePath));
       }
       if (!s.alive || s.connId !== connId) return;
-      if (target?.exists && !target.isDir && !(await this.confirmOverwrite(s, direction, name))) return;
+      let overwrite = policy === 'replace';
+      if (!overwrite && target?.exists && !target.isDir) {
+        overwrite = await this.confirmOverwrite(s, direction, name);
+        if (!overwrite) return;
+      }
       if (!s.alive || s.connId !== connId) return;
 
-      const request = { connId, localPath, remotePath };
+      const request = { connId, localPath, remotePath, overwrite };
       const r = unwrap(await (upload ? api.sftpUpload(request) : api.sftpDownload(request)));
       if (!s.alive || s.connId !== connId || !r?.taskId || s.standaloneById.has(r.taskId)) return;
       this.mergeTask(s, {

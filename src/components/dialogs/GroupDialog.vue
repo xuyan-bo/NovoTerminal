@@ -201,26 +201,24 @@ export default {
         this.$refs.form.validateField('color', () => {});
       }
     },
-    save() {
-      this.$refs.form.validate(async (valid) => {
-        if (!valid) return;
-        this.saving = true;
+    async save() {
+      if (this.saving) return;
+      const dialog = store.groupDialog;
+      const current = () => this.visible && store.groupDialog === dialog;
+      this.saving = true;
+      try {
+        const valid = await this.$refs.form.validate().catch(() => false);
+        if (!valid || !current()) return;
         const payload = { name: this.form.name.trim(), color: normalizeHex(this.form.color), pid: this.form.pid };
-        try {
-          if (this.isEdit) {
-            await updateGroup(store.groupDialog.editId, payload);
-            this.$message.success(t('msg.groupUpdated'));
-          } else {
-            await createGroup(payload);
-            this.$message.success(t('msg.groupCreated'));
-          }
-          this.visible = false;
-        } catch (e) {
-          this.$message.error(connectionErrorMessage(e));
-        } finally {
-          this.saving = false;
-        }
-      });
+        if (dialog.editId) await updateGroup(dialog.editId, payload);
+        else await createGroup(payload);
+        this.$message.success(t(dialog.editId ? 'msg.groupUpdated' : 'msg.groupCreated'));
+        if (current()) this.visible = false;
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.saving = false;
+      }
     },
   },
 };

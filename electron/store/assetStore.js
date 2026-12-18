@@ -1065,11 +1065,15 @@ class AssetStore {
    * 连接时勾了「记住凭证」：把这次的答案写进该访问方式的凭证设置，之后这条方式不再询问。
    * 只写方式级，不动资产级主凭证；日志只记模式，不记账号与口令。
    */
-  async rememberMethodAuth(aid, methodId, answer) {
+  async rememberMethodAuth(aid, methodId, answer, { asset, library, signal } = {}) {
     const hit = this.findAsset(aid);
-    if (!hit) throw new Error('asset not found');
-    const methods = { ...(hit.asset.methods || {}) };
-    const row = { ...(methods[methodId] || {}) };
+    const methods = { ...hit?.asset.methods };
+    const implicitSftp = methodId === 'sftp' && asset && !asset.methods?.sftp && methods.ssh;
+    if (!hit || signal?.aborted || (library && library !== this.library)
+      || (asset && asset.host !== hit.asset.host) || (!Object.hasOwn(methods, methodId) && !implicitSftp)) {
+      throw Object.assign(new Error(this.L('连接已取消', 'Connection canceled')), { code: 'AUTH_CANCELED' });
+    }
+    const row = { ...methods[methodId] };
     const auth = normalizeMethodAuth(
       answer.mode === 'credential'
         ? { use: 'custom', mode: 'credential', credentialId: answer.credentialId }
@@ -1203,7 +1207,7 @@ class AssetStore {
   }
 
   async pushRecent(asset, method) {
-    if (!asset || !asset.id) return this.snapshot();
+    if (!asset?.id || !this.findAsset(asset.id)) return this.snapshot();
     const mid = method && (method.id || method.protocol);
     if (!mid) return this.snapshot();
     // 未登记的访问方式不写最近连接：过去一律回落 3389，等于把未知协议当成 RDP

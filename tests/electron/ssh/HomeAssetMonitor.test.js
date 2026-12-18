@@ -4,6 +4,33 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { HomeAssetMonitor } = require('@/electron/ssh/HomeAssetMonitor');
 
+it('断线后的旧采样不发快照，也不改新连接的重试和采样状态', async () => {
+  const send = vi.fn();
+  const monitor = new HomeAssetMonitor({ send });
+  const late = Promise.withResolvers();
+  const parsePoll = vi.fn(() => ({ prev: {}, snapshot: { cpu: { overall: 10 } } }));
+  const runner = {
+    assetId: 'fixture', host: 'fixture.invalid', status: 'ok', autoRetries: 1, conn: { close: vi.fn() },
+    shell: { alive: true, run: () => late.promise, destroy: vi.fn() },
+    collector: { resident: true, parsePoll },
+  };
+  monitor.runners.set(runner.assetId, runner);
+  const pending = monitor.pollOnce(runner);
+  try {
+    monitor.markFail(runner, Object.assign(new Error('closed'), { code: 'SSH_ENDED' }));
+    runner.conn = { close: vi.fn() };
+    runner.busy = true;
+    late.resolve('old frame');
+    await expect(pending).resolves.toBeNull();
+    expect(parsePoll).not.toHaveBeenCalled();
+    expect(runner.autoRetries).toBe(2);
+    expect(runner.busy).toBe(true);
+    expect(send.mock.calls.map(([, event]) => event.type)).toEqual(['state']);
+  } finally {
+    monitor.destroyAll();
+  }
+});
+
 it('连接参数改变后停止旧采样，后续刷新只采集新主机', () => {
   const monitor = new HomeAssetMonitor();
   const start = vi.spyOn(monitor, 'startRunner').mockImplementation(async (runner) => {

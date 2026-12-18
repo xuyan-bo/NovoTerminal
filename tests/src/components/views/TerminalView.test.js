@@ -3,7 +3,7 @@ import { api } from '@/src/store';
 import TerminalView from '@/src/components/views/TerminalView.vue';
 
 vi.mock('@/src/store', () => ({
-  api: { onSshData: vi.fn(), onSshState: vi.fn(), sshAttach: vi.fn() },
+  api: { onSshData: vi.fn(), onSshState: vi.fn(), sshAttach: vi.fn(), clipboardReadText: vi.fn(), monitorUiGet: vi.fn(), monitorUiSet: vi.fn(), monitorStart: vi.fn() },
   refresh: async () => {},
   unwrap: (value) => value,
   store: {},
@@ -11,6 +11,43 @@ vi.mock('@/src/store', () => ({
   takeSessionHandover: vi.fn(),
   connectionErrorMessage: (error) => error.message,
 }));
+
+it('重连不重新套用监控面板首次读取的偏好', async () => {
+  api.monitorUiGet.mockClear().mockResolvedValue({ open: true, intervalSec: 8 });
+  api.monitorUiSet.mockResolvedValue({ ok: true });
+  const view = {
+    ...TerminalView.methods, sessionId: 'tab-fixture', status: 'ready', monitorWidth: 25,
+    subscribeMonitor: vi.fn(), startMonitor: vi.fn(), stopMonitor: vi.fn(),
+  };
+  await view.applyMonitorUi();
+  expect(view.monitorOpen).toBe(true);
+  view.closeMonitor();
+  await view.applyMonitorUi();
+  expect(view.monitorOpen).toBe(false);
+  expect(view.startMonitor).toHaveBeenCalledOnce();
+  expect(api.monitorUiGet).toHaveBeenCalledOnce();
+});
+
+it('旧间隔回包和启动回包不能覆盖最后一次间隔设置', async () => {
+  const first = Promise.withResolvers();
+  const startup = Promise.withResolvers();
+  api.monitorStart.mockReset()
+    .mockReturnValueOnce(startup.promise)
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce({ intervalSec: 10 });
+  const view = {
+    ...TerminalView.methods, liveSessionId: 'ssh-fixture', status: 'ready', monitorOpen: true,
+    _monitorGen: 0, _monitorIntervalRevision: 0, $refs: {}, persistMonitorUi: vi.fn(),
+  };
+  const starting = view.startMonitor();
+  const earlier = view.onMonitorInterval(5);
+  await view.onMonitorInterval(10);
+  first.resolve({ intervalSec: 5 });
+  startup.resolve({ supported: true, intervalSec: 4, snapshot: { cpu: {} } });
+  await Promise.all([starting, earlier]);
+  expect(view.monitorIntervalSec).toBe(10);
+  expect(view.monitorState).toBe('live');
+});
 
 it('交接时先回放历史，再写入后续实时输出，每个分片只写一次', async () => {
   const reply = Promise.withResolvers();
@@ -45,4 +82,19 @@ it('交接时先回放历史，再写入后续实时输出，每个分片只写�
     'history', 'during handover', 'after snapshot',
   ]);
   expect(view.status).toBe('ready');
+});
+
+it.each([false, true])('剪贴板回包只允许写入原会话（重建终端 %s）', async (replaceTerm) => {
+  const response = Promise.withResolvers();
+  api.clipboardReadText.mockReturnValue(response.promise);
+  const term = { paste: vi.fn() };
+  const view = { term, liveSessionId: 'ssh-old', _connectVersion: 1 };
+  const pending = TerminalView.methods.pasteFromClipboard.call(view);
+  view.liveSessionId = 'ssh-new';
+  view._connectVersion++;
+  if (replaceTerm) view.term = { paste: vi.fn() };
+  response.resolve('fixture');
+  await pending;
+  expect(term.paste).not.toHaveBeenCalled();
+  expect(view.term.paste).not.toHaveBeenCalled();
 });

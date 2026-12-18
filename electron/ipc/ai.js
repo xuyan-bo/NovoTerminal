@@ -56,14 +56,16 @@ module.exports = function registerAiIpc(ctx) {
     const file = readAiAttachments([req && req.id], store.dataDir())[0];
     return { ok: true, data: file.data };
   }, true);
-  handle('ai:open-attachment', (sender, req) => {
+  handle('ai:open-attachment', async (sender, req) => {
     const id = req && req.id;
     if (!/^[a-f0-9]{32}$/.test(id)) throw Object.assign(new Error('invalid attachment id'), { code: 'AI_ATTACH_ID' });
     const file = aiAttachmentFile(store.dataDir(), id);
     if (!fs.existsSync(file)) throw Object.assign(new Error('attachment missing'), { code: 'AI_ATTACH_GONE' });
-    shell.openPath(file).then((error) => {
-      if (error) logger.error('ai', 'ai attachment open failed', { code: 'AI_OPEN', message: error });
-    });
+    const error = await shell.openPath(file);
+    if (error) {
+      logger.error('ai', 'ai attachment open failed', { code: 'AI_OPEN', message: error });
+      throw Object.assign(new Error(error), { code: 'AI_OPEN' });
+    }
     return { ok: true };
   }, true);
   handle('ai:send', (sender, req) => {

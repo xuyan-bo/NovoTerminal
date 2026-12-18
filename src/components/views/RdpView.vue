@@ -601,15 +601,15 @@ export default {
       if (!session || !this._clipboardEnabled || !this._canClipboard()) return;
       try {
         if (!cbData || cbData.isEmpty()) return;
-        let text = '';
+        let text;
         for (const item of cbData.items() || []) {
           try {
-            if (item && item.mimeType() === 'text/plain' && typeof item.value() === 'string') {
-              text += item.value();
-            }
+            if (item?.mimeType() !== 'text/plain') continue;
+            const value = item.value();
+            if (typeof value === 'string') text = (text ?? '') + value;
           } catch (_) {}
         }
-        if (text) {
+        if (text !== undefined) {
           const normalized = text.replace(/\r\n/g, '\n');
           const written = unwrap(await api.clipboardWriteText(normalized));
           if (written && this.session === session) this._lastClipText = normalized;

@@ -39,9 +39,11 @@ module.exports = function registerSftpIpc(ctx) {
 
     if (reuse) {
       // 复用面板时绝不重载页面：现有会话可能正在传输，重载会全部断开
-      sftpWindow.panel.show();
-      sftpWindow.panel.focus();
+      const panel = sftpWindow.panel;
+      panel.show();
+      panel.focus();
       meta.initialPath = await initialPath;
+      if (sftpWindow.panel !== panel || panel.isDestroyed()) return { ok: false, canceled: true };
       deliverSftpSession(meta);
       logger.info('sftp', 'sftp session delivered', { assetId, reused: true, ms: Date.now() - started });
       return { ok: true, reused: true };
@@ -106,8 +108,10 @@ module.exports = function registerSftpIpc(ctx) {
       loadError = error;
     });
     meta.initialPath = await initialPath;
-    deliverSftpSession(meta);
-    logger.info('sftp', 'sftp session delivered', { assetId, reused: false, ms: Date.now() - started });
+    if (sftpWindow.panel === panel && !panel.isDestroyed()) {
+      deliverSftpSession(meta);
+      logger.info('sftp', 'sftp session delivered', { assetId, reused: false, ms: Date.now() - started });
+    }
     await loading;
     if (loadError) {
       // 留着一个空白面板会让后续打开一直复用它，会话就此丢失
@@ -115,6 +119,7 @@ module.exports = function registerSftpIpc(ctx) {
       if (!panel.isDestroyed()) panel.destroy();
       throw loadError;
     }
+    if (sftpWindow.panel !== panel || panel.isDestroyed()) return { ok: false, canceled: true };
     return { ok: true, reused: false };
   }, true);
 
@@ -171,10 +176,10 @@ module.exports = function registerSftpIpc(ctx) {
     if (p != null && typeof p !== 'string') throw sftpBadPath();
     return typeof p === 'string' ? p : '';
   };
-  /** 权限只收 1~3 位八进制数字串，交给 parseInt 之前先挡住任意字符串 */
+  /** 权限只收 1~4 位八进制数字串，交给 parseInt 之前先挡住任意字符串 */
   const sftpMode = (v) => {
     const s = String(v == null ? '' : v).trim();
-    if (!/^[0-7]{1,3}$/.test(s)) {
+    if (!/^[0-7]{1,4}$/.test(s)) {
       throw Object.assign(new Error('invalid file mode'), { code: 'SFTP_MODE' });
     }
     return parseInt(s, 8);
@@ -262,11 +267,11 @@ module.exports = function registerSftpIpc(ctx) {
   }, true);
   handle('sftp:upload', (sender, req) => {
     const connId = sftpConnOwner(sender, req && req.connId);
-    return sftpManager.upload({ connId, localPath: sftpLocalPath(req.localPath), remotePath: sftpRemotePath(req.remotePath), taskId: req.taskId });
+    return sftpManager.upload({ connId, localPath: sftpLocalPath(req.localPath), remotePath: sftpRemotePath(req.remotePath), taskId: req.taskId, overwrite: req.overwrite === true });
   }, true);
   handle('sftp:download', (sender, req) => {
     const connId = sftpConnOwner(sender, req && req.connId);
-    return sftpManager.download({ connId, remotePath: sftpRemotePath(req.remotePath), localPath: sftpLocalPath(req.localPath), taskId: req.taskId });
+    return sftpManager.download({ connId, remotePath: sftpRemotePath(req.remotePath), localPath: sftpLocalPath(req.localPath), taskId: req.taskId, overwrite: req.overwrite === true });
   }, true);
   handle('sftp:pause', (sender, taskId, pause) => sftpManager.pauseTask(sftpTaskOwner(sender, taskId)[0], !!pause), true);
   handle('sftp:cancel', (sender, taskId) => sftpManager.markCanceled(sftpTaskOwner(sender, taskId)[0]), true);
@@ -276,7 +281,6 @@ module.exports = function registerSftpIpc(ctx) {
   handle('sftp:close', (sender, connId) => {
     const rec = sftpManager.conns.get(connId);
     if (rec && rec.ownerId !== sender.id) throw sftpNotOwner();
-    if (editManager) editManager.closeConn(connId);
     return sftpManager.closeSession(connId);
   }, true);
   handle('sftp:clipboard-files', async () => {

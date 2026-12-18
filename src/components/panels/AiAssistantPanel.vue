@@ -1283,6 +1283,10 @@ export default {
     this._workspaceReconnectAvailable = new Set();
     this._workspaceTouched = false;
     this._draftTimer = null;
+    this._savedDraftKeys = new Set();
+    this._deletedConvs = new Set();
+    this._restoredConvs = new Map();
+    this._terminalRevision = 0;
     this._aiLibraryRevision = store.aiLibraryRevision;
     this._flushDraft = () => this.flushDraft();
     // 正在发给主进程、还没被接手的提问：切走再切回时用它补视图，主进程落盘后作废
@@ -1383,7 +1387,12 @@ export default {
     subscribe() {
       if (this._offEvent || !api.onAiEvent) return;
       this._offEvent = api.onAiEvent((ev) => {
-        if (this._disposed || !ev || ev.sessionId !== this.sessionId) return;
+        if (this._disposed || !ev) return;
+        if (ev.type === 'sessions-restored') {
+          this.onSessionsRestored(ev.records);
+          return;
+        }
+        if (ev.sessionId !== this.sessionId) return;
         if (ev.type === 'hostHealth') {
           const checked = new Set(ev.checked || []);
           this.degradedAiSessions = [...this.degradedAiSessions.filter((id) => !checked.has(id)), ...(ev.degraded || [])];
@@ -1455,6 +1464,11 @@ export default {
 
     /** 会话断开或换成另一条会话：旧对话不属于当前主机，直接清空，连上后再拉历史。 */
     clearConversation() {
+      this._terminalRevision += 1;
+      if (!this.workspace) {
+        this._pendingSends = {};
+        this._lastSent = {};
+      }
       this.items = [];
       this.queued = [];
       this.clearAttachments();
@@ -2380,9 +2394,11 @@ export default {
       if (this.picking || !api.aiPickFiles) return;
       // 系统选择框可能开着很久：先记住发起时的会话，回来时附件归它
       const ck = this.convKey;
+      const sessionId = this.sessionId;
+      const revision = this._restoredConvs.get(ck);
       this.picking = true;
       try {
-        this.applyAttachments(unwrap(await api.aiPickFiles()), ck);
+        this.applyAttachments(unwrap(await api.aiPickFiles()), ck, sessionId, revision);
       } catch (_) {
         this.$message.warning(t('ai.attReadFailed'));
       } finally {
@@ -2607,6 +2623,8 @@ export default {
     async addFiles(files) {
       // 读文件与上传都要等：把归属会话先定下来，中途切走时附件要落回原会话的草稿
       const ck = this.convKey;
+      const sessionId = this.sessionId;
+      const revision = this._restoredConvs.get(ck);
       const paths = [];
       const pendingImages = [];
       const pendingTexts = [];
@@ -2636,18 +2654,21 @@ export default {
       })));
       const imageList = images.filter(Boolean);
       const textList = texts.filter(Boolean);
+      if (this._disposed || this._aiLibraryRevision !== store.aiLibraryRevision
+        || this.sessionId !== sessionId || this._deletedConvs.has(ck) || this._restoredConvs.get(ck) !== revision) return;
       if (!paths.length && !imageList.length && !textList.length) return;
       try {
-        this.applyAttachments(unwrap(await api.aiAddAttachments({ paths, images: imageList, texts: textList })), ck);
+        this.applyAttachments(unwrap(await api.aiAddAttachments({ paths, images: imageList, texts: textList })), ck, sessionId, revision);
       } catch (_) {
         this.$message.warning(t('ai.attReadFailed'));
       }
     },
 
-    applyAttachments(r, ck) {
+    applyAttachments(r, ck, sessionId, revision) {
       let files = (r && r.files) || [];
       // 上传期间切走了会话：附件存进发起时那场的草稿，不能贴到当前视图的编辑区
-      if (this._disposed) {
+      if (this._disposed || this._aiLibraryRevision !== store.aiLibraryRevision
+        || this.sessionId !== sessionId || this._deletedConvs.has(ck) || this._restoredConvs.get(ck) !== revision) {
         this.dropAttachmentIds(files.map((a) => a.id));
         return;
       }
@@ -2754,7 +2775,8 @@ export default {
       try {
         unwrap(await api.aiOpenAttachment(att.id));
       } catch (e) {
-        this.$message.warning(t(e.code === 'AI_ATTACH_GONE' ? 'err.AI_ATTACH_GONE' : 'ai.attReadFailed'));
+        const key = e.code === 'AI_ATTACH_GONE' ? 'err.AI_ATTACH_GONE' : 'err.AI_OPEN';
+        this.$message.warning(t(key));
       }
     },
 
@@ -2946,6 +2968,7 @@ export default {
 
     async sendText(text, attachmentIds, attachments, msgId) {
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
+      const terminalRevision = this._terminalRevision;
       this._lastSent[this.convKey] = attachments || [];
       const id = msgId || nextUserId();
       // 会话身份与上下文必须在任何 await 之前固化：turnTargets 建连的空隙里用户切走会话时，
@@ -2957,6 +2980,10 @@ export default {
         targetAssets: this.targetsAssetPayload,
         scopeAll: this.scopeAll,
       };
+      const restoreRevision = this._restoredConvs.get(convId);
+      const currentHost = () => !this._disposed && this._aiLibraryRevision === store.aiLibraryRevision
+        && this.sessionId === req.sessionId && this._terminalRevision === terminalRevision
+        && this._restoredConvs.get(convId) === restoreRevision;
       // 新一轮提问开始了：上一轮若还在排空打字的余量立刻贴完，别让两轮文字抢同一台打字机
       this.flushTypewriter();
       const bubble = {
@@ -2976,13 +3003,15 @@ export default {
       try {
         // 默认「全部资产」范围在这里就地建连（异步）：通道就绪后才把会话 id 清单递给主进程
         const targets = await this.turnTargets();
-        if (this._disposed || this._aiLibraryRevision !== store.aiLibraryRevision || this._pendingSends[convId]?.id !== id) return;
+        if (!currentHost() || this._pendingSends[convId]?.id !== id) return;
         this._pendingSends[convId].dispatched = true;
         unwrap(await api.aiSend({ ...req, targets }));
+        if (!currentHost()) return;
         bubble.accepted = true;
         // 成功回执不等于主进程已经开跑：兜底继续留着，等第一个事件到了再撤，
         // 否则正好在这段空隙切走的会话，切回来会既没消息也没转圈
       } catch (e) {
+        if (!currentHost()) return;
         if (this._pendingSends[convId || ''] && this._pendingSends[convId || ''].id === id) delete this._pendingSends[convId || ''];
         const mine = convId === this.convKey;
         if (mine) {
@@ -3180,6 +3209,41 @@ export default {
       this.refreshContext();
     },
 
+    onSessionsRestored(records) {
+      const applicable = (records || []).filter((record) => this.workspace
+        ? record.assetId === 'a-workspace' && record.protocol === 'workspace'
+        : record.protocol === 'ssh' && (!this.historyAsset?.assetId || this.historyAsset.assetId === record.assetId));
+      if (!applicable.length) return;
+      for (const record of this.workspace ? applicable : []) {
+        const key = 'ws:' + record.id;
+        this._restoredConvs.set(key, (this._restoredConvs.get(key) || 0) + 1);
+        this._deletedConvs.delete(key);
+        this._savedDraftKeys.delete(key);
+        if (this.draftSlotKey === key) this.draftSlotKey = '';
+        delete this.drafts[key];
+        delete this._pendingSends[key];
+        delete this._lastSent[key];
+        delete this.liveRows[key];
+        if (this.queuedByConv[key]?.length || (key === this.convKey && this.queued.length)) this._holdQueues[key] = true;
+      }
+      const active = applicable.find((record) => this.workspace ? 'ws:' + record.id === this.convKey : record.id === this.recordId);
+      if (active) {
+        this.running = false;
+        this.stopping = false;
+        if (this.workspace) {
+          clearTimeout(this._draftTimer);
+          this._draftTimer = null;
+          this.loadHistory(true);
+        } else {
+          this._terminalRevision += 1;
+          this._pendingSends = {};
+          this.recordId = '';
+          this.loadSession(active);
+        }
+      }
+      this.refreshHistory(true);
+    },
+
     async openHistory() {
       this.historyOpen = true;
       this.editingId = '';
@@ -3209,13 +3273,11 @@ export default {
         }
         this.seenRecords = nextSeen;
         const incomingIds = Array.isArray(r.runningIds) ? r.runningIds : [];
-        // 工作台里「只有草稿、还没发送」的会话在主进程已落盘成空记录（为了让草稿跨重启可恢复），
-        // 但它不是一条真正的会话，不能在侧栏占位。发送第一条消息后 messages/steps 才有值，自然出现。
-        // 正在跑的会话即使还没落消息也要保留，否则 record 事件刚认领时它会闪一下消失。
+        // 只有配置、没有内容的记录不占侧栏；草稿必须保留入口，重启后才能打开。
         const rawSessions = r.sessions || [];
         const runningSet = new Set(incomingIds);
         this.historyRows = this.workspace
-          ? rawSessions.filter((s) => (s.messages || 0) > 0 || (s.steps || 0) > 0 || runningSet.has(s.id))
+          ? rawSessions.filter((s) => s.hasDraft || (s.messages || 0) > 0 || (s.steps || 0) > 0 || runningSet.has(s.id))
           : rawSessions;
         // 刚发出提问、主进程还没标 running 的那一小段，列表回包是空集：
         // 取并集，避免图标闪回空闲、切回时又找不到真实运行槽位
@@ -3348,7 +3410,9 @@ export default {
         clearTimeout(this._draftTimer);
         this._draftTimer = null;
       }
-      const wasNew = active ? !this.recordId : !this.historyRows.some((row) => 'ws:' + row.id === convId);
+      const row = this.historyRows.find((item) => 'ws:' + item.id === convId);
+      const hasRecord = !!row || (active && !!this.recordId);
+      const hadDraft = this._savedDraftKeys.has(convId) || !!row?.hasDraft;
       const attachments = active ? this.attachments.slice() : this.drafts[convId]?.attachments || [];
       this.drafts[convId] = { input: draft, attachments };
       const hasContent = !!String(draft || '').trim() || attachments.length > 0;
@@ -3362,13 +3426,16 @@ export default {
         this.draftSlotKey = convId;
       }
       // 空草稿不落盘：没有内容就没有可恢复的东西，也不该在主进程留下空记录
-      if (!hasContent && wasNew) return;
+      if (!hasContent && !hasRecord && !hadDraft) return;
+      if (hasContent) this._savedDraftKeys.add(convId);
       try {
         unwrap(await api.aiWorkspaceDraft({
           sessionId: this.sessionId, convId, draft, draftAttachmentIds: attachments.map((file) => file.id),
         }));
-        // 草稿照常落盘以便跨重启恢复，但不在这里认领正式记录、不刷新历史列表：
-        // 「打字就冒出一条会话」正是旧逻辑里认领 + 刷新造成的。只有发送后才成为真正的会话。
+        // 新空草稿不用落盘，但清空已保存的草稿必须更新原记录。
+        if (!hasContent && !String(this.drafts[convId]?.input || '').trim()
+          && !this.drafts[convId]?.attachments?.length) this._savedDraftKeys.delete(convId);
+        if (!this._disposed && (hasContent ? !hasRecord && !hadDraft : hadDraft)) this.refreshHistory(true);
       } catch (e) {
         this.reportSessionWriteError(convId, e);
       }
@@ -3601,6 +3668,9 @@ export default {
         } else if (r?.cleared) this.clearLocal();
         const draft = this.drafts[draftKey];
         if (this.workspace) {
+          this._deletedConvs.add(draftKey);
+          this._savedDraftKeys.delete(draftKey);
+          if (this.draftSlotKey === draftKey) this.draftSlotKey = '';
           const ids = (draft?.attachments || []).map((a) => a.id).concat(
             (this.queuedByConv[draftKey] || []).flatMap((item) => item.attachmentIds || []),
           );

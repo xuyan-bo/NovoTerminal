@@ -177,6 +177,7 @@ export default {
       // 该方式没配自定义凭证时 auth 为 null（默认状态），此时表单必须是空的草稿
       const custom = this.dlg.auth && this.dlg.auth.use === 'custom' ? this.dlg.auth : null;
       this.passVisible = false;
+      this.authChecking = false;
       this.use = custom ? 'custom' : 'main';
       if (!this.mainUsable) this.use = 'custom';
       const mode = custom && MODES.includes(custom.mode) ? custom.mode : 'inline';
@@ -217,15 +218,19 @@ export default {
         this.$message.error(t('auth.needElectron'));
         return;
       }
+      const { dlg, form, use } = this;
+      const pass = form.pass;
+      const current = () => this.visible && this.dlg === dlg && this.form === form && this.use === use && form.pass === pass;
       this.authChecking = true;
       try {
         const r = unwrap(await api.verifySystemAuth(t('auth.viewPassReason')));
-        if (r && r.ok) this.passVisible = true;
+        if (!current()) return;
+        if (r?.ok) this.passVisible = true;
         else this.$message.error(this.authMessage(r));
       } catch (e) {
-        this.$message.error(this.authMessage(e));
+        if (current()) this.$message.error(this.authMessage(e));
       } finally {
-        this.authChecking = false;
+        if (this.dlg === dlg && this.form === form) this.authChecking = false;
       }
     },
     authMessage(r) {
@@ -234,12 +239,12 @@ export default {
       if (/NotConfigured/i.test(code)) return t('auth.notConfigured');
       return (r && r.message) || t('auth.failed');
     },
-    confirm() {
-      this.$refs.form.validate((valid) => {
-        if (!valid) return;
-        store.methodAuthResult = { methodId: this.dlg.methodId, auth: this.buildAuth() };
-        this.visible = false;
-      });
+    async confirm() {
+      const { dlg, form } = this;
+      const valid = await this.$refs.form.validate().catch(() => false);
+      if (!valid || !this.visible || this.dlg !== dlg || this.form !== form) return;
+      store.methodAuthResult = { methodId: dlg.methodId, auth: this.buildAuth() };
+      this.visible = false;
     },
     buildAuth() {
       if (this.use === 'main') return null;

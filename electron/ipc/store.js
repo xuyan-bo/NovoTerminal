@@ -13,17 +13,17 @@ const { applyProxy, systemProxyText, testProxy } = require('@/electron/proxy');
 
 module.exports = function registerStoreIpc(ctx) {
   const {
-    handle, unwrap, logger, store, logStore, send, isMainWindow, withoutAiKeys, mainWindowHwnd,
+    handle, unwrap, logger, store, logStore, aiAssistant, send, sendToPanel, isMainWindow, withoutAiKeys, mainWindowHwnd,
     untrustedSenderError, clampedLogTotalMb, isProgramPath,
     isPrivateKeyFileText, applyZoom, applyAutoLaunch, rebuildTrayMenu, publishTheme, switchDataPath,
     liveState, MB,
   } = ctx;
-  async function applyLibrarySettings({ reason, syncAutoLaunch, previousNetwork }) {
+  async function applyLibrarySettings({ reason, syncAutoLaunch }) {
     const settings = store.getSettings();
     logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
     applyZoom();
     if (syncAutoLaunch) applyAutoLaunch(settings.autoLaunch);
-    await applyProxy(settings.network, previousNetwork).catch((e) => {
+    await applyProxy(settings.network).catch((e) => {
       logger.warn('settings', 'proxy apply failed after loading settings', { reason, code: e.code, message: e.message });
     });
     rebuildTrayMenu();
@@ -55,7 +55,11 @@ module.exports = function registerStoreIpc(ctx) {
   handle('store:reorder-asset', async (sender, p) => unwrap(await store.reorderAsset(p)), true);
   handle('store:delete-group', async (sender, gid) => unwrap(await store.deleteGroup(gid)), true);
   handle('store:create-asset', async (sender, gid, p) => unwrap(await store.createAsset(gid, p)), true);
-  handle('store:update-asset', async (sender, aid, p) => unwrap(await store.updateAsset(aid, p)), true);
+  handle('store:update-asset', async (sender, aid, p) => {
+    const result = unwrap(await store.updateAsset(aid, p));
+    sendToPanel('store:changed', { reason: 'asset' });
+    return result;
+  }, true);
   handle('store:delete-asset', async (sender, aid) => unwrap(await store.deleteAsset(aid)), true);
   handle('store:remove-recent', async (sender, p) => unwrap(await store.removeRecent(p && p.id, p && p.method)), true);
   /**
@@ -152,14 +156,13 @@ module.exports = function registerStoreIpc(ctx) {
       }
       clean.fileEditor = editor;
     }
-    const previousNetwork = 'network' in clean ? store.getSettings().network : undefined;
     const s = unwrap(await store.updateSettings(clean));
     if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();
     if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
     // 重设代理会关闭现有连接，直接保存其它设置时应保留正在进行的请求。
     if ('network' in clean) {
-      await applyProxy(clean.network, previousNetwork).then((r) => {
+      await applyProxy(s.network).then((r) => {
         if (r) logger.info('settings', 'proxy applied', { mode: r.mode });
       }).catch((e) => {
         logger.warn('settings', 'proxy apply failed', { code: e.code, message: e.message });
@@ -246,7 +249,10 @@ module.exports = function registerStoreIpc(ctx) {
       logger.warn('backup', 'backup open failed', { code: e.code, message: e.message });
       throw e;
     }
-    const summary = await restoreBackup({ store, entries: parsed.entries, expectedDir });
+    const summary = await restoreBackup({
+      store, entries: parsed.entries, expectedDir,
+      beforeAiRestore: (files) => aiAssistant?.beginSessionRestore(files),
+    });
     await applyLibrarySettings({ reason: 'backup-import', syncAutoLaunch: summary.settings });
     logger.info('backup', 'backup imported', {
       categories: (parsed.manifest && parsed.manifest.categories) || [],
@@ -310,10 +316,9 @@ module.exports = function registerStoreIpc(ctx) {
         title: en ? 'Select application data path' : '选择应用数据存储路径',
       });
       if (r.canceled || !r.filePaths[0]) return null;
-      const previousNetwork = store.getSettings().network;
       const result = await switchDataPath(r.filePaths[0]);
       if (result.switchedLibrary) {
-        await applyLibrarySettings({ reason: 'library-switch', syncAutoLaunch: true, previousNetwork });
+        await applyLibrarySettings({ reason: 'library-switch', syncAutoLaunch: true });
       }
       return result;
     } finally {

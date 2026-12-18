@@ -107,6 +107,27 @@ it('取消备份或导出备份保留设置草稿，只有实际导入设置才�
   expect(dialog.form.zoom).toBe(125);
 });
 
+it.each(['校验表单', '合并审批规则'])('重新打开后旧保存停止于%s', async (stage) => {
+  const dialog = makeDialog();
+  api.getSettings.mockResolvedValueOnce({ zoom: 100 }).mockResolvedValueOnce({ zoom: 125 });
+  await dialog.load();
+  const deferred = Promise.withResolvers();
+  const target = stage === '校验表单' ? dialog.$refs.form : dialog.$refs.ai;
+  const method = stage === '校验表单' ? 'validate' : 'mergePersistedRules';
+  const waiting = vi.spyOn(target, method).mockReturnValueOnce(deferred.promise);
+
+  const saving = dialog.save();
+  await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+  SettingsDialog.computed.visible.set.call(dialog, false);
+  await dialog.load();
+  deferred.resolve(true);
+  await saving;
+
+  expect(api.updateSettings).not.toHaveBeenCalled();
+  expect(dialog.visible).toBe(true);
+  expect(dialog.form.zoom).toBe(125);
+});
+
 it('关闭设置后忽略尚未完成的加载，不重新应用临时外观', async () => {
   const dialog = makeDialog();
   store.snapshot = { settings: { theme: 'light' } };

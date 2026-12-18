@@ -75,6 +75,61 @@ it.each([true, false])('AI 回合跟随原库身份归档（是否切到另一�
   }
 });
 
+it('归档写入失败保留尚未保存的会话', () => {
+  const sessions = { write: vi.fn(() => { throw new Error('disk full'); }) };
+  const manager = new AiManager({ sessions, ssh: { execTarget: () => null } });
+  const req = { sessionId: 'ai-workspace', convId: 'ws:ais-fixture' };
+  const conv = manager._meta(req.sessionId, req.convId);
+  conv.record = [{ role: 'user', text: 'Unsaved question' }];
+  expect(() => manager.archiveSession(req)).toThrow(expect.objectContaining({ code: 'AI_ARCHIVE_FAILED' }));
+  expect(conv.record).toEqual([{ role: 'user', text: 'Unsaved question' }]);
+});
+
+it('手动删除会话后迟到的自动标题不能重新归档', async () => {
+  const filename = require.resolve('@/electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const reply = Promise.withResolvers();
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === '@/electron/ai/aiClient' ? { completeOnce: () => reply.promise } : localRequire(id), mod,
+  );
+  const sessions = { read: () => null, remove: vi.fn(), write: vi.fn() };
+  const store = { getSettings: () => ({}) };
+  const manager = new mod.exports.AiManager({ store, sessions, ssh: { execTarget: () => null } });
+  const req = { sessionId: 'ai-workspace', convId: 'ws:ais-fixture', id: 'ais-fixture' };
+  const conv = manager._meta(req.sessionId, req.convId);
+  Object.assign(conv, { recordId: req.id, title: 'Original', titleAuto: true, record: [{ role: 'user', text: 'Fixture' }] });
+  const pending = manager._aiTitle(conv, {});
+  manager.removeSession(req);
+  reply.resolve({ text: 'Late title' });
+  await pending;
+  expect(sessions.remove).toHaveBeenCalledOnce();
+  expect(sessions.write).not.toHaveBeenCalled();
+});
+
+it('系统打开附件失败时将错误返回界面', async () => {
+  const filename = require.resolve('@/electron/ipc/ai');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const opening = Promise.withResolvers();
+  const openPath = vi.fn(() => opening.promise);
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
+    if (id === 'electron') return { shell: { openPath } };
+    if (id === '@/electron/ai/aiAttachments') return { fileOf: () => filename };
+    return localRequire(id);
+  }, mod);
+  const handlers = new Map();
+  mod.exports({
+    handle: (name, fn) => handlers.set(name, fn), store: { dataDir: () => 'fixture' },
+    logger: { error: vi.fn() },
+  });
+  const pending = handlers.get('ai:open-attachment')({}, { id: 'a'.repeat(32) });
+  const failed = expect(pending).rejects.toMatchObject({ code: 'AI_OPEN' });
+  opening.resolve('No associated application');
+  await failed;
+  expect(openPath).toHaveBeenCalledExactlyOnceWith(filename);
+});
+
 it('同一回合回传完整文件调用，归档只保留操作结果', async () => {
   const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);

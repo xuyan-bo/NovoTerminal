@@ -36,6 +36,22 @@ it('检查到不同版本时重置旧安装状态，并忽略旧下载的晚到�
   expect(api.installUpdate).toHaveBeenCalledExactlyOnceWith('3.0.0');
 });
 
+it('发行源撤回更新后清除已下载的安装状态', async () => {
+  api.checkUpdate.mockResolvedValueOnce({ hasUpdate: true, version: '2.0.0' });
+  api.downloadUpdate.mockResolvedValueOnce({ version: '2.0.0', state: 'downloaded' });
+  await checkForUpdates();
+  await downloadUpdate();
+  expect(store.updateJob.state).toBe('downloaded');
+  api.checkUpdate.mockResolvedValueOnce({ hasUpdate: false });
+  await checkForUpdates();
+  expect(store.updateDialog).toBe(false);
+  expect(store.update).toBeNull();
+  expect(store.updateJob).toMatchObject({ state: 'idle', version: '' });
+  api.installUpdate.mockClear();
+  await installUpdate();
+  expect(api.installUpdate).not.toHaveBeenCalled();
+});
+
 it('忽略版本落盘失败时返回真实错误', async () => {
   api.updateSettings.mockResolvedValue({ __error: true, code: 'STORE_ENCRYPT_UNAVAILABLE' });
   await expect(ignoreUpdateVersion('2.0.0')).rejects.toMatchObject({ code: 'STORE_ENCRYPT_UNAVAILABLE' });

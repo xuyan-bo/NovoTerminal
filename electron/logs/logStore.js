@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { randomUUID } = require('node:crypto');
 
 const LEVEL_ORDER = { error: 0, warn: 1, info: 2 };
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
@@ -311,6 +312,7 @@ class LogStore {
 
   log(level, source, message, meta) {
     const entry = {
+      id: randomUUID(),
       time: Date.now(),
       level: LEVEL_ORDER[level] !== undefined ? level : 'info',
       source: source || 'sys',

@@ -49,6 +49,70 @@ it('Wayland 上未收到真实落点的拖拽不会查询屏幕坐标或创建�
   expect(screen.getCursorScreenPoint).not.toHaveBeenCalled();
 });
 
+it('独立窗口重排拒绝重复页签并保留原成员', () => {
+  const registerSessionIpc = require('@/electron/ipc/session');
+  const handlers = new Map();
+  const sender = {};
+  const group = { tabIds: ['one', 'two'], window: { isDestroyed: () => false, webContents: sender } };
+  registerSessionIpc({
+    handle: (channel, fn) => handlers.set(channel, fn),
+    detachedGroups: new Map([['group', group]]),
+  });
+
+  const order = handlers.get('session:group-order');
+  expect(order(sender, { tabIds: ['one', 'one'] })).toEqual({ ok: false });
+  expect(group.tabIds).toEqual(['one', 'two']);
+  expect(order(sender, { tabIds: ['two', 'one'] })).toEqual({ ok: true });
+  expect(group.tabIds).toEqual(['two', 'one']);
+});
+
+it.each([
+  ['AuthRequests', '@/electron/session/AuthRequests', 'request', {}],
+  ['SshPrompts', '@/electron/ssh/SshPrompts', 'prompt', { prompts: [{ prompt: 'Fixture' }] }],
+])('%s 发送失败时仍结算请求并清理等待队列', async (name, module, event, details) => {
+  const Manager = require(module)[name];
+  const manager = new Manager({ warn: vi.fn() });
+  const sender = { id: 10, isDestroyed: () => false, send: vi.fn((channel) => {
+    if (channel.endsWith('-cancel')) throw new Error('renderer went away');
+  }) };
+  const waiting = manager.request(sender, details);
+  manager.closeOwner(sender.id);
+  await expect(waiting).resolves.toBeNull();
+  expect(manager.pending.size).toBe(0);
+
+  sender.send.mockImplementation((channel) => {
+    if (channel.endsWith(event)) throw new Error('cannot deliver prompt');
+  });
+  await expect(manager.request(sender, details)).resolves.toBeNull();
+  expect(manager.pending.size).toBe(0);
+});
+
+it.each(['ssh', 'telnet'])('关闭等待凭证的 %s 会话后不再启动连接或写最近记录', async (methodId) => {
+  const registerSessionIpc = require('@/electron/ipc/session');
+  const handlers = new Map();
+  const auth = Promise.withResolvers();
+  const manager = { sessions: new Map(), connect: vi.fn() };
+  const recordRecent = vi.fn();
+  const resolveAuthForWindow = vi.fn(() => auth.promise);
+  registerSessionIpc({
+    handle: (channel, fn) => handlers.set(channel, fn),
+    store: { findAsset: () => ({ asset: { id: 'fixture', host: 'fixture.invalid', methods: { [methodId]: {} } } }) },
+    sshSessions: manager, telnetSessions: manager, resolveAuthForWindow, recordRecent,
+  });
+  const sender = { id: 11, isDestroyed: () => false };
+  const sid = 'ssh-fixture';
+  const connecting = handlers.get('ssh:connect')(sender, { requestId: sid, assetId: 'fixture', methodId });
+  const signal = resolveAuthForWindow.mock.calls[0][5];
+  handlers.get('ssh:disconnect')({ id: 12 }, sid);
+  expect(signal.aborted).toBe(false);
+  handlers.get('ssh:disconnect')(sender, sid);
+  expect(signal.aborted).toBe(true);
+  auth.resolve({ auth: {} });
+  await expect(connecting).rejects.toMatchObject({ code: methodId === 'ssh' ? 'SSH_CANCELED' : 'TELNET_CANCELED' });
+  expect(manager.connect).not.toHaveBeenCalled();
+  expect(recordRecent).not.toHaveBeenCalled();
+});
+
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
   execFile.mockReset().mockImplementation((_command, _args, callback) => setImmediate(callback));
@@ -118,7 +182,9 @@ it('退出发生在写凭证期间时，写入完成后回收临时凭证并取�
   expect(execFile).toHaveBeenCalledWith('cmdkey.exe', ['/delete:TERMSRV/fixture.invalid'], expect.any(Function));
 });
 
-it.each(['ssh', 'telnet'])('先交接 %s 连接，再关闭原来只有一个页签的独立窗口', async (kind) => {
+it.each([
+  ['ssh', 'success'], ['telnet', 'success'], ['ssh', 'load failure'], ['ssh', 'concurrent'],
+])('独立窗口拆分的归属与连接交接 (%s, %s)', async (kind, scenario) => {
   let windowId = 0;
   class FakeWindow extends EventEmitter {
     constructor() {
@@ -161,20 +227,39 @@ it.each(['ssh', 'telnet'])('先交接 %s 连接，再关闭原来只有一个页
     if (manager.owns(tab.liveSessionId, source.webContents.id)) sessions.delete(tab.liveSessionId);
   });
   const groups = new Map([['old', { id: 'old', window: source, tabIds: [tab.id] }]]);
+  source.once('closed', () => groups.delete('old'));
   const membership = new Map([[tab.id, 'old']]);
   const handlers = new Map();
   const groupOf = (id) => groups.get(membership.get(id));
+  const detachedTabs = new Map([[tab.id, tab]]);
+  const opening = Promise.withResolvers();
   register({
     handle: (name, fn) => handlers.set(name, fn),
-    liveState: {}, logger: { info: vi.fn() },
-    detachedGroups: groups, tabGroup: membership, detachedTabs: new Map([[tab.id, tab]]), tabbarRects: new Map(),
+    liveState: {}, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    detachedGroups: groups, tabGroup: membership, detachedTabs, tabbarRects: new Map(),
     groupOf, sessionHostWindow: (id) => groupOf(id)?.window,
     sshSessions: kind === 'ssh' ? manager : undefined, telnetSessions: kind === 'telnet' ? manager : undefined,
     mainWinSize: () => ({}), sizedTo: () => ({ width: 800, height: 600 }),
-    bindWindowChrome: vi.fn(), loadIndexWithRetry: vi.fn(), sendGroup: vi.fn(), restoreDockTargets: vi.fn(),
+    bindWindowChrome: vi.fn(), loadIndexWithRetry: () => opening.promise, sendGroup: vi.fn(), restoreDockTargets: vi.fn(),
   });
 
-  const result = await handlers.get('session:detach')(source.webContents, { tab });
+  const detach = () => handlers.get('session:detach')(source.webContents, { tab });
+  const first = detach();
+  expect(membership.get(tab.id)).toBe('old');
+  expect([...groups.values()].find((group) => group.id !== 'old').tabIds).toEqual([]);
+  if (scenario === 'load failure') {
+    opening.reject(new Error('window failed to load'));
+    await expect(first).rejects.toThrow('window failed to load');
+    expect(membership.get(tab.id)).toBe('old');
+    expect(detachedTabs.get(tab.id)).toBe(tab);
+    expect(groups.size).toBe(1);
+    expect(source.isDestroyed()).toBe(false);
+    return;
+  }
+  if (scenario === 'concurrent') await expect(detach()).resolves.toEqual({ ok: true, cancelled: true });
+  opening.resolve();
+  const result = await first;
+  expect(groups.size).toBe(1);
   expect(result.ok).toBe(true);
   const target = groups.get(result.groupId).window.webContents;
   expect(source.isDestroyed()).toBe(true);

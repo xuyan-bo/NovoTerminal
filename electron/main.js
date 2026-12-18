@@ -323,7 +323,8 @@ async function switchDataPath(dir) {
   if (moving) {
     try {
       Object.assign(moved, await migrateSideData({ fromDir, toDir, logStore }));
-      migrationIncomplete = moved.errors.length > 0 || [moved.aiSessions, moved.attachments, moved.backgrounds].some((entry) => entry.skipped > 0);
+      migrationIncomplete = moved.errors.length > 0 || moved.logs.remaining > 0
+        || [moved.aiSessions, moved.attachments, moved.backgrounds].some((entry) => entry.skipped > 0);
     } catch (e) {
       migrationIncomplete = true;
       logger.error('settings', 'side data migration failed', { from: fromDir, to: toDir, message: e.message });
@@ -332,7 +333,7 @@ async function switchDataPath(dir) {
   logStore.setDir(store.logsDir());
   // 新库确实能读回才清掉原目录的库文件；读不回就全部保留，宁可留残留也不能丢数据
   let discarded = [];
-  if (moving) {
+  if (moving && !migrationIncomplete) {
     if (await store.verifyActiveFile()) discarded = store.discardMovedFiles(fromDir);
     else {
       migrationIncomplete = true;
@@ -424,8 +425,8 @@ async function resolveSftpInitialPath(sender, req, assetId) {
   }
 }
 
-const sshPrompts = new SshPrompts();
-const authRequests = new AuthRequests();
+const sshPrompts = new SshPrompts(logger);
+const authRequests = new AuthRequests(logger);
 const sshOwners = new Set();
 const sshTests = new Map();
 
@@ -563,7 +564,8 @@ function authFromAnswer(answer) {
  * （选已有凭证或手填，与资产表单同一套口径）。只有勾了「记住」才写回该访问方式的凭证设置，
  * 其余情况答案只用于本次连接。取消、超时或窗口销毁都回 null，由调用方中止连接。
  */
-async function resolveAuthForWindow(sender, asset, methodId, port, reask) {
+async function resolveAuthForWindow(sender, asset, methodId, port, reask, signal) {
+  const library = store.library;
   const en = store.getSettings().lang === 'en';
   const title = `${String(methodId || '').toUpperCase()} · ${asset.name || asset.host || ''}`;
   const askAgain = async (hintKind) => {
@@ -571,10 +573,11 @@ async function resolveAuthForWindow(sender, asset, methodId, port, reask) {
       title,
       hint: authHint(hintKind, en),
       kinds: authKindsFor(methodId),
+      signal,
     });
-    if (!answer) return null;
+    if (!answer || signal?.aborted) return null;
     if (answer.remember) {
-      await store.rememberMethodAuth(asset.id, methodId, answer);
+      await store.rememberMethodAuth(asset.id, methodId, answer, { asset, library, signal });
       send('store:changed', { reason: 'asset' });
     }
     const picked = authFromAnswer(answer);
@@ -1498,7 +1501,10 @@ app.whenReady().then(async () => {
   vncSessions = new VncSessionManager({ send, log: logger });
   rdpSessions = new RdpSessionManager({ send, log: logger });
   // 传输与连接状态事件只有 SFTP 面板消费，按面板窗口定向发送，不再广播给每个宿主窗口
-  sftpManager = new SftpManager({ send: sendToPanel, store, log: logger });
+  sftpManager = new SftpManager({
+    send: sendToPanel, store, log: logger,
+    onClose: (connId) => editManager.closeConn(connId),
+  });
   editManager = new EditManager({ store, log: logger, sftp: sftpManager });
   registerIpc();
   // 更新模块需要广播通道与日志门面；下载进度统一从 update:event 发出

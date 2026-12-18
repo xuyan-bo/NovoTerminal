@@ -8,6 +8,8 @@
  *
  * 单独成文件是为了能脱离 Electron 运行时做单元测试。
  */
+const { randomUUID } = require('node:crypto');
+
 const MAX_BYTES = 20 * 1024 * 1024;
 const EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif|bmp);base64,([A-Za-z0-9+/=]+)$/i;
@@ -44,7 +46,7 @@ function prepareBackgroundUpload(payload) {
 
   if (!bytes.length) throw fail('empty background image', 'BG_EMPTY');
   if (bytes.length > MAX_BYTES) throw fail('background image too large', 'BG_TOO_LARGE');
-  return { bytes, ext, name: `bg-${Date.now()}${ext}` };
+  return { bytes, ext, name: `bg-${randomUUID()}${ext}` };
 }
 
 module.exports = { MAX_BYTES, prepareBackgroundUpload };

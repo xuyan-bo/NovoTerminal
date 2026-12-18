@@ -177,12 +177,17 @@ class HomeAssetMonitor {
     return this.runners.get(assetId)?.aiSamples || [];
   }
 
+  isCurrentTransport(runner, conn) {
+    return !!conn && runner.conn === conn && !runner.stopRequested && this.runners.get(runner.assetId) === runner;
+  }
+
   async startRunner(runner, resetSamples = false) {
     runner.status = 'connecting';
     runner.error = '';
     this.emitState(runner, resetSamples);
+    let conn;
     try {
-      const conn = createSshConnection({
+      conn = createSshConnection({
         host: runner.host,
         port: runner.port,
         username: runner.username,
@@ -200,14 +205,15 @@ class HomeAssetMonitor {
       });
       runner.conn = conn;
       conn.once('closed', (err) => {
-        if (runner.stopRequested) return;
+        if (!this.isCurrentTransport(runner, conn)) return;
         if (runner.status === 'ok') this.markFail(runner, err || monitorError('SSH_ENDED', 'SSH connection closed'));
       });
-      runner.client = await conn.ready;
-      if (runner.stopRequested) return;
+      const client = await conn.ready;
+      if (!this.isCurrentTransport(runner, conn)) return;
+      runner.client = client;
 
       const info = await platformOf(runner, PROBE_TIMEOUT_MS);
-      if (runner.stopRequested) return;
+      if (!this.isCurrentTransport(runner, conn)) return;
       const collector = collectors[info.platform];
       if (!collector) {
         throw monitorError('SSH_MONITOR_PLATFORM', info.uname ? 'unsupported platform' : 'platform probe inconclusive');
@@ -219,16 +225,18 @@ class HomeAssetMonitor {
       if (collector.resident) {
         snapshot = await this.openResident(runner);
       } else {
-        const seed = await exec(runner.client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        const seed = await exec(client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        if (!this.isCurrentTransport(runner, conn)) return;
         const seeded = collector.parsePoll(seed.stdout, null);
         if (seeded) runner.state = seeded.prev;
         await new Promise((resolve) => setTimeout(resolve, SEED_GAP_MS));
-        if (runner.stopRequested) return;
-        const out = await exec(runner.client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        if (!this.isCurrentTransport(runner, conn)) return;
+        const out = await exec(client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        if (!this.isCurrentTransport(runner, conn)) return;
         snapshot = this.applyPoll(runner, out.stdout);
       }
+      if (!this.isCurrentTransport(runner, conn)) return;
       if (!snapshot) throw monitorError('SSH_MONITOR_PARSE', 'monitor first frame unparseable');
-      if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) return;
 
       runner.status = 'ok';
       runner.failures = 0;
@@ -243,7 +251,7 @@ class HomeAssetMonitor {
         intervalMs: runner.intervalMs,
       });
     } catch (e) {
-      this.markFail(runner, e);
+      if (!conn || this.isCurrentTransport(runner, conn)) this.markFail(runner, e);
     }
   }
 
@@ -256,24 +264,25 @@ class HomeAssetMonitor {
 
   async pollOnce(runner) {
     // 首帧采样发生在 connecting 阶段；失败态的定时器已在 teardownTransport 里清掉
-    if (runner.stopRequested || runner.busy) return null;
+    const conn = runner.conn;
+    if (!this.isCurrentTransport(runner, conn) || runner.busy) return null;
     runner.busy = true;
     try {
-      if (runner.collector.resident) return await this.pollResident(runner);
+      if (runner.collector.resident) return await this.pollResident(runner, conn);
       const out = await exec(runner.client, runner.collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
-      return this.applyPoll(runner, out.stdout);
+      return this.isCurrentTransport(runner, conn) ? this.applyPoll(runner, out.stdout) : null;
     } catch (e) {
-      this.handleFailure(runner, e);
+      if (this.isCurrentTransport(runner, conn)) this.handleFailure(runner, e);
       return null;
     } finally {
-      runner.busy = false;
+      if (runner.conn === conn) runner.busy = false;
     }
   }
 
-  async pollResident(runner) {
+  async pollResident(runner, conn) {
     if (runner.shell && runner.shell.alive) {
       const block = await runner.shell.run(runner.collector.frameCommand, FRAME_TIMEOUT_MS);
-      return this.applyPoll(runner, block);
+      return this.isCurrentTransport(runner, conn) ? this.applyPoll(runner, block) : null;
     }
     this.dropShell(runner);
     this.log && this.log.warn('ssh', 'home monitor powershell channel lost, reopening', {
@@ -286,17 +295,15 @@ class HomeAssetMonitor {
   }
 
   async openResident(runner) {
+    const conn = runner.conn;
     const shell = await PowerShellChannel.open({ client: runner.client, charset: 'UTF-8', log: this.log });
-    if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) {
+    if (!this.isCurrentTransport(runner, conn)) {
       shell.destroy();
       return null;
     }
     runner.shell = shell;
     const block = await shell.run(runner.collector.bootCommand, BOOT_TIMEOUT_MS);
-    if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) {
-      this.dropShell(runner);
-      return null;
-    }
+    if (!this.isCurrentTransport(runner, conn)) return null;
     const boot = runner.collector.parseBoot(block);
     if (boot && boot.error === 'counters') {
       throw monitorError('SSH_MONITOR_COUNTERS', 'perf counters unavailable, repair with: lodctr /R');
@@ -407,6 +414,7 @@ class HomeAssetMonitor {
     const conn = runner.conn;
     runner.conn = null;
     runner.client = null;
+    runner.busy = false;
     runner.state = null;
     if (conn) {
       try {

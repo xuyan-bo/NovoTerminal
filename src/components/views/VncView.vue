@@ -369,7 +369,7 @@ export default {
       const flushKeys = async () => {
         while (!disposed && keyQueue.length) {
           const { args, paste, keyFocus } = keyQueue.shift();
-          if (paste && !await syncLocal(true)) continue;
+          if (paste) await syncLocal(true);
           if (!disposed && (!args[2] || (keyFocus === focusRevision && canSync()))) {
             forwardKey(...args);
           }

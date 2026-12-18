@@ -162,7 +162,9 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
   registerAppIpc({
     updater, handle: (name, fn) => handlers.set(name, fn), logger: { info() {} },
     resolveLatestRelease: async () => best, fetchGithubRelease: other,
-    parseVersion: () => [1, 0, 0], isNewerVersion: () => true,
+    probeReleases: async () => ({ best: { version: [1, 0, 0], tag: '1.0.0' } }),
+    store: { getSettings: () => ({}) },
+    parseVersion: () => [1, 0, 0], isNewerVersion: (latest, current) => latest[0] > current[0],
   });
   const download = (version) => handlers.get('update:download')({}, version);
   await expect(download('1.9.0')).rejects.toMatchObject({ code: 'UPDATE_VERSION_CHANGED' });
@@ -172,6 +174,8 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
   expect(updater.downloadInstaller).toHaveBeenCalledExactlyOnceWith(asset, '2.0.0');
   await handlers.get('update:install')({}, '2.0.0');
   expect(updater.install).toHaveBeenCalledExactlyOnceWith('2.0.0');
+  await expect(handlers.get('update:check')()).resolves.toMatchObject({ hasUpdate: false, version: '' });
+  expect(updater.selectVersion).toHaveBeenLastCalledWith('');
 });
 
 it('同一版本的并发下载共享一个请求和安装包', async () => {

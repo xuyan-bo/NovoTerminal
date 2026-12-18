@@ -9,6 +9,7 @@ vi.mock('@/src/store', () => ({
     sftpLocalExists: vi.fn(), sftpStat: vi.fn(), sftpDownload: vi.fn(), sftpUpload: vi.fn(),
     sftpCancelBatch: vi.fn(), sftpCancel: vi.fn(), sftpClipboardFiles: vi.fn(),
     sftpTasks: vi.fn(), sftpPauseBatch: vi.fn(),
+    sftpList: vi.fn(), sftpLocalList: vi.fn(), sftpMkdirp: vi.fn(), sftpLocalMkdir: vi.fn(),
   },
   unwrap: (value) => value,
   connectionErrorMessage: (error) => error.message,
@@ -30,6 +31,20 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.useRealTimers());
+
+it.each(['cancel', 'disconnect'])('文件夹建目录的迟到错误不会覆盖取消或断线 (%s)', async (reason) => {
+  const root = { taskId: 'folder', name: 'folder', children: [], status: 'running' };
+  view.registerFolderRoot(session, root);
+  const pending = Promise.withResolvers();
+  const preparing = view.ensureFolderRoot(session, root, pending.promise);
+  root.status = 'canceled';
+  if (reason === 'cancel') view.forgetFolderTree(session, root.taskId);
+  else session.connId = null;
+  pending.reject(new Error('late failure'));
+  await expect(preparing).resolves.toBe(false);
+  expect(root.status).toBe('canceled');
+  expect(view.$message.error).not.toHaveBeenCalled();
+});
 
 it('上传时保留 POSIX 本地文件名内的反斜杠，并兼容 Windows 路径', async () => {
   view.startUpload = vi.fn();
@@ -215,4 +230,40 @@ it('系统文件拖入期间换连接时忽略晚到的文件类型结果', asyn
   await dropping;
   expect(view.transferFolderUpload).not.toHaveBeenCalled();
   expect(view.startUpload).not.toHaveBeenCalled();
+});
+
+it('上传和下载文件夹暂停后等待恢复才创建子目录', async () => {
+  for (const [method, list, mkdir] of [
+    ['scanFolderUpload', 'sftpLocalList', 'sftpMkdirp'],
+    ['scanFolderDownload', 'sftpList', 'sftpLocalMkdir'],
+  ]) {
+    const pending = Promise.withResolvers();
+    api[list].mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [] });
+    api[mkdir].mockResolvedValue({ ok: true });
+    const state = { paused: false };
+    view.folderState = () => state;
+    view.markDirScanned = vi.fn();
+    view.scheduleRecalc = vi.fn();
+    view.addDiscoveredChildren = () => [{ sourcePath: '/fixture/new', targetPath: '/target/new' }];
+
+    const scanning = view[method](session, { taskId: 'root', sourcePath: '/fixture', targetPath: '/target' });
+    state.paused = true;
+    pending.resolve({ items: [{ name: 'new', isDir: true }] });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(api[mkdir]).not.toHaveBeenCalled();
+    expect(api[list]).toHaveBeenCalledOnce();
+    state.paused = false;
+    await vi.advanceTimersByTimeAsync(300);
+    await scanning;
+    expect(api[mkdir]).toHaveBeenCalledOnce();
+    expect(api[list]).toHaveBeenCalledTimes(2);
+  }
+});
+
+it('目标不存在时跳过策略提交禁止覆盖的下载任务', async () => {
+  view.sftpOverwritePolicy = () => 'skip';
+  api.sftpLocalExists.mockResolvedValue({ exists: false });
+  api.sftpDownload.mockResolvedValue({});
+  await view.startDownload(session, '/source', 'D:/target');
+  expect(api.sftpDownload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ overwrite: false }));
 });

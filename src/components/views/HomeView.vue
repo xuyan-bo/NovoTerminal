@@ -105,8 +105,8 @@
       :title="cfgTitle"
       :selected="cfgSelected"
       :show-interval="cfgWidget === 'monitor'"
-      :interval-sec="dashboard.monitorIntervalSec"
-      :carousel-sec="dashboard.carouselSec"
+      :interval-sec="cfgSource.monitorIntervalSec"
+      :carousel-sec="cfgSource.carouselSec"
       @save="onCfgSave"
     />
   </div>
@@ -156,6 +156,7 @@ export default {
       editing: false,
       /** 编辑期的布局草稿：「完成」才写回 dashboard 并落盘，「取消」直接丢弃 */
       draft: null,
+      draftConfig: null,
       drag: null,
       resize: null,
       gridWidth: 1200,
@@ -168,9 +169,6 @@ export default {
     };
   },
   computed: {
-    dashboard() {
-      return dashboard;
-    },
     hasMonitorAssets() {
       return monitoredAssets().length > 0;
     },
@@ -207,8 +205,11 @@ export default {
       const def = WIDGETS[this.cfgWidget];
       return def ? this.$t('home.w.pickTitle', { name: this.$t(def.titleKey) }) : '';
     },
+    cfgSource() {
+      return this.draftConfig || dashboard;
+    },
     cfgSelected() {
-      return (dashboard.cfg && dashboard.cfg[this.cfgWidget]) || [];
+      return this.cfgSource.cfg[this.cfgWidget] || [];
     },
   },
   created() {
@@ -301,12 +302,13 @@ export default {
     },
     async finishEdit() {
       if (this.draft) dashboard.layout = this.draft.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
-      this.draft = null;
-      this.editing = false;
+      if (this.draftConfig) Object.assign(dashboard, this.draftConfig);
+      this.cancelEdit();
       await this.persist();
     },
     cancelEdit() {
       this.draft = null;
+      this.draftConfig = null;
       this.editing = false;
     },
     onMoveDown(event, item) {
@@ -409,7 +411,7 @@ export default {
     addWidget(id) {
       if (this.placedIds.includes(id)) return;
       this.applyLayout(appendItem(this.layout, id));
-      if (WIDGETS[id].ssh && !(dashboard.cfg[id] || []).length) {
+      if (WIDGETS[id].ssh && !(this.cfgSource.cfg[id] || []).length) {
         this.drawer = false;
         this.openCfg(id);
       }
@@ -422,11 +424,19 @@ export default {
       this.cfgVisible = true;
     },
     async onCfgSave({ ids, intervalSec, carouselSec }) {
-      if (!dashboard.cfg[this.cfgWidget]) return;
-      dashboard.cfg[this.cfgWidget] = ids;
-      if (intervalSec) dashboard.monitorIntervalSec = intervalSec;
-      if (carouselSec) dashboard.carouselSec = carouselSec;
-      await this.persist();
+      if (!this.cfgSource.cfg[this.cfgWidget]) return;
+      if (this.editing && !this.draftConfig) {
+        this.draftConfig = {
+          cfg: { ...dashboard.cfg },
+          monitorIntervalSec: dashboard.monitorIntervalSec,
+          carouselSec: dashboard.carouselSec,
+        };
+      }
+      const config = this.cfgSource;
+      config.cfg[this.cfgWidget] = ids;
+      if (intervalSec) config.monitorIntervalSec = intervalSec;
+      if (carouselSec) config.carouselSec = carouselSec;
+      if (!this.editing) await this.persist();
     },
     async persist() {
       try {

@@ -163,8 +163,11 @@ export default {
       this.finish(null);
     },
     submit() {
+      const request = this.active;
+      const form = this.form;
+      if (!request) return;
       this.$refs.form.validate((valid) => {
-        if (!valid) return;
+        if (!valid || this.active !== request || this.form !== form) return;
         this.finish({
           mode: this.form.mode,
           credentialId: this.form.credentialId,

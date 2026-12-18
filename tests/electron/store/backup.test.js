@@ -66,6 +66,60 @@ describe('备份包加解密封装', () => {
     expect(entries.find((e) => e.name === 'credentials.json').data.toString()).toContain('s3cret');
   });
 
+  it.each([true, false])('恢复期间的归档不会覆盖备份，会话只在恢复成功后失效 (%s)', async (success) => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const require = Module.createRequire(import.meta.url);
+    const { AiSessionStore } = require('@/electron/ai/sessionStore');
+    const { AiManager } = require('@/electron/ai/aiManager');
+    const sessions = new AiSessionStore({ store });
+    const send = vi.fn();
+    const manager = new AiManager({ store, sessions, send, ssh: { execTarget: () => null } });
+    const ids = { id: 'ais-fixture', assetId: 'a-workspace', protocol: 'workspace' };
+    const req = { sessionId: 'ai-workspace', convId: 'ws:ais-fixture', id: ids.id };
+    const scope = [ids.assetId, ids.protocol, ids.id];
+    sessions.write({ ...ids, title: 'Original', messages: [{ role: 'user', text: 'Original question' }] });
+    manager.openSession(req);
+    const conv = manager._meta(req.sessionId, req.convId);
+    const slot = manager._convSlot(req.sessionId, req.convId);
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    store.restoreData = async () => {
+      entered.resolve();
+      await resume.promise;
+      if (!success) throw new Error('failed settings restore');
+    };
+    const restored = { ...ids, title: 'Restored', messages: [{ role: 'user', text: 'Restored question' }] };
+    const entries = [
+      { name: 'settings.json', data: Buffer.from('{}') },
+      { name: 'ai-sessions/a-workspace--workspace/ais-fixture.json', data: Buffer.from(JSON.stringify(restored)) },
+    ];
+    const importing = backup.restoreBackup({
+      store, entries, beforeAiRestore: (files) => manager.beginSessionRestore(files),
+    });
+    const result = success ? expect(importing).resolves.toMatchObject({ aiSessions: 1 })
+      : expect(importing).rejects.toThrow('failed settings restore');
+    await entered.promise;
+    conv.record.push({ role: 'ai', text: 'Late turn' });
+    expect(manager._archive(conv)).toBeNull();
+    expect(() => sessions.rename(...scope, 'Blocked rename')).toThrow(expect.objectContaining({ code: 'AI_RESTORE_IN_PROGRESS' }));
+    resume.resolve();
+    await result;
+
+    if (success) {
+      expect(manager.conversations.has(slot)).toBe(false);
+      expect(manager._archive(conv)).toBeNull();
+      expect(sessions.read(...scope)).toMatchObject(restored);
+      expect(send).toHaveBeenCalledWith('ai:event', { type: 'sessions-restored', records: [ids] });
+    } else {
+      expect(manager.conversations.get(slot)).toBe(conv);
+      expect(sessions.read(...scope)).toMatchObject({
+        title: 'Original', messages: [{ role: 'user', text: 'Original question' }, { role: 'ai', text: 'Late turn' }],
+      });
+      expect(send).not.toHaveBeenCalled();
+    }
+  });
+
   it('AI 会话备份恢复草稿附件的内容与元数据，跳过未引用的临时附件', async () => {
     const { backup, assetStore } = await loadModules();
     const store = await makeStore(assetStore.AssetStore);
@@ -97,6 +151,20 @@ describe('备份包加解密封装', () => {
     expect(JSON.parse(fs.readFileSync(path.join(target, 'ai-uploads', id + '.json'), 'utf8')).draftOwner).toBe('record');
     expect(JSON.parse(fs.readFileSync(path.join(target, 'ai-sessions', 'workspace--ai', 'session.json'), 'utf8')))
       .toMatchObject({ draftAttachmentIds: [id] });
+  });
+
+  it('会话附件元数据存在但文件丢失时拒绝导出不完整的备份', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const id = 'a'.repeat(32);
+    const sessions = path.join(store.dataDir(), 'ai-sessions', 'workspace--ai');
+    const uploads = path.join(store.dataDir(), 'ai-uploads');
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.mkdirSync(uploads, { recursive: true });
+    fs.writeFileSync(path.join(sessions, 'session.json'), JSON.stringify({ draftAttachmentIds: [id] }));
+    fs.writeFileSync(path.join(uploads, id + '.json'), JSON.stringify({ storedName: id + '-fixture.txt' }));
+    expect(() => backup.packBackup({ store, include: ['ai'], password: 'fixture-only' }))
+      .toThrow(expect.objectContaining({ code: 'BACKUP_ATTACHMENT_MISSING' }));
   });
 
   it('排队还原期间切库时拒绝导入，两个库都不会收到备份内容', async () => {
@@ -174,6 +242,7 @@ describe('备份包加解密封装', () => {
     const rebuildTrayMenu = vi.fn();
     const publishTheme = vi.fn();
     const send = vi.fn();
+    const sendToPanel = vi.fn();
     const target = path.join(tmp, 'other-library');
     fs.mkdirSync(target);
     fs.writeFileSync(path.join(target, 'novoterminal.json'), JSON.stringify({
@@ -193,12 +262,24 @@ describe('备份包加解密封装', () => {
       rebuildTrayMenu,
       publishTheme,
       send,
+      sendToPanel,
+      unwrap: (value) => value,
       liveState: { win: {} },
       switchDataPath: async (dir) => {
         await store.setCustomPath(dir);
         return { switchedLibrary: true };
       },
     });
+
+    const originalUpdate = store.updateAsset;
+    const pending = Promise.withResolvers();
+    store.updateAsset = vi.fn(() => pending.promise);
+    const saving = handlers.get('store:update-asset')({}, 'fixture', { methods: { sftp: { advanced: { overwrite: 'skip' } } } });
+    expect(sendToPanel).not.toHaveBeenCalled();
+    pending.resolve({ updated: true });
+    await expect(saving).resolves.toEqual({ updated: true });
+    expect(sendToPanel).toHaveBeenCalledExactlyOnceWith('store:changed', { reason: 'asset' });
+    store.updateAsset = originalUpdate;
 
     const importBackup = (data) => handlers.get('backup:import')({ isDestroyed: () => false }, { data, password });
     await expect(importBackup(disabledBackup)).resolves.toMatchObject({ ok: true, summary: { settings: true } });
@@ -210,14 +291,13 @@ describe('备份包加解密封装', () => {
     await expect(importBackup(assets)).resolves.toMatchObject({ ok: true, summary: { settings: false } });
     expect(applyAutoLaunch).toHaveBeenCalledTimes(2);
 
-    const previousNetwork = store.getSettings().network;
     pickDataDir.mockResolvedValueOnce({ canceled: false, filePaths: [target] });
     await expect(handlers.get('app:browse-data-path')({})).resolves.toEqual({ switchedLibrary: true });
     expect(store.getSettings().zoom).toBe(140);
     expect(applyZoom).toHaveBeenCalledTimes(4);
     expect(setTotalBytes).toHaveBeenLastCalledWith(40 * 1024 * 1024);
     expect(applyAutoLaunch).toHaveBeenNthCalledWith(3, false);
-    expect(applyProxy).toHaveBeenLastCalledWith({ proxyMode: 'none' }, previousNetwork);
+    expect(applyProxy).toHaveBeenLastCalledWith({ proxyMode: 'none' });
     expect(rebuildTrayMenu).toHaveBeenCalledTimes(4);
     expect(publishTheme).toHaveBeenCalledTimes(4);
     expect(send).toHaveBeenLastCalledWith('store:changed', { reason: 'library-switch' });
@@ -259,6 +339,17 @@ describe('备份包加解密封装', () => {
     expect(settings.uiOpacity).toBe(1);
     expect(settings.terminalTheme.custom.background).toBe('#000000');
     expect(settings).not.toHaveProperty('injected');
+  });
+
+  it.each([null, true, 42, 'settings', []])('拒绝非对象的备份设置 %j', async (value) => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const before = store.getSettings();
+    const entries = [{ name: 'settings.json', data: Buffer.from(JSON.stringify(value)) }];
+
+    await expect(async () => backup.restoreBackup({ store, entries }))
+      .rejects.toMatchObject({ code: 'BACKUP_BAD_FORMAT' });
+    expect(store.getSettings()).toEqual(before);
   });
 
   it('还原拒绝把会话文件写到目录之外', async () => {

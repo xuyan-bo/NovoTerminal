@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { EventEmitter } from 'node:events';
 import Module, { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -24,6 +25,7 @@ beforeEach(() => {
     sftp: {
       open: vi.fn(), write: vi.fn(), close: vi.fn((handle, cb) => cb()),
       unlink: vi.fn((name, cb) => cb()),
+      lstat: vi.fn((name, cb) => cb(Object.assign(new Error('missing'), { code: 2 }))),
     },
   };
   manager.conns.set(conn.connId, conn);
@@ -34,12 +36,12 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-function sftpHandlers(clipboard) {
+function sftpHandlers(clipboard, context = {}) {
   const load = Module._load;
   let registerSftpIpc;
   try {
     Module._load = function (name, parent, ...args) {
-      if (name === 'electron' && path.basename(parent?.filename || '') === 'sftp.js') return { clipboard };
+      if (name === 'electron' && path.basename(parent?.filename || '') === 'sftp.js') return { clipboard, BrowserWindow: context.BrowserWindow };
       return load.call(this, name, parent, ...args);
     };
     registerSftpIpc = require('@/electron/ipc/sftp');
@@ -48,9 +50,71 @@ function sftpHandlers(clipboard) {
     delete require.cache[require.resolve('@/electron/ipc/sftp')];
   }
   const handlers = new Map();
-  registerSftpIpc({ handle: (channel, fn) => handlers.set(channel, fn), sftpManager: manager });
+  registerSftpIpc({ handle: (channel, fn) => handlers.set(channel, fn), sftpManager: manager, ...context });
   return handlers;
 }
+
+it.each([false, true])('旧面板关闭后不把晚到的会话交给新面板 (%s)', async (reused) => {
+  class Panel extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = new EventEmitter();
+    }
+    isDestroyed() { return this.closed === true; }
+    show() {}
+    focus() {}
+    destroy() { this.closed = true; this.emit('closed'); }
+  }
+  const cwd = Promise.withResolvers();
+  const sftpWindow = { panel: null, ready: false };
+  const deliver = vi.fn();
+  const handlers = sftpHandlers(undefined, {
+    BrowserWindow: Panel, sftpWindow, sftpPendingSessions: [], sftpCloseGuard: {},
+    liveState: {}, logger: { info() {} },
+    store: { findAsset: (id) => ({ asset: { id } }) },
+    sftpManager: { sessionMeta: (asset) => ({ assetId: asset.id }) },
+    resolveSftpInitialPath: (_sender, req) => req.assetId === 'old' ? cwd.promise : Promise.resolve(null),
+    sizedTo: () => ({}), mainWinSize: () => ({}), loadIndexWithRetry: async () => {},
+    deliverSftpSession: deliver,
+  });
+  const open = handlers.get('sftp:open-window');
+  if (reused) await open({}, { assetId: 'first' });
+  deliver.mockClear();
+  const old = open({}, { assetId: 'old' });
+  sftpWindow.panel.destroy();
+  await open({}, { assetId: 'new' });
+  cwd.resolve('/fixture');
+  await expect(old).resolves.toEqual({ ok: false, canceled: true });
+  expect(deliver).toHaveBeenCalledExactlyOnceWith({ assetId: 'new', initialPath: null });
+});
+
+it('建目录冲突时只接受实际存在的目录，失败路径不会进入缓存', async () => {
+  conn.sftp.mkdir = vi.fn((_dir, cb) => cb(Object.assign(new Error('denied'), { code: 3 })));
+  conn.sftp.stat = vi.fn((_dir, cb) => cb(null, { isDirectory: () => false }));
+  await expect(manager.mkdirp(conn.connId, '/blocked')).rejects.toMatchObject({ code: 'SFTP_MKDIR' });
+  expect(conn.dirs.has('/blocked')).toBe(false);
+  conn.sftp.stat.mockImplementationOnce((_dir, cb) => cb(null, { isDirectory: () => true }));
+  await expect(manager.mkdirp(conn.connId, '/blocked')).resolves.toEqual({ ok: true });
+  expect(conn.sftp.mkdir).toHaveBeenCalledTimes(2);
+  expect(conn.dirs.has('/blocked')).toBe(true);
+});
+
+it.each([
+  ['relative/output', ['relative', 'relative/output']],
+  ['/C:/output', ['C:', 'C:/output']],
+])('创建远端目录时保留路径的起点 (%s)', async (dir, expected) => {
+  conn.sftp.mkdir = vi.fn((_dir, cb) => cb());
+  await manager.mkdirp(conn.connId, dir);
+  expect(conn.sftp.mkdir.mock.calls.map(([name]) => name)).toEqual(expected);
+});
+
+it('会话的公共关闭路径先停止外部编辑，再释放连接且只停止一次', async () => {
+  manager.onClose = vi.fn();
+  await Promise.all([manager.closeSession(conn.connId), manager.closeSession(conn.connId)]);
+  expect(manager.onClose).toHaveBeenCalledExactlyOnceWith(conn.connId);
+  expect(manager.onClose.mock.invocationCallOrder[0]).toBeLessThan(conn.connection.close.mock.invocationCallOrder[0]);
+  expect(conn.connection.close).toHaveBeenCalledOnce();
+});
 
 it('创建本地下载目录时保留有效空格并拒绝无法按原名创建的目录', () => {
   const handlers = sftpHandlers();
@@ -115,10 +179,42 @@ it.each(['current', 'batch'])('取消等待远端 OPEN 的上传后删除半截�
   expect(conn.sftp.close).toHaveBeenCalledExactlyOnceWith(handle, expect.any(Function));
   expect(conn.sftp.write).not.toHaveBeenCalled();
   expect(onSettled).toHaveBeenCalledOnce();
-  expect(part).toMatch(/^\/target\.txt\..+\.part$/);
+  expect(part).toMatch(/^\/\.novo-[\da-f-]+\.part$/);
   expect(conn.sftp.unlink).toHaveBeenCalledExactlyOnceWith(part, expect.any(Function));
   expect(conn.sftp.unlink.mock.invocationCallOrder[0]).toBeLessThan(conn.connection.close.mock.invocationCallOrder[0]);
   expect(conn.connection.close).toHaveBeenCalledOnce();
+});
+
+it('不同管理器同时上传同一目标时使用不同的独占临时文件', async () => {
+  vi.useFakeTimers();
+  const other = new SftpManager({});
+  const otherConn = { ...conn, xferQueue: [], running: new Set() };
+  other.conns.set(conn.connId, otherConn);
+  const request = { connId: conn.connId, localPath, remotePath: '/target.txt' };
+  const [first, second] = await Promise.all([manager.upload(request), other.upload(request)]);
+  const [[firstPath, firstMode, firstReply], [secondPath, secondMode, secondReply]] = conn.sftp.open.mock.calls;
+  expect(firstPath).not.toBe(secondPath);
+  expect([firstMode, secondMode]).toEqual(['wx', 'wx']);
+
+  const canceled = Promise.all([manager.markCanceled(first.taskId), other.markCanceled(second.taskId)]);
+  firstReply(null, Buffer.from('first handle'));
+  secondReply(null, Buffer.from('second handle'));
+  await vi.advanceTimersByTimeAsync(40);
+  await expect(canceled).resolves.toEqual([
+    { ok: true, cleaned: true, cleanupFailed: 0, finalizing: 0 },
+    { ok: true, cleaned: true, cleanupFailed: 0, finalizing: 0 },
+  ]);
+});
+
+it.each(['single', 'batch'])('远端拒绝删除临时文件时报告清理失败 (%s)', async (mode) => {
+  vi.useFakeTimers();
+  const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt' });
+  const reply = conn.sftp.open.mock.calls[0][2];
+  conn.sftp.unlink.mockImplementationOnce((_name, callback) => callback(Object.assign(new Error('denied'), { code: 3 })));
+  const canceled = mode === 'single' ? manager.markCanceled(taskId) : manager.cancelTasks([taskId]);
+  reply(null, Buffer.from('mock handle'));
+  await vi.advanceTimersByTimeAsync(40);
+  await expect(canceled).resolves.toMatchObject({ cleaned: mode === 'single' ? false : 0, cleanupFailed: 1 });
 });
 
 it('取消等待远端 OPEN 的上传后，打开失败时不重试也不删除现有文件', async () => {
@@ -129,6 +225,35 @@ it('取消等待远端 OPEN 的上传后，打开失败时不重试也不删除�
   await expect(canceled).resolves.toMatchObject({ ok: true });
   expect(conn.sftp.open).toHaveBeenCalledOnce();
   expect(conn.sftp.unlink).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('按已确认字节计算乱序上传进度，覆盖前保留执行权限 (%s)', async (modeError) => {
+  vi.useFakeTimers();
+  conn.tune.chunkBytes = 6;
+  conn.sftp.lstat.mockImplementation((_path, cb) => cb(null, { isFile: () => true, mode: 0o100751 }));
+  conn.sftp.fchmod = vi.fn((_handle, _mode, cb) => cb(modeError ? new Error('denied') : undefined));
+  conn.sftp.ext_openssh_rename = vi.fn((_part, _target, cb) => cb());
+  const handle = Buffer.from('handle');
+  const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt', overwrite: true });
+  conn.sftp.open.mock.calls[0][2](null, handle);
+  await vi.advanceTimersByTimeAsync(0);
+  const [first, last] = conn.sftp.write.mock.calls;
+  last[5]();
+  const task = manager.tasks.get(taskId);
+  expect(task.transferred).toBe(last[3]);
+  expect(task.status).toBe('running');
+  first[5]();
+  expect(conn.sftp.fchmod).toHaveBeenCalledExactlyOnceWith(handle, 0o751, expect.any(Function));
+
+  if (modeError) {
+    expect(conn.sftp.ext_openssh_rename).not.toHaveBeenCalled();
+    expect(task).toMatchObject({ status: 'error', errorCode: 'SFTP_CHMOD' });
+  } else {
+    expect(conn.sftp.fchmod.mock.invocationCallOrder[0]).toBeLessThan(conn.sftp.ext_openssh_rename.mock.invocationCallOrder[0]);
+    expect(task).toMatchObject({ status: 'done', transferred: task.size });
+  }
+  await vi.advanceTimersByTimeAsync(40);
+  await manager.closeSession(conn.connId);
 });
 
 it('未取消的上传在目录缓存失效后重试，再将完整副本改名到目标路径', async () => {
@@ -256,4 +381,49 @@ it('终止失败下载并断开连接后没有残留临时文件', async () => {
   await Promise.all([removing, closing]);
   expect(fs.existsSync(task.partPath)).toBe(false);
   expect(fs.readFileSync(destination, 'utf8')).toBe('original');
+});
+
+it('本地重命名遇到同名目标时保留两个文件', () => {
+  const dest = path.join(root, 'existing.txt');
+  fs.writeFileSync(dest, 'existing content');
+  expect(() => manager.localRename(localPath, dest)).toThrow(expect.objectContaining({ code: 'LOCAL_EXISTS' }));
+  expect(fs.readFileSync(dest, 'utf8')).toBe('existing content');
+  expect(fs.readFileSync(localPath, 'utf8')).toBe('new content');
+});
+
+it('禁止覆盖的下载遇到后来创建的目标时不会替换它', () => {
+  const target = path.join(root, 'target.txt');
+  const part = path.join(root, 'target.part');
+  fs.writeFileSync(target, 'created during transfer');
+  fs.writeFileSync(part, 'download');
+  const ok = vi.fn();
+  const error = vi.fn();
+  manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
+  expect(ok).not.toHaveBeenCalled();
+  expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'LOCAL_EXISTS' }));
+  expect(fs.readFileSync(target, 'utf8')).toBe('created during transfer');
+  fs.unlinkSync(target);
+  manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
+  expect(ok).toHaveBeenCalledOnce();
+  expect(fs.readFileSync(target, 'utf8')).toBe('download');
+  expect(fs.existsSync(part)).toBe(false);
+});
+
+it('禁止覆盖的上传使用标准 SFTP 改名', () => {
+  conn.sftp.rename = vi.fn((_from, _to, callback) => callback(new Error('target exists')));
+  conn.sftp.ext_openssh_rename = vi.fn();
+  const fail = vi.fn();
+  manager._placeRemotePart(conn, { partPath: '/file.part', targetPath: '/file', overwrite: false }, vi.fn(), fail);
+  expect(conn.sftp.rename).toHaveBeenCalledOnce();
+  expect(conn.sftp.ext_openssh_rename).not.toHaveBeenCalled();
+  expect(fail).toHaveBeenCalledOnce();
+});
+
+it('chmod IPC 允许 4 位权限并拒绝更长的权限', async () => {
+  conn.ownerId = 1;
+  conn.sftp.chmod = vi.fn((_remote, _mode, reply) => reply());
+  const chmod = sftpHandlers().get('sftp:chmod');
+  await expect(chmod({ id: 1 }, conn.connId, '/fixture', '2775')).resolves.toEqual({ ok: true, mode: 0o2775 });
+  expect(conn.sftp.chmod).toHaveBeenCalledWith('/fixture', 0o2775, expect.any(Function));
+  expect(() => chmod({ id: 1 }, conn.connId, '/fixture', '12775')).toThrow(expect.objectContaining({ code: 'SFTP_MODE' }));
 });

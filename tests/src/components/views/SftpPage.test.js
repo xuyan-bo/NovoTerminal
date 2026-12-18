@@ -5,7 +5,7 @@ import SftpPage from '@/src/components/views/SftpPage.vue';
 vi.mock('@/src/store', () => ({
   api: {
     sftpLocalUnlink: vi.fn(), sftpUnlink: vi.fn(), sftpPickLocalDir: vi.fn(),
-    sftpList: vi.fn(), sftpOpen: vi.fn(),
+    sftpList: vi.fn(), sftpOpen: vi.fn(), sftpLocalList: vi.fn(), sftpChmod: vi.fn(),
   },
   unwrap: (value) => value,
   connectionErrorMessage: (error) => error.message,
@@ -122,4 +122,25 @@ it.each(['success', 'error'])('重连后忽略旧连接的目录结果 (%s)', as
   expect(session.remoteLoading).toBe(false);
   expect(session.remotePath).toBe('/new');
   expect(session.remoteItems.map((item) => item.name)).toEqual(['..', 'new.txt']);
+});
+
+it('失效盘符不会让文件面板离开此电脑模式', async () => {
+  view.localComputer = true;
+  view.localPath = '/';
+  view.localHome = 'C:/home';
+  api.sftpLocalList.mockRejectedValue(new Error('not available'));
+  await SftpPage.methods.goLocal.call(view, 'X:/');
+  expect(view.localComputer).toBe(true);
+  expect(view.localDropDir()).toBe('C:/home');
+});
+
+it('权限对话框预填并提交特殊权限位', async () => {
+  const item = { name: 'shared', mode: 0o42775, isDir: true };
+  view.ctx = { side: 'remote', item };
+  view.selItems = () => [item];
+  view.$prompt = vi.fn(async (_message, _title, options) => ({ value: options.inputValue }));
+  view.goRemote = vi.fn();
+  api.sftpChmod.mockResolvedValue({ ok: true });
+  await view.runCtx({ act: 'chmod' });
+  expect(api.sftpChmod).toHaveBeenCalledExactlyOnceWith(session.connId, '/old/shared', '2775');
 });

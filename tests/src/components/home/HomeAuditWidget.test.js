@@ -1,0 +1,75 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { api } from '@/src/store';
+import HomeAuditWidget from '@/src/components/home/HomeAuditWidget.vue';
+
+vi.mock('@/src/store', () => ({ api: { logList: vi.fn() }, store: {}, unwrap: (value) => value }));
+
+const entry = (id, fields = {}) => ({ id, time: 2, source: 'ssh', message: 'ssh connected', ...fields });
+
+function createWidget() {
+  const widget = {
+    ...HomeAuditWidget.data(), ...HomeAuditWidget.methods, loaded: true, seen: new Set(),
+    total: Infinity, offset: 0, visible: true, $t: (key) => key, $refs: {}, $nextTick: vi.fn(),
+  };
+  HomeAuditWidget.created.call(widget);
+  return widget;
+}
+
+beforeEach(() => vi.resetAllMocks());
+
+it('断开日志归入断开，时间和内容相同的新日志按 ID 保留', async () => {
+  api.logList.mockResolvedValue({
+    total: 3,
+    entries: [entry('first'), entry('second'), entry('third', { message: 'ssh disconnected' })],
+  });
+  const widget = createWidget();
+  await widget.scan(20);
+  expect(widget.rows.map(({ key, act }) => [key, act])).toEqual([
+    ['first', 'home.w.aConn'], ['second', 'home.w.aConn'], ['third', 'home.w.aClose'],
+  ]);
+});
+
+it('旧格式的日志仍能区分同毫秒同主机的不同目标', async () => {
+  api.logList.mockResolvedValue({
+    total: 2,
+    entries: ['/one', '/two'].map((targetPath) => entry(undefined, {
+      source: 'sftp', message: 'sftp transfer done', meta: { host: 'fixture', targetPath },
+    })),
+  });
+  const widget = createWidget();
+  await widget.scan(20);
+  expect(widget.rows).toHaveLength(2);
+});
+
+it('初始内容没有滚动条时仍会加载下一页', async () => {
+  const logs = Array.from({ length: 510 }, (_, i) => entry(String(i), {
+    message: i < 20 || i >= 500 ? 'ssh connected' : 'unrelated event',
+  }));
+  api.logList.mockImplementation(async ({ limit, offset }) => ({
+    total: logs.length, entries: logs.slice(offset, offset + limit),
+  }));
+  const widget = createWidget();
+  widget.$refs.root = { scrollTop: 0, clientHeight: 600, scrollHeight: 600 };
+  await widget.load();
+  expect(widget.rows).toHaveLength(20);
+  await widget.$nextTick.mock.calls[0][0]();
+  expect(api.logList.mock.calls.map(([query]) => query.offset)).toEqual([0, 500]);
+  expect(widget.rows).toHaveLength(30);
+  expect(widget.exhausted).toBe(true);
+});
+
+it('刷新跨过首页继续扫描，直到找到已见记录', async () => {
+  const old = entry('old');
+  const logs = Array.from({ length: 620 }, (_, i) => entry(String(i))).concat(old);
+  api.logList.mockImplementation(async ({ limit, offset }) => ({ total: logs.length, entries: logs.slice(offset, offset + limit) }));
+  const widget = createWidget();
+  widget.seen.add(old.id);
+  widget.rows = [{ key: old.id }];
+  widget.offset = 1;
+  await widget.refreshTop();
+  expect(api.logList.mock.calls.map(([query]) => query.offset)).toEqual([0, 500]);
+  expect(widget.rows).toHaveLength(621);
+  expect(widget.rows.at(-1).key).toBe('old');
+  await widget.refreshTop();
+  expect(widget.rows).toHaveLength(621);
+});

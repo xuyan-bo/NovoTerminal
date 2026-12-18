@@ -252,6 +252,10 @@ export async function checkForUpdates(silent = false) {
     if (store.updateJob.version !== r.version) store.updateJob = updateJob(r.version);
     store.update = r;
     store.updateDialog = true;
+  } else if (!r.hasUpdate) {
+    store.updateDialog = false;
+    store.update = null;
+    store.updateJob = updateJob();
   }
   return r;
 }
@@ -626,7 +630,8 @@ export async function openCopyForGroup(source, groupId) {
   tab.detached = true;
   store.tabs.push(tab);
   try {
-    unwrap(await api.sessionDetach({ tab: tabPayload(tab), fromDrag: false, groupId: gid }));
+    const result = unwrap(await api.sessionDetach({ tab: tabPayload(tab), fromDrag: false, groupId: gid }));
+    if (!result?.ok || result.cancelled) throw new Error('Session copy was not handed off');
   } catch (e) {
     // 交不出去就当场撤销这条代建页签：它没连过任何东西，留着只会是一条谁都看不见的记录。
     const i = store.tabs.findIndex((t) => t.id === tab.id);

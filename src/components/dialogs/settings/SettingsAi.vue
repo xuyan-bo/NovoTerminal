@@ -649,7 +649,9 @@ export default {
     },
     /** 其它窗口的审批卡「始终允许」直接写盘；保存前把基线之外的新规则并入草稿，避免旧快照覆盖它们。 */
     async mergePersistedRules() {
+      const ai = this.ai;
       const latest = unwrap(await api.getSettings());
+      if (this.ai !== ai) return;
       const persisted = Array.isArray(latest && latest.ai && latest.ai.permissionRules) ? latest.ai.permissionRules : [];
       const extra = persisted.filter((rule) => rule && typeof rule === 'object'
         && typeof rule.action === 'string' && typeof rule.resource === 'string'
@@ -730,11 +732,16 @@ export default {
         this.$message.error(t('auth.needElectron'));
         return;
       }
-      this.searchKey.checking = true;
+      const state = this.searchKey;
+      const search = this.ai.search;
+      const key = search.apiKey;
+      const current = () => this.searchKey === state && this.ai.search === search && search.apiKey === key;
+      state.checking = true;
       try {
         const r = unwrap(await api.verifySystemAuth(t('auth.viewKeyReason')));
+        if (!current()) return;
         if (r && r.ok) {
-          this.searchKey.visible = true;
+          state.visible = true;
         } else {
           const code = (r && r.code) || '';
           let msg = t('auth.failed');
@@ -744,13 +751,14 @@ export default {
           this.$message.error(msg);
         }
       } catch (e) {
+        if (!current()) return;
         const code = e.code || '';
         let msg = e.message || t('auth.failed');
         if (/Canceled|UserCanceled/i.test(code)) msg = t('auth.canceled');
         else if (/NotConfigured/i.test(code)) msg = t('auth.notConfigured');
         this.$message.error(msg);
       } finally {
-        this.searchKey.checking = false;
+        state.checking = false;
       }
     },
     /** 搜索测试：按当前所选服务商发一条真实查询，成功与否都用提示条给出。 */
@@ -958,16 +966,18 @@ export default {
       const existing = new Set((svc.models || []).map((m) => m.id));
       svc.picking = true;
       this.picker = { visible: true, service: svc, loading: true, error: '', filter: '', rows: [] };
+      const picker = this.picker;
       try {
         const r = unwrap(await api.aiModels({ baseUrl: svc.baseUrl, apiKey: svc.apiKey }));
         // 网关回什么 ID 都有可能：含空格或超长的 ID 主进程收不下，别让用户勾一个存不进去的
-        this.picker.rows = (r.models || [])
+        if (this.picker !== picker || !picker.visible) return;
+        picker.rows = (r.models || [])
           .filter((id) => MODEL_ID_RE.test(String(id)))
           .map((id) => ({ id, added: existing.has(id), picked: false }));
       } catch (e) {
-        this.picker.error = this.aiErrorText(e);
+        if (this.picker === picker && picker.visible) picker.error = this.aiErrorText(e);
       } finally {
-        this.picker.loading = false;
+        picker.loading = false;
         svc.picking = false;
       }
     },

@@ -17,6 +17,7 @@ module.exports = function registerAppIpc(ctx) {
     probeReleases, resolveLatestRelease, fetchGithubRelease, fetchGiteeRelease, parseVersion,
     isNewerVersion, RELEASES_PAGE,
   } = ctx;
+  let uploadingBackground = false;
   // preload 首帧前同步读取，只回主题，不带任何输入
   ipcMain.on('app:initial-theme', (event) => {
     event.returnValue = resolveInitialTheme();
@@ -36,29 +37,42 @@ module.exports = function registerAppIpc(ctx) {
    */
   handle('appearance:upload-bg-image', async (sender, payload) => {
     if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (uploadingBackground) {
+      throw Object.assign(new Error('A background image upload is already in progress'), { code: 'BG_UPLOAD_BUSY' });
+    }
+    const previous = String(store.getSettings().bgImage || '');
+    if (previous && payload?.removedCurrent !== true) {
+      throw Object.assign(new Error('Delete the current background image before uploading another'), { code: 'BG_IMAGE_EXISTS' });
+    }
     const prepared = prepareBackgroundUpload(payload);
     const dir = store.backgroundsDir();
     const target = path.join(dir, prepared.name);
-    await fs.promises.writeFile(target, prepared.bytes);
-    // 旧图不再被引用就清掉，避免 backgrounds 目录越攒越大。
-    // 当前设置还在引用的那张要留着：设置页换图后没保存就取消，回滚还得靠它。
-    const prev = String(store.getSettings().bgImage || '');
-    for (const f of await fs.promises.readdir(dir).catch(() => [])) {
-      if (f !== prepared.name && f !== prev) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+    uploadingBackground = true;
+    try {
+      await fs.promises.writeFile(target, prepared.bytes, { flag: 'wx' });
+      // 未保存时保留当前生效的图片，以便取消设置时恢复。
+      const names = await fs.promises.readdir(dir).catch(() => []);
+      const prev = String(store.getSettings().bgImage || '');
+      for (const name of names) {
+        if (name === prepared.name || name === prev) continue;
+        await fs.promises.rm(path.join(dir, name), { force: true }).catch(() => {});
+      }
+      logger.info('settings', 'background image uploaded', {
+        name: prepared.name, bytes: prepared.bytes.length, replaced: !!prev,
+      });
+      return { name: prepared.name };
+    } finally {
+      uploadingBackground = false;
     }
-    logger.info('settings', 'background image uploaded', {
-      name: prepared.name,
-      bytes: prepared.bytes.length,
-      replaced: !!prev,
-    });
-    return { name: prepared.name };
   }, true);
-  /** 清除背景图：删文件并清设置（设置本身由渲染端随后保存） */
+  /** 设置保存后，只清理未被引用的背景图。 */
   handle('appearance:clear-bg-image', async (sender) => {
     if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (uploadingBackground) return false;
     const dir = store.backgroundsDir();
+    const current = String(store.getSettings().bgImage || '');
     for (const f of await fs.promises.readdir(dir).catch(() => [])) {
-      await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+      if (f !== current) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
     }
     return true;
   }, true);
@@ -114,7 +128,7 @@ module.exports = function registerAppIpc(ctx) {
     // hasUpdate 只看版本是否更新；是否因忽略而不打扰用户交给渲染端按启动/手动区分
     const hasUpdate = !!(cur && best && isNewerVersion(best.version, cur));
     const version = hasUpdate ? best.version.join('.') : '';
-    if (version) updater.selectVersion(version);
+    updater.selectVersion(version);
     logger.info('update', 'update checked', {
       current,
       latest: best ? best.tag : '',
@@ -152,6 +166,7 @@ module.exports = function registerAppIpc(ctx) {
     const best = await resolveLatestRelease();
     const current = parseVersion(app.getVersion());
     if (!best || !current || !isNewerVersion(best.version, current)) {
+      updater.selectVersion('');
       throw Object.assign(new Error('no newer release found'), { code: 'UPDATE_UNAVAILABLE' });
     }
     const version = best.version.join('.');

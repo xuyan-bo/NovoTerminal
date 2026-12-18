@@ -74,7 +74,10 @@ class SshMonitorManager {
       return { ok: true, supported: false, reason: 'not-ready' };
     }
     const { client, charset, host, port } = target;
+    const active = () => this.runners.get(sessionId) === runner && !runner.stopRequested;
+    const stopped = { ok: true, supported: false, reason: 'not-ready' };
     const platform = await this.probe(target, { sessionId, host, port });
+    if (!active()) return stopped;
     if (!platform) {
       runner.supported = false;
       runner.pending = null;
@@ -92,6 +95,7 @@ class SshMonitorManager {
       try {
         snapshot = await this.openResident(sessionId, runner, target);
       } catch (e) {
+        if (!active()) return stopped;
         this.log && this.log.error('ssh', 'ssh monitor resident start failed', { sessionId, host, message: e.message, code: e.code });
         this.stopOwn(sessionId, runner);
         throw e;
@@ -104,17 +108,20 @@ class SshMonitorManager {
       } catch (e) {
         this.log && this.log.warn('ssh', 'ssh monitor meta failed', { sessionId, host, message: e.message });
       }
+      if (!active()) return stopped;
       meta = meta || {};
       meta.ip = target.host;
       runner.meta = meta;
       try {
         // 首帧也要有速率：先取一帧纯做差分基准，隔 1 秒后再取真正广播的首帧（与 Windows boot 的双采样同语义）
         const seed = await exec(client, collector.pollCommand, charset, POLL_TIMEOUT_MS);
+        if (!active()) return stopped;
         const seeded = collector.parsePoll(seed.stdout, null);
         if (seeded) runner.state = seeded.prev;
         await new Promise((resolve) => setTimeout(resolve, START_SEED_GAP_MS));
         snapshot = await this.pollOnce(sessionId, runner);
       } catch (e) {
+        if (!active()) return stopped;
         this.log && this.log.error('ssh', 'ssh monitor first poll failed', { sessionId, host, message: e.message, code: e.code });
         this.stopOwn(sessionId, runner);
         throw e;
@@ -122,9 +129,9 @@ class SshMonitorManager {
     }
     // 探测与首帧都是 await，期间 stop()/stopOwner 可能已经摘掉这条 runner：必须重新确认归属，
     // 否则下面 resetTimer 会建出一条不在表里的定时器，之后任何清理路径都再找不到它。
-    if (this.runners.get(sessionId) !== runner) {
+    if (!active()) {
       this.log && this.log.warn('ssh', 'ssh monitor start aborted: runner gone', { sessionId, host });
-      return { ok: true, supported: false, reason: 'not-ready' };
+      return stopped;
     }
     // 首帧没回来说明采集输出不可用（注册定时器会让渲染端永久停在加载遮罩上，种子帧残缺时速率也一直空白）
     if (!snapshot) {

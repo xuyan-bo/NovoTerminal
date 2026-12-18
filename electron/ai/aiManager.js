@@ -10,6 +10,7 @@
  */
 
 const crypto = require('crypto');
+const path = require('path');
 const { streamChat, completeOnce } = require('@/electron/ai/aiClient');
 const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('@/electron/ai/aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('@/electron/ai/aiSettings');
@@ -407,7 +408,7 @@ class AiManager {
   }
 
   isCurrentLibrary(conv) {
-    return !this.store?.library || conv.library === this.store.library;
+    return !conv.invalidated && (!this.store?.library || conv.library === this.store.library);
   }
 
   /** 面板要能列出历史，就得知道这条 SSH 会话属于哪个资产；断开后靠已缓存的 meta。 */
@@ -737,6 +738,7 @@ class AiManager {
     const conv = this._meta(req && req.sessionId, req && req.convId);
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     const archived = this._archive(conv, req && req.title);
+    if (conv.record.length && !archived) throw aiError('AI_ARCHIVE_FAILED', 'AI conversation could not be saved');
     conv.messages = [];
     conv.record = [];
     conv.recordId = '';
@@ -755,7 +757,11 @@ class AiManager {
    * 否则刚看完的会话会凭空跳到列表最前，还会冒出一个未读点。
    */
   _archive(conv, title, touch = true) {
-    if (!this.sessions || !conv.meta || !conv.record.length) return null;
+    if (!this.sessions || !conv.meta || !conv.record.length || conv.invalidated) return null;
+    if (conv.restoring) {
+      conv.restoring.archive = { title, touch };
+      return null;
+    }
     try {
       // 写文件时既没有指定名也没有内存名，说明最终用的是 autoTitle 兜底：
       // 这条对话还没有「人工确认过」的名字，标记成可被 AI 自动命名。
@@ -802,7 +808,9 @@ class AiManager {
    */
   async _aiTitle(conv, model) {
     if (!conv.titleAuto || conv.titlePending) return;
-    if (!this.isCurrentLibrary(conv)) return;
+    const slot = this._convSlot(conv.sessionId, conv.convKey);
+    const current = () => this.isCurrentLibrary(conv) && this.conversations.get(slot) === conv && !conv.restoring;
+    if (!current()) return;
     // 标题只看用户问了什么：助手的回答是结论（还可能是错的结论），
     // 混进素材里标题就会变成对答案的断言（比如「报错与服务器无关」），而不是对问题的概括。
     const questions = [];
@@ -839,7 +847,7 @@ class AiManager {
         .replace(/[\s"'」』】）)。.,!?！？]+$/, '')
         .slice(0, TITLE_CHARS);
       if (!title) return;
-      if (!this.isCurrentLibrary(conv)) return;
+      if (!current()) return;
       if (!conv.titleAuto || conv.title !== atTitle || conv.recordId !== atRecordId) return;
       conv.title = title;
       conv.titleAuto = false;
@@ -2713,6 +2721,49 @@ class AiManager {
         this.oneShots.delete(requestId);
       }
     }
+  }
+
+  beginSessionRestore(relativeFiles) {
+    const root = this.sessions.root();
+    const files = new Set(relativeFiles.map((file) => path.resolve(root, file)));
+    const unlock = this.sessions.lockForRestore(files);
+    const affected = [];
+    for (const [slot, conv] of this.conversations) {
+      if (!conv.recordId || !conv.meta || !this.isCurrentLibrary(conv)) continue;
+      const { assetId, protocol } = conv.meta;
+      if (!files.has(path.resolve(this.sessions.fileOf(assetId, protocol, conv.recordId)))) continue;
+      conv.restoring = {};
+      affected.push({ slot, conv });
+    }
+    return (committed) => {
+      unlock();
+      for (const { slot, conv } of affected) {
+        const archive = conv.restoring.archive;
+        delete conv.restoring;
+        if (committed) {
+          conv.invalidated = true;
+          if (this.conversations.get(slot) === conv) this.stopSession(slot, 'session-restored');
+        } else if (archive) {
+          this._archive(conv, archive.title, archive.touch);
+        }
+      }
+      if (committed) {
+        const records = relativeFiles.map((file) => {
+          const [scope, name] = file.split(path.sep);
+          const separator = scope.lastIndexOf('--');
+          if (!name || !name.endsWith('.json') || separator < 0) return null;
+          return { id: path.basename(name, '.json'), assetId: scope.slice(0, separator), protocol: scope.slice(separator + 2) };
+        }).filter(Boolean);
+        for (const record of records) {
+          if (record.protocol === 'workspace') this.deletedWorkspaceIds.delete('ws:' + record.id);
+        }
+        try {
+          this.send('ai:event', { type: 'sessions-restored', records });
+        } catch (error) {
+          this.log?.warn('ai', 'restored session notification failed', { code: error.code, count: records.length });
+        }
+      }
+    };
   }
 
   switchLibrary() {

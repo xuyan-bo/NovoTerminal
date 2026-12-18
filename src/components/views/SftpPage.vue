@@ -859,10 +859,10 @@ export default {
       // On Windows, '/' in the local panel means "all drives", not a filesystem root.
       if (p === '/' && api.platform === 'win32') return this.loadDrives();
       if (this.localLoading) return;
-      this.localComputer = false;
       this.localLoading = true;
       try {
         const r = unwrap(await api.sftpLocalList(p));
+        this.localComputer = false;
         this.localPath = r.path;
         this.localPathInput = r.path;
         if (r.home) this.localHome = r.home;
@@ -1156,13 +1156,12 @@ export default {
           return;
         }
         if (it.act === 'chmod' && item && side === 'remote') {
-          // 行里的 mode 带类型位（0o100644 之类），只取权限三位给服务器改回去
-          const current = (((Number(item.mode) || 0) & 0o777) >>> 0).toString(8).padStart(3, '0');
+          const current = ((Number(item.mode) || 0) & 0o7777).toString(8).padStart(3, '0');
           const r = await this.$prompt(t('sftp.chmodMsg'), t('sftp.chmodTitle'), {
             confirmButtonText: t('msg.confirm'),
             cancelButtonText: t('msg.cancel'),
             inputValue: current,
-            inputPattern: /^[0-7]{1,3}$/,
+            inputPattern: /^[0-7]{1,4}$/,
             inputErrorMessage: t('sftp.chmodInvalid'),
           });
           unwrap(await api.sftpChmod(connId, remoteOf(item), String(r.value).trim()));

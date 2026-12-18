@@ -683,6 +683,7 @@ export default {
         if (ids.length) {
           const result = unwrap(await api.sftpCancelBatch(ids));
           if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
+          if (result.cleanupFailed) this.$message.warning(t('sftp.cancelCleanupFailed', { count: result.cleanupFailed }));
         }
         await this.refreshListsAfterTaskRemove(s, task);
         this.syncTasks(s);
@@ -695,6 +696,7 @@ export default {
         this.ignoreXfer(s, [id]);
         const result = unwrap(await api.sftpCancel(id));
         if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
+        if (result.cleanupFailed) this.$message.warning(t('sftp.cancelCleanupFailed', { count: result.cleanupFailed }));
       }
       if (task.rootId) {
         // 子行不在 s.tasks 里：还没提交给主进程的行只能靠摘出树来阻止扫描循环继续上传

@@ -46,15 +46,23 @@ function setProxyConfig(network) {
 }
 
 /** 启动时与保存设置后都调这一个口子；旧连接要掐掉，否则 keep-alive 会继续走老路由 */
-async function applyProxy(network, previousNetwork) {
+let appliedConfig;
+let applyTail = Promise.resolve();
+
+function applyProxy(network) {
   const config = setProxyConfig(network);
-  if (previousNetwork !== undefined && isDeepStrictEqual(config, setProxyConfig(previousNetwork))) return null;
-  const { session } = require('electron');
-  await session.defaultSession.setProxy(config);
-  try {
-    await session.defaultSession.closeAllConnections();
-  } catch (_) { /* 关闭失败不影响新连接按新配置建立 */ }
-  return { mode: config.mode };
+  const applying = applyTail.then(async () => {
+    if (isDeepStrictEqual(config, appliedConfig)) return null;
+    const { session } = require('electron');
+    await session.defaultSession.setProxy(config);
+    appliedConfig = config;
+    try {
+      await session.defaultSession.closeAllConnections();
+    } catch (_) { /* 关闭失败不影响新连接按新配置建立 */ }
+    return { mode: config.mode };
+  });
+  applyTail = applying.catch(() => {});
+  return applying;
 }
 
 let systemProxySession;
@@ -118,19 +126,25 @@ function appFetch(input, init) {
  * 设置页的「测试连接」：临时 partition 上试，不改全局代理——
  * 用户还没点保存，不能让测试把正在用的网络换掉。
  */
-async function testProxy(network) {
-  const { session } = require('electron');
+let testTail = Promise.resolve();
+
+function testProxy(network) {
   const config = setProxyConfig(network);
-  const part = session.fromPartition('novo-proxy-test', { cache: false });
-  try {
-    await part.setProxy(config);
-    const status = await requestStatus(TEST_URL, part);
-    return { ok: status >= 200 && status < 400, status };
-  } finally {
+  const testing = testTail.then(async () => {
+    const { session } = require('electron');
+    const part = session.fromPartition('novo-proxy-test', { cache: false });
     try {
-      await part.closeAllConnections();
-    } catch (_) { /* 忽略 */ }
-  }
+      await part.setProxy(config);
+      const status = await requestStatus(TEST_URL, part);
+      return { ok: status >= 200 && status < 400, status };
+    } finally {
+      try {
+        await part.closeAllConnections();
+      } catch (_) { /* 忽略 */ }
+    }
+  });
+  testTail = testing.catch(() => {});
+  return testing;
 }
 
 module.exports = {

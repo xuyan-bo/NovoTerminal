@@ -38,6 +38,24 @@ function readStore(file) {
   return JSON.parse(raw.startsWith(CIPHER) ? Buffer.from(raw.slice(CIPHER.length), 'base64').toString() : raw);
 }
 
+it('迟到的凭证答复不能重新启用已删除的访问方式', async () => {
+  const { AssetStore } = await loadStore();
+  const previous = { id: 'fixture', host: 'fixture.invalid', methods: { rdp: { port: 3389 } } };
+  const current = { ...previous, methods: {} };
+  const group = { nodes: [current] };
+  const library = {};
+  const store = {
+    library, findAsset: () => ({ asset: current, group }), L: (zh) => zh,
+    replaceData: vi.fn(), data: { groups: [group] },
+  };
+  const request = AssetStore.prototype.rememberMethodAuth.call(
+    store, previous.id, 'rdp', { mode: 'inline', user: 'fixture', pass: 'test-only' },
+    { asset: previous, library },
+  );
+  await expect(request).rejects.toMatchObject({ code: 'AUTH_CANCELED' });
+  expect(store.replaceData).not.toHaveBeenCalled();
+});
+
 describe('设置写入边界', () => {
   it('外部设置里的脏值按设置页同一套边界收敛', async () => {
     const { cleanSettings } = await loadStore();
@@ -81,6 +99,19 @@ describe('凭证加密落盘', () => {
 
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('资产删除后忽略晚到的连接记录', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'fixture' });
+    const { asset } = await store.createAsset(store.getGroups()[0].id, { name: 'fixture' });
+    await store.pushRecent(asset, { id: 'ssh', port: 22 });
+    expect(store.snapshot().recent).toHaveLength(1);
+    await store.deleteAsset(asset.id);
+    await store.pushRecent(asset, { id: 'ssh', port: 22 });
+    expect(store.snapshot().recent).toEqual([]);
   });
 
   it('失败的分组、资产和凭证变更保持内存与磁盘一致，之后重试只保存一份', async () => {

@@ -4,7 +4,7 @@ import RdpView from '@/src/components/views/RdpView.vue';
 
 vi.mock('@/src/store', () => ({
   api: {
-    clipboardReadText: vi.fn(), sessionAuth: vi.fn(), onRdpState: vi.fn(), rdpDisconnect: vi.fn(), rdpConnect: vi.fn(),
+    clipboardReadText: vi.fn(), clipboardWriteText: vi.fn(), sessionAuth: vi.fn(), onRdpState: vi.fn(), rdpDisconnect: vi.fn(), rdpConnect: vi.fn(),
   },
   connectionErrorMessage: (error) => error.message,
   unwrap: (value) => value,
@@ -53,6 +53,7 @@ let session;
 
 beforeEach(() => {
   api.clipboardReadText.mockReset();
+  api.clipboardWriteText.mockReset();
   session = { onClipboardPaste: vi.fn() };
   view = {
     session, _connectVersion: 1, _clipboardEnabled: true, _lastClipText: '',
@@ -103,6 +104,17 @@ it('推送失败保留旧基线，同样的内容可重试，清空剪贴板后�
   await RdpView.methods._syncLocalToRemote.call(view, false);
   expect(session.onClipboardPaste).toHaveBeenCalledTimes(3);
   expect(session.onClipboardPaste).toHaveBeenLastCalledWith(expect.objectContaining({ text: { mime: 'text/plain', value: '' } }));
+});
+
+it('远端空文本会清空本机剪贴板，非文本内容保留本机状态', async () => {
+  view._lastClipText = 'old';
+  api.clipboardWriteText.mockResolvedValue(true);
+  const read = RdpView.methods._onRemoteClipboard.bind(view);
+  await read({ isEmpty: () => false, items: () => [{ mimeType: () => 'image/png' }] });
+  expect(api.clipboardWriteText).not.toHaveBeenCalled();
+  await read({ isEmpty: () => false, items: () => [{ mimeType: () => 'text/plain', value: () => '' }] });
+  expect(api.clipboardWriteText).toHaveBeenCalledExactlyOnceWith('');
+  expect(view._lastClipText).toBe('');
 });
 
 it('RDP 运行失败后释放输入、代理状态订阅和尺寸观察器', async () => {

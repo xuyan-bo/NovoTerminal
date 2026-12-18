@@ -43,6 +43,15 @@ describe('api 桥接边界', () => {
     expect(calls[0]).toEqual(plain);
   });
 
+  it('复制到独立窗口被取消时移除停放页签', async () => {
+    await loadBridge({ sessionDetach: () => ({ ok: true, cancelled: true }) });
+    const { openCopyForGroup, store } = await import('@/src/store');
+    store.snapshot = { groups: [{ id: 'group', nodes: [{ id: 'fixture', host: 'fixture.invalid', methods: { ssh: { port: 22 } } }] }], settings: {} };
+    const before = store.tabs.length;
+    await openCopyForGroup({ kind: 'ssh', assetId: 'fixture' }, 'group-window');
+    expect(store.tabs).toHaveLength(before);
+  });
+
   it('看板保存将 IPC 错误交给页面处理', async () => {
     await loadBridge({ updateSettings: () => ({ __error: true, code: 'STORE_ENCRYPT_UNAVAILABLE' }) });
     const { saveDashboard } = await import('@/src/store.js');

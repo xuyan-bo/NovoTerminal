@@ -97,12 +97,61 @@ it('不支持硬链接的目标目录仍能独占写入已校验的副本', asyn
   const relative = path.join('ai-sessions', 'a-workspace--workspace', 'ais-fixture.json');
   const source = path.join(fromDir, relative);
   fs.mkdirSync(path.dirname(source), { recursive: true });
-  fs.writeFileSync(source, 'original question');
+  const contents = 'original question\n'.repeat(8000);
+  fs.writeFileSync(source, contents);
   vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('hard links unsupported'), { code: 'ENOTSUP' }));
   const result = await migrateSideData({ fromDir, toDir, logStore });
   expect(result.errors).toEqual([]);
-  expect(fs.readFileSync(path.join(toDir, relative), 'utf8')).toBe('original question');
+  expect(fs.readFileSync(path.join(toDir, relative), 'utf8')).toBe(contents);
   expect(fs.existsSync(source)).toBe(false);
+});
+
+it('附件冲突时保留原附件和引用它的会话，目标内容不被混配', async () => {
+  const id = 'a'.repeat(32);
+  const sessionPath = path.join('ai-sessions', 'workspace--ai', 'session.json');
+  const payloadPath = path.join('ai-uploads', id + '-fixture.txt');
+  const metaPath = path.join('ai-uploads', id + '.json');
+  for (const [base, rel, contents] of [
+    [fromDir, sessionPath, JSON.stringify({ draftAttachmentIds: [id] })],
+    [fromDir, metaPath, JSON.stringify({ storedName: id + '-fixture.txt' })],
+    [fromDir, payloadPath, 'new'],
+    [toDir, payloadPath, 'old'],
+  ]) {
+    const file = path.join(base, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+  }
+  const result = await migrateSideData({ fromDir, toDir, logStore });
+  expect(result.attachments.skipped).toBe(1);
+  expect(fs.existsSync(path.join(toDir, metaPath))).toBe(false);
+  expect(fs.existsSync(path.join(toDir, sessionPath))).toBe(false);
+  expect(fs.readFileSync(path.join(toDir, payloadPath), 'utf8')).toBe('old');
+  expect(fs.readFileSync(path.join(fromDir, payloadPath), 'utf8')).toBe('new');
+  expect(fs.existsSync(path.join(fromDir, metaPath))).toBe(true);
+  expect(fs.existsSync(path.join(fromDir, sessionPath))).toBe(true);
+
+  fs.writeFileSync(path.join(toDir, payloadPath), 'new');
+  const retried = await migrateSideData({ fromDir, toDir, logStore });
+  expect(retried.errors).toEqual([]);
+  expect(fs.existsSync(path.join(toDir, sessionPath))).toBe(true);
+  expect(fs.existsSync(path.join(toDir, metaPath))).toBe(true);
+  expect(fs.existsSync(path.join(fromDir, metaPath))).toBe(false);
+});
+
+it('备用复制路径保留旧日志的修改时间，轮转窗口外的日志计入残留', async () => {
+  const old = new Date('2020-01-01T00:00:00Z');
+  const source = path.join(fromDir, 'logs', 'app.log.1');
+  const leftover = path.join(fromDir, 'logs', 'app.log.' + (logStore.keepBackups + 1));
+  fs.writeFileSync(source, '{"time":1,"message":"old backup"}');
+  fs.writeFileSync(leftover, 'older log');
+  fs.utimesSync(source, old, old);
+  vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }));
+
+  const result = await migrateSideData({ fromDir, toDir, logStore });
+  expect(result.errors).toEqual([]);
+  expect(fs.statSync(path.join(toDir, 'logs', 'app.log.1')).mtimeMs).toBe(old.getTime());
+  expect(result.logs.remaining).toBe(1);
+  expect(fs.readFileSync(leftover, 'utf8')).toBe('older log');
 });
 
 it('日志搬运中途失败时仍写出待落盘日志', async () => {

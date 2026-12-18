@@ -327,14 +327,22 @@ function packBackup({ store, include, password, appVersion }) {
     const attachmentDir = path.join(store.dataDir(), ATTACHMENT_DIR);
     for (const id of ids) {
       const metaName = id + '.json';
+      let metadata;
       try {
-        const metadata = fs.readFileSync(path.join(attachmentDir, metaName));
-        const name = attachmentPayloadName(id, metadata);
+        metadata = fs.readFileSync(path.join(attachmentDir, metaName));
+      } catch (error) {
+        // Temporary attachments can expire after a conversation has been recorded.
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+      const name = attachmentPayloadName(id, metadata);
+      try {
         const data = fs.readFileSync(path.join(attachmentDir, name));
         entries.push({ name: ATTACHMENT_PREFIX + metaName, data: metadata });
         entries.push({ name: ATTACHMENT_PREFIX + name, data });
       } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+        if (error.code === 'ENOENT') throw fail('BACKUP_ATTACHMENT_MISSING', 'AI attachment payload missing');
+        throw error;
       }
     }
     counts.sessions = files.length;
@@ -387,11 +395,11 @@ function readEntryList(entry, label) {
   return text;
 }
 
-function restoreBackup({ store, entries, expectedDir = store.dataDir() }) {
-  return store.runWrite(() => restoreIntoLibrary(store, entries, expectedDir));
+function restoreBackup({ store, entries, expectedDir = store.dataDir(), beforeAiRestore }) {
+  return store.runWrite(() => restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore));
 }
 
-async function restoreIntoLibrary(store, entries, expectedDir) {
+async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) {
   const activeDir = store.dataDir();
   if (path.resolve(activeDir) !== path.resolve(expectedDir)) {
     throw fail('BACKUP_LIBRARY_CHANGED', 'The active data library changed during backup import');
@@ -410,11 +418,12 @@ async function restoreIntoLibrary(store, entries, expectedDir) {
     } catch (_) {
       throw fail('BACKUP_BAD_FORMAT', 'settings unreadable');
     }
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      throw fail('BACKUP_BAD_FORMAT', 'settings must be an object');
+    }
     const clean = {};
-    if (incoming && typeof incoming === 'object') {
-      for (const key of RESTORE_SETTINGS_KEYS) {
-        if (key in incoming) clean[key] = incoming[key];
-      }
+    for (const key of RESTORE_SETTINGS_KEYS) {
+      if (Object.hasOwn(incoming, key)) clean[key] = incoming[key];
     }
     // 备份包是外部文件：设置字段与设置页保存走同一道清洗，脏值不能绕过边界直接落库
     // homeDashboard 只放布局与资产 id，渲染端 loadDashboard 会逐字段归一，
@@ -437,6 +446,8 @@ async function restoreIntoLibrary(store, entries, expectedDir) {
   let staging;
   const staged = [];
   const applied = [];
+  let finishAiRestore;
+  let committed = false;
   try {
     for (const entry of [...attachmentEntries, ...aiEntries]) {
       const parts = entry.name.split('/');
@@ -459,6 +470,8 @@ async function restoreIntoLibrary(store, entries, expectedDir) {
       fs.writeFileSync(next, entry.data);
       staged.push({ dest, next, previous, session: parts[0] === AI_DIR });
     }
+    const sessionPaths = staged.filter((item) => item.session).map((item) => path.relative(path.join(dataDir, AI_DIR), item.dest));
+    if (sessionPaths.length) finishAiRestore = beforeAiRestore?.(sessionPaths);
     for (const item of staged) {
       fs.renameSync(item.next, item.dest);
       applied.push(item);
@@ -466,6 +479,7 @@ async function restoreIntoLibrary(store, entries, expectedDir) {
     if (settingsEntry || assetsJson !== null || credentialsJson !== null) {
       await store.restoreData({ settings, assets: assetsJson, credentials: credentialsJson });
     }
+    committed = true;
   } catch (error) {
     const rollbackErrors = [];
     for (const { dest, previous } of applied.reverse()) {
@@ -485,6 +499,7 @@ async function restoreIntoLibrary(store, entries, expectedDir) {
     }
     throw error;
   } finally {
+    finishAiRestore?.(committed);
     if (staging) {
       try { fs.rmSync(staging, { recursive: true, force: true }); }
       catch (error) { store.logEvent('warn', 'backup staging cleanup failed', { code: error.code }); }

@@ -1,7 +1,6 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
-const { pipeline } = require('stream/promises');
 
 /** 附带数据目录名：与 AssetStore.dataDir()/logsDir() 同级约定保持一致 */
 const AI_DIR = 'ai-sessions';
@@ -65,7 +64,7 @@ function sameFile(a, b) {
     a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 
-async function publishCopy(staged, dst) {
+async function publishCopy(staged, dst, times) {
   try {
     await fsp.link(staged, dst);
     return;
@@ -76,7 +75,8 @@ async function publishCopy(staged, dst) {
   let created;
   try {
     created = await file.stat();
-    await pipeline(fs.createReadStream(staged), file.createWriteStream());
+    for await (const chunk of fs.createReadStream(staged)) await file.writeFile(chunk);
+    if (times) await file.utimes(times.atime, times.mtime);
   } catch (error) {
     await file.close().catch(() => {});
     // 没有硬链接时写入独占打开的句柄；失败只移除自己创建、且仍在该路径的文件。
@@ -102,7 +102,7 @@ async function copyVerified(src, dst, preserveTimes = false) {
     const [after, staged] = await Promise.all([fsp.stat(src), fsp.stat(temp)]);
     if (!sameFile(before, after) || before.size !== staged.size) return null;
     if (preserveTimes) await fsp.utimes(temp, before.atime, before.mtime);
-    await publishCopy(temp, dst);
+    await publishCopy(temp, dst, preserveTimes ? before : null);
     return before;
   } finally {
     await fsp.rm(temp, { force: true }).catch(() => {});
@@ -171,6 +171,53 @@ async function moveTree(srcDir, dstDir, errors) {
   await pruneEmptyDirs(srcDir);
   await removeIfEmpty(srcDir);
   return stat;
+}
+
+async function copyAttachments(srcDir, dstDir, errors) {
+  const stat = { files: 0, bytes: 0, skipped: 0 };
+  const copies = [];
+  const todo = await listFiles(srcDir, errors);
+  if (!todo.length) return { stat, copies };
+
+  const existing = new Set(await listFiles(dstDir, errors));
+  const files = new Set(todo);
+  const attachmentId = (rel) => /^[a-f0-9]{32}(?=[.-])/.exec(path.basename(rel))?.[0];
+  const ids = new Set(todo.map(attachmentId).filter(Boolean));
+  for (const rel of existing) {
+    if (ids.has(attachmentId(rel)) && !files.has(rel)) stat.skipped += 1;
+  }
+  // Check the whole set before publishing anything so an attachment can never bind to a different payload.
+  for (const rel of todo) {
+    if (!existing.has(rel)) continue;
+    const from = path.join(srcDir, rel);
+    try {
+      const original = await fsp.stat(from);
+      const [source, target] = await Promise.all([fsp.readFile(from), fsp.readFile(path.join(dstDir, rel))]);
+      if (!source.equals(target) || !sameFile(original, await fsp.stat(from))) stat.skipped += 1;
+      else copies.push({ from, original });
+    } catch (error) {
+      errors.push({ file: rel, reason: error.message });
+    }
+  }
+  if (stat.skipped || errors.length) return { stat, copies: [] };
+
+  const isMetadata = (rel) => /^[a-f0-9]{32}\.json$/.test(path.basename(rel));
+  todo.sort((a, b) => Number(isMetadata(a)) - Number(isMetadata(b)));
+  for (const rel of todo) {
+    if (existing.has(rel)) continue;
+    const from = path.join(srcDir, rel);
+    try {
+      const original = await copyVerified(from, path.join(dstDir, rel));
+      if (!original) throw new Error('source changed or copy size mismatch');
+      copies.push({ from, original });
+      stat.files += 1;
+      stat.bytes += original.size;
+    } catch (error) {
+      errors.push({ file: rel, reason: error.message });
+      break;
+    }
+  }
+  return { stat, copies };
 }
 
 /** 日志文件链（新→旧）：app.log、app.log.1 …，只取窗口内的名字 */
@@ -285,13 +332,32 @@ async function migrateSideData({ fromDir, toDir, logStore }) {
   const result = { aiSessions: null, attachments: null, backgrounds: null, logs: null, errors: [] };
   if (!fromDir || !toDir) return result;
   if (!validateDataMove(fromDir, toDir)) return result;
-  result.aiSessions = await moveTree(path.join(fromDir, AI_DIR), path.join(toDir, AI_DIR), result.errors);
-  result.attachments = await moveTree(path.join(fromDir, ATTACHMENT_DIR), path.join(toDir, ATTACHMENT_DIR), result.errors);
+  const attachmentSource = path.join(fromDir, ATTACHMENT_DIR);
+  const { stat, copies } = await copyAttachments(attachmentSource, path.join(toDir, ATTACHMENT_DIR), result.errors);
+  result.attachments = stat;
+  result.aiSessions = { files: 0, bytes: 0, skipped: 0 };
+  if (!stat.skipped && !result.errors.length) {
+    result.aiSessions = await moveTree(path.join(fromDir, AI_DIR), path.join(toDir, AI_DIR), result.errors);
+    // A retained session may still reference the source attachments.
+    if (!result.aiSessions.skipped && !result.errors.length) {
+      for (const { from, original } of copies) {
+        try {
+          removeCopiedSource(from, original);
+        } catch (error) {
+          result.errors.push({ file: from, reason: error.message });
+        }
+      }
+      await pruneEmptyDirs(attachmentSource);
+      await removeIfEmpty(attachmentSource);
+    }
+  }
   result.backgrounds = await moveTree(path.join(fromDir, BACKGROUND_DIR), path.join(toDir, BACKGROUND_DIR), result.errors);
   const logDir = path.join(toDir, LOG_DIR);
   result.logs = await logStore.moveDir(logDir, () =>
     moveLogs(path.join(fromDir, LOG_DIR), logDir, 1 + logStore.keepBackups, result.errors)
   );
+  const remainingLogs = await listFiles(path.join(fromDir, LOG_DIR), result.errors);
+  result.logs.remaining = remainingLogs.filter((file) => /^app\.log(?:\.\d+)?$/.test(file)).length;
   logStore.info('settings', 'side data migrated', {
     from: fromDir,
     to: toDir,
@@ -303,6 +369,7 @@ async function migrateSideData({ fromDir, toDir, logStore }) {
     logFiles: result.logs.files,
     logBytes: result.logs.bytes,
     logDropped: result.logs.dropped,
+    logRemaining: result.logs.remaining,
     logArchiveDir: result.logs.archiveDir,
     errors: result.errors.length,
   });

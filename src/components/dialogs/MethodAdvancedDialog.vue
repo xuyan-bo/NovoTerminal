@@ -239,6 +239,9 @@ export default {
       if (v.visible) this.loadForm();
     },
   },
+  created() {
+    this._clientBrowseId = 0;
+  },
   methods: {
     fieldLabel(f) {
       return t(f.labelKey);
@@ -270,6 +273,7 @@ export default {
       this.clearFieldErrors();
     },
     onClientChange() {
+      this._clientBrowseId++;
       this.form.clientPath = '';
       this.probing = false;
       this.clearFieldErrors(['client', 'clientPath']);
@@ -310,8 +314,15 @@ export default {
     },
     async runClientBrowse() {
       if (!api.rdpPickClientBinary) return;
+      const form = this.form;
+      const dlg = this.dlg;
+      const client = form.client;
+      const request = ++this._clientBrowseId;
+      const current = () => this.visible && this.dlg === dlg && this.form === form
+        && form.client === client && request === this._clientBrowseId;
       try {
-        const res = unwrap(await api.rdpPickClientBinary(String(this.form.client || '')));
+        const res = unwrap(await api.rdpPickClientBinary(String(client || '')));
+        if (!current()) return;
         if (res && res.ok && res.path) {
           this.form.clientPath = res.path;
           this.clearFieldErrors('clientPath');
@@ -319,7 +330,7 @@ export default {
           this.$message.error(t('adv.rdp.clientPath.wrongFile'));
         }
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (current()) this.$message.error(connectionErrorMessage(e));
       }
     },
     selectOptionRule(f) {
@@ -330,9 +341,9 @@ export default {
     },
     async confirm() {
       if (this.isView) return;
+      const { dlg, form } = this;
       const formOk = await this.validateForm();
-      if (!formOk) return;
-      const dlg = this.dlg;
+      if (!formOk || !this.visible || this.dlg !== dlg || this.form !== form) return;
       const methodId = this.methodId;
       const started = Date.now();
       const defaults = this.defaults();

@@ -377,6 +377,8 @@ export default {
     this._connectVersion = 0;
     this._monitorGen = 0;
     this._monitorUiPromise = null;
+    this._monitorUiRestored = false;
+    this._monitorIntervalRevision = 0;
     this._handedOff = false;
     this._aiUnreadTimer = null;
     this._inputSubscriptions = [];
@@ -895,6 +897,11 @@ export default {
       }
     },
     async pasteFromClipboard() {
+      const { term, liveSessionId } = this;
+      const version = this._connectVersion;
+      const current = () => !this._disposed && this.term === term
+        && this.liveSessionId === liveSessionId && this._connectVersion === version;
+      if (!term || !liveSessionId) return;
       let text = '';
       try {
         if (api.clipboardReadText) {
@@ -905,6 +912,7 @@ export default {
       } catch (_) {
         text = '';
       }
+      if (!current()) return;
       if (!text) {
         try {
           if (navigator.clipboard && navigator.clipboard.readText) {
@@ -914,12 +922,11 @@ export default {
           text = '';
         }
       }
+      if (!current()) return;
       if (!text) {
         this.$message.warning(this.$t('clipboard.empty'));
         return;
       }
-      const term = this.term;
-      if (!term) return;
       // Prefer term.paste (handles \n → CR for shell)
       try {
         if (typeof term.paste === 'function') {
@@ -1415,13 +1422,16 @@ export default {
      * 复原它才不用用户每次重开面板、重付一次探测与采集启动的代价。
      */
     async applyMonitorUi() {
+      if (this._monitorUiRestored) return;
       if (!this._monitorUiPromise) {
         this._monitorUiPromise = api.monitorUiGet
           ? api.monitorUiGet(this.sessionId).catch(() => null)
           : Promise.resolve(null);
       }
       const ui = await this._monitorUiPromise;
-      if (this._disposed || !ui || !ui.open) return;
+      if (this._disposed || this._monitorUiRestored) return;
+      this._monitorUiRestored = true;
+      if (!ui || !ui.open) return;
       if (ui.intervalSec) this.monitorIntervalSec = ui.intervalSec;
       if (ui.width) this.monitorWidth = ui.width;
       this.monitorOpen = true;
@@ -1431,6 +1441,7 @@ export default {
     },
 
     persistMonitorUi() {
+      this._monitorUiRestored = true;
       if (!api.monitorUiSet) return;
       const payload = { open: this.monitorOpen, intervalSec: this.monitorIntervalSec, width: Math.round(this.monitorWidth) };
       try {
@@ -1453,6 +1464,7 @@ export default {
     },
 
     closeMonitor() {
+      this._monitorGen += 1;
       this.monitorOpen = false;
       this.stopMonitor();
       this.persistMonitorUi();
@@ -1531,14 +1543,13 @@ export default {
     async onMonitorInterval(sec) {
       const value = Number(sec);
       if (!Number.isInteger(value) || value < 1 || value > 60) return;
+      this._monitorIntervalRevision += 1;
       this.monitorIntervalSec = value;
       this.persistMonitorUi();
       const sid = this.liveSessionId;
       if (!sid || this.status !== 'ready' || !this.monitorOpen || !api.monitorStart) return;
       try {
-        const r = unwrap(await api.monitorStart(sid, value));
-        if (this._disposed || this.liveSessionId !== sid) return;
-        if (r && r.intervalSec) this.monitorIntervalSec = r.intervalSec;
+        unwrap(await api.monitorStart(sid, value));
       } catch (_) {
         /* the running monitor keeps its old cadence */
       }
@@ -1566,6 +1577,7 @@ export default {
         return;
       }
       const gen = ++this._monitorGen;
+      const intervalRevision = this._monitorIntervalRevision;
       this.monitorState = 'probing';
       if (this.$refs.monitorPanel) this.$refs.monitorPanel.resetHistory();
       try {
@@ -1576,7 +1588,7 @@ export default {
           this.monitorState = r && r.reason === 'not-ready' ? 'offline' : 'unsupported';
           return;
         }
-        if (r.intervalSec) this.monitorIntervalSec = r.intervalSec;
+        if (r.intervalSec && intervalRevision === this._monitorIntervalRevision) this.monitorIntervalSec = r.intervalSec;
         this.monitorMeta = r.meta || null;
         this.monitorSnapshot = r.snapshot || null;
         this.monitorState = r.snapshot ? 'live' : 'probing';

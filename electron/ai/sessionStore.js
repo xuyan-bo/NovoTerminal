@@ -22,7 +22,7 @@ const { attachmentIds } = require('@/electron/ai/aiAttachments');
 
 const ROOT_DIR = 'ai-sessions';
 const INDEX_FILE = 'index.list';
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 const ASSET_KEY = /^a-[a-zA-Z0-9-]{1,64}$/;
 const PROTOCOL_KEY = /^[a-z0-9-]{1,16}$/;
 const SESSION_KEY = /^ais-[a-zA-Z0-9-]{1,64}$/;
@@ -107,6 +107,7 @@ function normalizeOverrides(src) {
 }
 
 function summaryOf(rec) {
+  const hasDraft = !!(typeof rec.draft === 'string' && rec.draft.trim()) || attachmentIds(rec.draftAttachmentIds).length > 0;
   let preview = '';
   for (let i = rec.messages.length - 1; i >= 0; i -= 1) {
     const m = rec.messages[i];
@@ -137,7 +138,8 @@ function summaryOf(rec) {
     // 与面板里「未归档」那一行同口径：提问与正文算消息，命令/审批/反问算步骤，否则同一段对话两处数字对不上
     messages: rec.messages.filter((m) => m.role === 'user' || m.role === 'ai').length,
     steps: rec.messages.filter((m) => m.role === 'step' || m.role === 'approval' || m.role === 'choice').length,
-    preview: str(preview, 160),
+    hasDraft,
+    preview: str(preview || (hasDraft ? rec.draft : ''), 160),
   };
 }
 
@@ -145,6 +147,7 @@ class AiSessionStore {
   constructor({ store, log } = {}) {
     this.store = store;
     this.log = log;
+    this.restoringFiles = new Set();
   }
 
   root(dataDir = this.store.library?.dataDir ?? this.store.dataDir()) {
@@ -161,6 +164,19 @@ class AiSessionStore {
   fileOf(assetId, protocol, id, dataDir) {
     if (typeof id !== 'string' || !SESSION_KEY.test(id)) throw this.error('AI_REQUEST', 'invalid session id');
     return path.join(this.dirOf(assetId, protocol, dataDir), id + '.json');
+  }
+
+  lockForRestore(files) {
+    for (const file of files) this.restoringFiles.add(file);
+    return () => {
+      for (const file of files) this.restoringFiles.delete(file);
+    };
+  }
+
+  assertWritable(file) {
+    if (this.restoringFiles.has(path.resolve(file))) {
+      throw this.error('AI_RESTORE_IN_PROGRESS', 'AI conversation is being restored');
+    }
   }
 
   error(code, message) {
@@ -214,12 +230,15 @@ class AiSessionStore {
   }
 
   read(assetId, protocol, id) {
-    return this._readFile(this.fileOf(assetId, protocol, id));
+    const file = this.fileOf(assetId, protocol, id);
+    this.assertWritable(file);
+    return this._readFile(file);
   }
 
   /** 新建或覆盖一条会话记录；createdAt 由已有记录保留，返回摘要给渲染端直接上列表。 */
   write(record, dataDir) {
     const file = this.fileOf(record.assetId, record.protocol, record.id, dataDir);
+    this.assertWritable(file);
     const prev = this._readFile(file);
     const context = record.context && Array.isArray(record.context.messages) ? normalizeContext(record.context) : null;
     // touch=false 表示「内容没变、只换了标题」的写回（AI 自动命名）：沿用原来的 updatedAt，
@@ -274,6 +293,7 @@ class AiSessionStore {
   /** 改名只改标题，不动 updatedAt：改个名字不该把会话顶到最前，也不该让它变成「未读」。 */
   rename(assetId, protocol, id, title) {
     const file = this.fileOf(assetId, protocol, id);
+    this.assertWritable(file);
     const rec = this._readFile(file);
     if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
     const next = str(title, 120).trim();
@@ -292,6 +312,7 @@ class AiSessionStore {
    */
   pin(assetId, protocol, id, pinned) {
     const file = this.fileOf(assetId, protocol, id);
+    this.assertWritable(file);
     const rec = this._readFile(file);
     if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
     rec.pinned = !!pinned;
@@ -304,6 +325,7 @@ class AiSessionStore {
 
   remove(assetId, protocol, id) {
     const file = this.fileOf(assetId, protocol, id);
+    this.assertWritable(file);
     fs.rmSync(file, { force: true });
     this._indexDrop(path.dirname(file), path.basename(file));
     this.log && this.log.info('ai', 'ai session deleted', { sessionId: id, assetId });
@@ -316,6 +338,7 @@ class AiSessionStore {
    */
   setTargetAssets(assetId, protocol, id, targets) {
     const file = this.fileOf(assetId, protocol, id);
+    this.assertWritable(file);
     const rec = this._readFile(file);
     if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
     const norm = normalizeTargetAssets(targets);
@@ -334,6 +357,7 @@ class AiSessionStore {
    */
   setOverrides(assetId, protocol, id, patch) {
     const file = this.fileOf(assetId, protocol, id);
+    this.assertWritable(file);
     const rec = this._readFile(file);
     if (!rec) throw this.error('AI_SESSION_GONE', 'session record not found');
     const src = patch && typeof patch === 'object' ? patch : {};

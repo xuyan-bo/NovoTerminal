@@ -555,9 +555,13 @@ export default {
     },
     async save() {
       if (!this.settingsLoaded || this.browsingDataPath || this.saving) return;
+      const form = this.form;
+      const loadId = this._settingsLoadId;
+      const current = () => this.visible && this.form === form && loadId === this._settingsLoadId;
       this.saving = true;
       try {
         const valid = await this.$refs.form.validate().catch(() => false);
+        if (!current()) return;
         if (!valid) {
           this.activeMenu = 'general';
           return;
@@ -575,7 +579,9 @@ export default {
         }
         // 手动代理没写地址就等于把整个应用的出网掐掉，宁可不保存
         const net = this.form.network || {};
+        const bgChanged = (store.snapshot?.settings?.bgImage || '') !== this.form.bgImage;
         await ai.mergePersistedRules();
+        if (!current()) return;
         unwrap(
           await api.updateSettings({
             theme: this.form.theme,
@@ -605,8 +611,9 @@ export default {
           })
         );
         await refresh();
-        // 背景图是保存成功后才真正删文件：取消设置时旧图还要能回来
-        if (this._bgCleared && !this.form.bgImage && api.clearBackgroundImage) {
+        if (!current()) return;
+        // 删除和替换都要等保存成功才清理旧文件。
+        if ((bgChanged || this._bgCleared) && api.clearBackgroundImage) {
           this._bgCleared = false;
           api.clearBackgroundImage().catch(() => {});
         }
@@ -614,7 +621,7 @@ export default {
         this.$message.success(t('msg.settingsSaved'));
         this.visible = false;
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (current()) this.$message.error(connectionErrorMessage(e));
       } finally {
         this.saving = false;
       }

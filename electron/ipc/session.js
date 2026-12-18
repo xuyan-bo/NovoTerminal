@@ -77,18 +77,40 @@ module.exports = function registerSessionIpc(ctx) {
   }, true);
 
   // ---- SSH terminal ----
+  const pendingTerminalConnects = new Map();
   handle('ssh:connect', async (sender, req) => {
+    const sid = req?.requestId;
+    if (sid && pendingTerminalConnects.has(sid)) {
+      throw Object.assign(new Error('Terminal connection already pending'), { code: 'SSH_REQUEST' });
+    }
+    const controller = new globalThis.AbortController();
+    if (sid) pendingTerminalConnects.set(sid, { ownerId: sender.id, controller });
+    try {
+      return await connectTerminal(sender, req, controller.signal);
+    } finally {
+      if (sid) pendingTerminalConnects.delete(sid);
+    }
+  }, true);
+
+  async function connectTerminal(sender, req, signal) {
     if (!req || (req.methodId !== 'ssh' && req.methodId !== 'telnet')) {
       throw Object.assign(new Error('Invalid terminal method'), { code: 'SSH_METHOD' });
     }
     const hit = store.findAsset(req.assetId);
     if (!hit) throw new Error('asset not found');
+    const ensureActive = () => {
+      if (signal.aborted || sender.isDestroyed()) {
+        const code = req.methodId === 'telnet' ? 'TELNET_CANCELED' : 'SSH_CANCELED';
+        throw Object.assign(new Error('Terminal connection canceled'), { code });
+      }
+    };
     // Telnet 与 SSH 同为字符终端，共用本通道；按 methodId 分流到各自的会话管理器。
     if (req.methodId === 'telnet') {
       const telnetMethod = hit.asset.methods && hit.asset.methods.telnet;
       if (!telnetMethod) throw new Error('method not found');
       const telnetPort = telnetMethod.port || 23;
-      const { auth } = await resolveAuthForWindow(sender, hit.asset, 'telnet', telnetPort);
+      const { auth } = await resolveAuthForWindow(sender, hit.asset, 'telnet', telnetPort, false, signal);
+      ensureActive();
       const telnetResult = await telnetSessions.connect({
         requestId: req.requestId,
         ownerId: sender.id,
@@ -98,7 +120,7 @@ module.exports = function registerSessionIpc(ctx) {
         method: { id: 'telnet', port: telnetPort, advanced: telnetMethod.advanced },
         cols: req.cols, rows: req.rows,
       });
-      if (sender.isDestroyed()) {
+      if (signal.aborted || sender.isDestroyed()) {
         telnetSessions.disconnect(telnetResult.sessionId);
         throw Object.assign(new Error('Telnet connection canceled'), { code: 'TELNET_CANCELED' });
       }
@@ -108,10 +130,11 @@ module.exports = function registerSessionIpc(ctx) {
     const method = hit.asset.methods && hit.asset.methods.ssh;
     if (!method) throw new Error('method not found');
     const port = method.port || 22;
-    const { auth, askAgain } = await resolveAuthForWindow(sender, hit.asset, 'ssh', port);
+    const { auth, askAgain } = await resolveAuthForWindow(sender, hit.asset, 'ssh', port, false, signal);
     let used = auth;
     let result;
     for (let attempt = 1; ; attempt += 1) {
+      ensureActive();
       try {
         result = await sshSessions.connect({
           ...sshRequestContext(sender), requestId: req.requestId,
@@ -131,7 +154,7 @@ module.exports = function registerSessionIpc(ctx) {
          * 失败记录已由 SshSessionManager 清掉，同一个 requestId 可以直接复用再连一次。
          */
         const reaskable = error.code === 'SSH_AUTH_FAILED' || error.code === 'SSH_KEY_PARSE';
-        if (!reaskable || attempt >= SSH_AUTH_RETRY || sender.isDestroyed()) throw error;
+        if (!reaskable || attempt >= SSH_AUTH_RETRY || signal.aborted || sender.isDestroyed()) throw error;
         const again = await askAgain('rejected');
         if (!again || again.needsPrompt) throw error;
         logger.warn('ssh', 'ssh authentication rejected, asking again', { host: hit.asset.host, port, attempt });
@@ -143,13 +166,13 @@ module.exports = function registerSessionIpc(ctx) {
      * 是正常交接（页签被搬到另一个窗口），不能当成取消——否则刚接手的窗口只会拿到一条已断开的会话。
      * 渲染端自己丢弃结果时（重连、关页签）都按 liveSessionId 显式断开，不需要这里兜底。
      */
-    if (sender.isDestroyed()) {
+    if (signal.aborted || sender.isDestroyed()) {
       sshSessions.disconnect(result.sessionId);
       throw Object.assign(new Error('SSH connection canceled'), { code: 'SSH_CANCELED' });
     }
     recordRecent(hit.asset, 'ssh', port);
     return result;
-  }, true);
+  }
   /**
    * AI 多机目标的后台 SSH 通道：与终端会话同一套会话管理器与安全交互（主机密钥确认、缺凭证
    * 弹一次输入框），但不建页签——像首页监控一样静默连，chips 的状态点由 ssh:state 广播驱动。
@@ -220,9 +243,10 @@ module.exports = function registerSessionIpc(ctx) {
   }, true);
   handle('ssh:disconnect', (sender, sid) => {
     const mgr = terminalOf(sid);
-    if (!mgr) return { ok: true, existed: false };
-    ownTerminal(sender, sid);
-    return mgr.disconnect(sid);
+    const pending = pendingTerminalConnects.get(sid);
+    if (mgr) ownTerminal(sender, sid);
+    if (pending && (mgr || pending.ownerId === sender.id)) pending.controller.abort();
+    return mgr ? mgr.disconnect(sid) : { ok: true, existed: false };
   }, true);
   handle('monitor:start', (sender, sessionId, intervalSec) => {
     ownSsh(sender, sessionId);
@@ -258,6 +282,8 @@ module.exports = function registerSessionIpc(ctx) {
     const id = String((req && req.tabId) || '');
     // 仍挂在某个独立窗口上的页签由那条窗口记账，主窗口这份副本还要用于收回落位
     if (!id || groupOf(id)) return { ok: true };
+    const pending = pendingDetaches.get(id);
+    if (pending) pending.canceled = true;
     detachedTabs.delete(id);
     monitorUi.delete(id);
     return { ok: true };
@@ -351,6 +377,7 @@ module.exports = function registerSessionIpc(ctx) {
 
   // ---- Detached session windows ----
   const DETACHABLE_KINDS = ['ssh', 'telnet', 'vnc', 'rdp'];
+  const pendingDetaches = new Map();
 
   const loadSessionRoute = async (target, hash) => {
     if (isDev && process.env.VITE_DEV_SERVER_URL) {
@@ -462,10 +489,8 @@ module.exports = function registerSessionIpc(ctx) {
       options.y = Math.max(dropArea.y, Math.min(dropAt.y - height / 2, dropArea.y + dropArea.height - height));
     }
     const gid = 'w' + (++detachedGroupSeq);
-    const group = { id: gid, window: new BrowserWindow(options), tabIds: [tab.id], ready: false, confirming: false, dead: false, reason: '' };
+    const group = { id: gid, window: new BrowserWindow(options), tabIds: [], ready: false, confirming: false, dead: false, reason: '' };
     detachedGroups.set(gid, group);
-    tabGroup.set(tab.id, gid);
-    detachedTabs.set(tab.id, tab);
 
     const detached = group.window;
     bindWindowChrome(detached);
@@ -499,7 +524,12 @@ module.exports = function registerSessionIpc(ctx) {
       // 重复询问是为了上一次答复没送达时，用户还能靠再点一次 X 走通（close-answer 对重复答复是幂等的）。
       e.preventDefault();
       group.confirming = true;
-      detached.webContents.send('session:confirm-close', { tabIds: group.tabIds.slice() });
+      const tabIds = group.tabIds.slice();
+      const activeTabIds = tabIds.filter((id) => {
+        const state = detachedTabs.get(id)?.connState;
+        return !state || state === 'connecting' || state === 'ready';
+      });
+      detached.webContents.send('session:confirm-close', { tabIds, activeTabIds });
     });
     detached.webContents.on('render-process-gone', () => {
       // 渲染进程死了就没人能答复关闭确认，也没人能报告拖放结束，三件事都在这里收尾。
@@ -516,12 +546,13 @@ module.exports = function registerSessionIpc(ctx) {
     try {
       await loadSessionRoute(detached, 'window?gid=' + gid);
     } catch (e) {
-      detachedGroups.delete(gid);
-      tabGroup.delete(tab.id);
-      detachedTabs.delete(tab.id);
       if (!detached.isDestroyed()) detached.destroy();
       logger.error('session', 'detach window load failed', { groupId: gid, tabId: tab.id, message: e.message, code: e.code });
       throw e;
+    }
+    if (detached.isDestroyed() || group.dead || detachedGroups.get(gid) !== group) {
+      if (!detached.isDestroyed()) detached.destroy();
+      return null;
     }
     group.ready = true;
     return group;
@@ -532,10 +563,12 @@ module.exports = function registerSessionIpc(ctx) {
    * （从它的页签栏再拆出去），所以只校验"请求方当前确实持有这个页签"。
    */
   handle('session:detach', async (sender, req) => {
+    let pending;
     try {
       const fromWindow = BrowserWindow.fromWebContents(sender);
       if (!fromWindow) return { ok: true, cancelled: true };
       const tab = readTab(req && req.tab);
+      if (pendingDetaches.has(tab.id)) return { ok: true, cancelled: true };
       const ownGroup = senderGroup(sender);
       if (ownGroup && !ownGroup.tabIds.includes(tab.id)) {
         // 这个窗口已经不再持有它了（刚被别的窗口接走）：想要的结果已经成立，不再报错。
@@ -571,28 +604,35 @@ module.exports = function registerSessionIpc(ctx) {
       }
 
       const dropInto = req && req.groupId ? String(req.groupId) : '';
+      pending = { tabId: tab.id, canceled: false };
+      pendingDetaches.set(tab.id, pending);
       const group = dropInto
         ? detachedGroups.get(dropInto)
         : await createGroup(tab, dropAt, dropArea);
-      if (dropInto && (!group || group.window.isDestroyed())) {
-        throw Object.assign(new Error('Unknown target group'), { code: 'SSH_OWNER' });
+      if (!group || group.dead || group.reason || group.window.isDestroyed()) {
+        if (dropInto) throw Object.assign(new Error('Unknown target group'), { code: 'SSH_OWNER' });
+        return { ok: true, cancelled: true };
       }
+      if (pending.canceled || fromWindow.isDestroyed()
+        || (ownGroup && (ownGroup.reason || groupOf(tab.id) !== ownGroup || !ownGroup.tabIds.includes(tab.id)))) {
+        if (!dropInto) closeGroupIfEmpty(group);
+        return { ok: true, cancelled: true };
+      }
+      if (group === ownGroup) return { ok: true, reused: true };
+
+      const held = ownGroup ? detachedTabs.get(tab.id) || tab : tab;
+      if (ownGroup || held.liveSessionId) handoverTab(held, fromWindow, group.window);
+      const at = req.beforeTabId ? group.tabIds.indexOf(String(req.beforeTabId)) : -1;
+      if (at >= 0) group.tabIds.splice(at, 0, tab.id);
+      else group.tabIds.push(tab.id);
+      tabGroup.set(tab.id, group.id);
+      detachedTabs.set(tab.id, held);
       if (ownGroup) {
-        handoverTab(detachedTabs.get(tab.id) || tab, fromWindow, group.window);
         ownGroup.tabIds = ownGroup.tabIds.filter((id) => id !== tab.id);
-        // createGroup 已经把这条页签记到新组名下了，只有归属还指向旧组时才需要摘掉。
-        if (tabGroup.get(tab.id) === ownGroup.id) tabGroup.delete(tab.id);
         sendGroup(ownGroup);
         closeGroupIfEmpty(ownGroup);
       }
-      if (dropInto) {
-        const at = req.beforeTabId ? group.tabIds.indexOf(String(req.beforeTabId)) : -1;
-        if (at >= 0) group.tabIds.splice(at, 0, tab.id);
-        else group.tabIds.push(tab.id);
-        tabGroup.set(tab.id, group.id);
-        detachedTabs.set(tab.id, tab);
-        sendGroup(group);
-      }
+      sendGroup(group);
       if (!ownGroup) sendToHost('session:detached', { tabId: tab.id, detached: true });
       // 新窗口加载可能比 dragend 的焦点恢复慢，完成交接后再把新宿主抬到最前。
       if (!dropInto && (!liveState.dockRaise || liveState.dockRaise === dragAtDetach)) restoreDockTargets(group.window);
@@ -608,6 +648,8 @@ module.exports = function registerSessionIpc(ctx) {
         return { ok: true, cancelled: true };
       }
       throw err;
+    } finally {
+      if (pending) pendingDetaches.delete(pending.tabId);
     }
   }, true);
 
@@ -625,7 +667,8 @@ module.exports = function registerSessionIpc(ctx) {
     const group = senderGroup(sender);
     if (!group) throw Object.assign(new Error('Not a detached window'), { code: 'SSH_OWNER' });
     const ids = Array.isArray(req && req.tabIds) ? req.tabIds.map(String) : [];
-    if (ids.length !== group.tabIds.length || ids.some((id) => !group.tabIds.includes(id))) return { ok: false };
+    if (ids.length !== group.tabIds.length || new Set(ids).size !== ids.length
+      || ids.some((id) => !group.tabIds.includes(id))) return { ok: false };
     group.tabIds = ids;
     return { ok: true };
   }, true);
@@ -778,6 +821,9 @@ module.exports = function registerSessionIpc(ctx) {
   handle('session:tab-move', (sender, req) => {
     const toWindow = req && req.to === 'host' ? liveState.win : BrowserWindow.fromWebContents(sender);
     const tabId = String((req && req.tabId) || '');
+    if (pendingDetaches.has(tabId)) {
+      throw Object.assign(new Error('Session tab is already moving'), { code: 'DOCK_TAB' });
+    }
     const tab = detachedTabs.get(tabId);
     if (!toWindow || toWindow.isDestroyed()) throw Object.assign(new Error('Unknown target window'), { code: 'SSH_OWNER' });
     if (!tab) throw Object.assign(new Error('Unknown session tab'), { code: 'DOCK_TAB' });
