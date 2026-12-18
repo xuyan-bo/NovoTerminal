@@ -11,6 +11,11 @@ const repoRoot = path.resolve(websiteRoot, '..');
 export default defineConfig({
   plugins: [vue()],
   root: websiteRoot,
+  resolve: {
+    alias: {
+      '@': repoRoot,
+    },
+  },
   base: './',
   publicDir: 'public',
   build: {

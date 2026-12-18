@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import http from 'node:http';
 
 const require = createRequire(import.meta.url);
-const { streamChat, completeOnce } = require('../../../electron/ai/aiClient');
+const { streamChat, completeOnce } = require('@/electron/ai/aiClient');
 
 let server;
 let port;

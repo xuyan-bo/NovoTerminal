@@ -1,8 +1,8 @@
 const fs = require('fs');
-const { RdpWindowsMstscAdapter } = require('./adapters/RdpWindowsMstscAdapter');
-const { RdpXfreerdpAdapter } = require('./adapters/RdpXfreerdpAdapter');
-const { RdpWfreerdpAdapter } = require('./adapters/RdpWfreerdpAdapter');
-const { tcpProbe, testSsh, testSftp, testVnc, testRdp } = require('./testers');
+const { RdpWindowsMstscAdapter } = require('@/electron/session/adapters/RdpWindowsMstscAdapter');
+const { RdpXfreerdpAdapter } = require('@/electron/session/adapters/RdpXfreerdpAdapter');
+const { RdpWfreerdpAdapter } = require('@/electron/session/adapters/RdpWfreerdpAdapter');
+const { tcpProbe, testSsh, testSftp, testVnc, testRdp } = require('@/electron/session/testers');
 
 /** 注册表只接受自有属性：'constructor' 这类原型链键不能当成适配器返回。 */
 function own(map, key) {

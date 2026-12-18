@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
-import AiMarkdown from '../../../../src/components/common/AiMarkdown.vue';
+import AiMarkdown from '@/src/components/common/AiMarkdown.vue';
 
 /** scoped 样式会给每个元素加 data-v-xxx，断言只关心结构，先抹掉。 */
 const render = async (text) =>

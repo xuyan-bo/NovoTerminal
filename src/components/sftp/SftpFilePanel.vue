@@ -86,7 +86,7 @@
 </template>
 
 <script>
-import { fileIcon } from './utils';
+import { fileIcon } from '@/src/components/sftp/utils';
 
 export default {
   name: 'SftpFilePanel',

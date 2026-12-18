@@ -98,9 +98,9 @@
 </template>
 
 <script>
-import { connectionErrorMessage, store, api, unwrap } from '../../store';
-import { t } from '../../i18n';
-import CtxMenu from '../common/CtxMenu.vue';
+import { connectionErrorMessage, store, api, unwrap } from '@/src/store';
+import { t } from '@/src/i18n';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
 
 const TWO = (n) => String(n).padStart(2, '0');
 

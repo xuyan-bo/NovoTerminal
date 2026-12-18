@@ -29,7 +29,7 @@ Module._load = function (request) {
 };
 afterAll(() => { Module._load = origLoad; });
 
-const loadStore = () => import('../../../electron/store/assetStore');
+const loadStore = () => import('@/electron/store/assetStore');
 
 const CIPHER = 'novoterminal1:';
 
@@ -81,6 +81,32 @@ describe('凭证加密落盘', () => {
 
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('失败的分组、资产和凭证变更保持内存与磁盘一致，之后重试只保存一份', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'existing group' });
+    const gid = store.getGroups()[0].id;
+    const { asset } = await store.createAsset(gid, { name: 'existing asset' });
+    await store.createCredential({ name: 'existing credential', kind: 'password', pass: 'fixture' });
+    const cid = store.snapshot().credentials[0].id;
+    const previous = store.snapshot();
+
+    encryptionAvailable = false;
+    await expect(store.createGroup({ name: 'retry group' })).rejects.toMatchObject({ code: 'STORE_ENCRYPT_UNAVAILABLE' });
+    await expect(store.updateAsset(asset.id, { name: 'unsaved asset' })).rejects.toThrow();
+    await expect(store.updateCredential(cid, { name: 'unsaved credential', kind: 'password', pass: 'fixture' })).rejects.toThrow();
+    await expect(store.updateAsset(asset.id, { gid: 'missing', name: 'bad move' })).rejects.toThrow();
+    expect(store.snapshot()).toEqual(previous);
+
+    encryptionAvailable = true;
+    await store.createGroup({ name: 'retry group' });
+    const written = readStore(store.file);
+    expect(written.groups.filter((g) => g.name === 'retry group')).toHaveLength(1);
+    expect(written.groups.find((g) => g.id === gid).nodes[0].name).toBe('existing asset');
+    expect(written.credentials.find((c) => c.id === cid).name).toBe('existing credential');
   });
 
   it('失败的设置写入不会改变内存，后续正常写入也不会捎带失败设置', async () => {
@@ -329,6 +355,19 @@ describe('凭证加密落盘', () => {
     expect(scope.dataDir).toBe(target);
   });
 
+  it('选择当前数据目录的联接不会切库或重写数据位置', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const original = store.file;
+    const library = store.library;
+    const alias = path.join(tmp, 'alias');
+    fs.symlinkSync(store.dataDir(), alias, 'junction');
+    await expect(store.setCustomPath(alias)).resolves.toBe(original);
+    expect(store.file).toBe(original);
+    expect(store.library).toBe(library);
+  });
+
   it('迁移目标位于附带目录时，在创建新库和修改指针前拒绝', async () => {
     const { AssetStore } = await loadStore();
     const store = new AssetStore();
@@ -343,7 +382,7 @@ describe('凭证加密落盘', () => {
 
   it('排队的 AI 审批写入不会把旧库的服务配置和规则带到新库', async () => {
     const { AssetStore } = await loadStore();
-    const { AiManager } = await import('../../../electron/ai/aiManager');
+    const { AiManager } = await import('@/electron/ai/aiManager');
     const store = new AssetStore();
     await store.init();
     await store.updateSettings({ ai: { enabled: true, services: [{ id: 'fixture', apiKey: 'local fixture' }] } });
@@ -365,7 +404,7 @@ describe('凭证加密落盘', () => {
 
   it('同一库的连续审批写入会按落盘顺序合并规则', async () => {
     const { AssetStore } = await loadStore();
-    const { AiManager } = await import('../../../electron/ai/aiManager');
+    const { AiManager } = await import('@/electron/ai/aiManager');
     const store = new AssetStore();
     await store.init();
     const manager = new AiManager({ store });

@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const iconv = require('iconv-lite');
-const { createTelnetConnection, resolveAdvanced } = require('./connection');
+const { createTelnetConnection, resolveAdvanced } = require('@/electron/telnet/connection');
 
 /** 与 SSH 会话共用输出尾重放上限（页签跨窗口 attach 时回放已渲染内容） */
 const TELNET_TAIL_LIMIT = 512 * 1024;

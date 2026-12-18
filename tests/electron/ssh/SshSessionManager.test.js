@@ -12,10 +12,10 @@ it('SSH 页签在远端 shell 建立期间换宿主后，将最新尺寸应用�
   const transport = new EventEmitter();
   transport.close = vi.fn();
   transport.ready = Promise.resolve({ shell: (options, x11, reply) => requested.resolve({ options, reply }) });
-  const stub = vi.spyOn(require('../../../electron/ssh/connection'), 'createSshConnection').mockReturnValue(transport);
+  const stub = vi.spyOn(require('@/electron/ssh/connection'), 'createSshConnection').mockReturnValue(transport);
   let manager;
   try {
-    const { SshSessionManager } = require('../../../electron/ssh/SshSessionManager');
+    const { SshSessionManager } = require('@/electron/ssh/SshSessionManager');
     manager = new SshSessionManager({});
     const sessionId = 'ssh-fixture';
     const connecting = manager.connect({ requestId: sessionId, ownerId: 1, cols: 120, rows: 32 });

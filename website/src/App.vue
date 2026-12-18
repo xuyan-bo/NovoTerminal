@@ -17,19 +17,19 @@
 </template>
 
 <script>
-import IconSprite from './components/IconSprite.vue';
-import SiteNav from './components/SiteNav.vue';
-import HeroSection from './components/HeroSection.vue';
-import ProtocolStrip from './components/ProtocolStrip.vue';
-import FeaturesSection from './components/FeaturesSection.vue';
-import TourSection from './components/TourSection.vue';
-import AiSection from './components/AiSection.vue';
-import SecuritySection from './components/SecuritySection.vue';
-import DownloadSection from './components/DownloadSection.vue';
-import FaqSection from './components/FaqSection.vue';
-import CtaSection from './components/CtaSection.vue';
-import SiteFooter from './components/SiteFooter.vue';
-import ChangelogDrawer from './components/ChangelogDrawer.vue';
+import IconSprite from '@/website/src/components/IconSprite.vue';
+import SiteNav from '@/website/src/components/SiteNav.vue';
+import HeroSection from '@/website/src/components/HeroSection.vue';
+import ProtocolStrip from '@/website/src/components/ProtocolStrip.vue';
+import FeaturesSection from '@/website/src/components/FeaturesSection.vue';
+import TourSection from '@/website/src/components/TourSection.vue';
+import AiSection from '@/website/src/components/AiSection.vue';
+import SecuritySection from '@/website/src/components/SecuritySection.vue';
+import DownloadSection from '@/website/src/components/DownloadSection.vue';
+import FaqSection from '@/website/src/components/FaqSection.vue';
+import CtaSection from '@/website/src/components/CtaSection.vue';
+import SiteFooter from '@/website/src/components/SiteFooter.vue';
+import ChangelogDrawer from '@/website/src/components/ChangelogDrawer.vue';
 
 const THEME_KEY = 'novoterminal-site-theme';
 

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DASH_COLS, boardHeight, compact, metrics, normalizeLayout, placeItem, rectOf, appendItem,
-} from '../../../src/lib/dashGrid';
-import { DASH_DEFAULT_LAYOUT } from '../../../src/lib/dashWidgets';
+} from '@/src/lib/dashGrid';
+import { DASH_DEFAULT_LAYOUT } from '@/src/lib/dashWidgets';
 
 const item = (id, x, y, w, h) => ({ id, x, y, w, h });
 

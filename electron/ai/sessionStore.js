@@ -13,12 +13,12 @@
  */
 
 const fs = require('fs');
-const { redactToolOutput } = require('../logs/logStore');
-const { normalizeRows, normalizeWorkflow, normalizeJob } = require('./aiOps');
+const { redactToolOutput } = require('@/electron/logs/logStore');
+const { normalizeRows, normalizeWorkflow, normalizeJob } = require('@/electron/ai/aiOps');
 const fsp = require('fs/promises');
 const path = require('path');
-const { normalizeRules } = require('./aiPermission');
-const { attachmentIds } = require('./aiAttachments');
+const { normalizeRules } = require('@/electron/ai/aiPermission');
+const { attachmentIds } = require('@/electron/ai/aiAttachments');
 
 const ROOT_DIR = 'ai-sessions';
 const INDEX_FILE = 'index.list';

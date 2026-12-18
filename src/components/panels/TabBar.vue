@@ -81,7 +81,7 @@
 </template>
 
 <script>
-import CtxMenu from '../common/CtxMenu.vue';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
 import {
   store,
   tabDrag,
@@ -102,11 +102,11 @@ import {
   tabPayload,
   findAsset,
   enabledMethods,
-} from '../../store';
-import { t } from '../../i18n';
-import { TAB_DRAG_TYPE } from '../../constants';
-import { getProtocol } from '../../protocols';
-import { isElementIcon } from '../../lib/icons';
+} from '@/src/store';
+import { t } from '@/src/i18n';
+import { TAB_DRAG_TYPE } from '@/src/constants';
+import { getProtocol } from '@/src/protocols';
+import { isElementIcon } from '@/src/lib/icons';
 
 /**
  * 分屏区域的页签条：主窗口与独立窗口的每个区域各有一条，样式与交互沿用原顶栏。

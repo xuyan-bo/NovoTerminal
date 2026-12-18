@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { api } from '../../../../src/store';
-import TerminalView from '../../../../src/components/views/TerminalView.vue';
+import { api } from '@/src/store';
+import TerminalView from '@/src/components/views/TerminalView.vue';
 
-vi.mock('../../../../src/store', () => ({
+vi.mock('@/src/store', () => ({
   api: { onSshData: vi.fn(), onSshState: vi.fn(), sshAttach: vi.fn() },
   refresh: async () => {},
   unwrap: (value) => value,

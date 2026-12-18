@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { api, bindUpdateEvents, checkForUpdates, downloadUpdate, installUpdate, store } from '../../src/store';
+import { api, bindUpdateEvents, checkForUpdates, downloadUpdate, ignoreUpdateVersion, installUpdate, store } from '@/src/store';
 
-vi.mock('../../src/api', () => ({
-  api: { checkUpdate: vi.fn(), downloadUpdate: vi.fn(), installUpdate: vi.fn(), onUpdateEvent: vi.fn() },
-  unwrap: (value) => value,
+vi.mock('@/src/api', async (load) => ({
+  ...await load(),
+  api: { checkUpdate: vi.fn(), downloadUpdate: vi.fn(), installUpdate: vi.fn(), onUpdateEvent: vi.fn(), updateSettings: vi.fn() },
 }));
 
 it('检查到不同版本时重置旧安装状态，并忽略旧下载的晚到事件和回包', async () => {
@@ -34,4 +34,9 @@ it('检查到不同版本时重置旧安装状态，并忽略旧下载的晚到�
   expect(api.downloadUpdate.mock.calls).toEqual([['2.0.0'], ['3.0.0']]);
   await installUpdate();
   expect(api.installUpdate).toHaveBeenCalledExactlyOnceWith('3.0.0');
+});
+
+it('忽略版本落盘失败时返回真实错误', async () => {
+  api.updateSettings.mockResolvedValue({ __error: true, code: 'STORE_ENCRYPT_UNAVAILABLE' });
+  await expect(ignoreUpdateVersion('2.0.0')).rejects.toMatchObject({ code: 'STORE_ENCRYPT_UNAVAILABLE' });
 });

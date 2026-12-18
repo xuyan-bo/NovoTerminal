@@ -5,7 +5,7 @@
 </template>
 
 <script>
-import PaneLayout from '../session/PaneLayout.vue';
+import PaneLayout from '@/src/components/session/PaneLayout.vue';
 import {
   store,
   api,
@@ -16,8 +16,8 @@ import {
   reportActiveTab,
   markSessionHandover,
   focusSessionTab,
-} from '../../store';
-import { t } from '../../i18n';
+} from '@/src/store';
+import { t } from '@/src/i18n';
 
 /**
  * 独立窗口也是页签宿主：页签一律住在分屏区域里（左上角第一个区域是主栏，

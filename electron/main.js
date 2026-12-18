@@ -1,7 +1,14 @@
 const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen, net, nativeTheme, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { execFile } = require('child_process');
+const { execFileSync } = require('child_process');
+const Module = require('module');
+const projectRoot = path.resolve(__dirname, '..');
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...args) {
+  if (request.startsWith('@/')) return resolveFilename.call(this, path.join(projectRoot, request.slice(2)), ...args);
+  return resolveFilename.call(this, request, ...args);
+};
 const {
   AssetStore,
   authKindsFor,
@@ -12,37 +19,37 @@ const {
   cleanOpacity,
   SETTING_THEMES,
   SETTING_FONT_SIZES,
-} = require('./store/assetStore');
-const { migrateSideData } = require('./store/dataMigration');
-const { SessionManager } = require('./session/SessionManager');
-const { SshSessionManager } = require('./ssh/SshSessionManager');
-const { TelnetSessionManager } = require('./telnet/TelnetSessionManager');
-const { TELNET_DEFAULTS } = require('./telnet/connection');
-const { SshMonitorManager } = require('./ssh/SshMonitorManager');
-const { HomeAssetMonitor } = require('./ssh/HomeAssetMonitor');
-const { AiManager } = require('./ai/aiManager');
-const { AiSessionStore } = require('./ai/sessionStore');
-const { SSH_DEFAULTS } = require('./ssh/connection');
-const { createHostKeyVerifier } = require('./ssh/hostKeys');
-const { SshPrompts } = require('./ssh/SshPrompts');
-const { AuthRequests } = require('./session/AuthRequests');
-const { probeRemoteCwd, sanitizeRemotePath } = require('./ssh/cwdProbe');
+} = require('@/electron/store/assetStore');
+const { migrateSideData } = require('@/electron/store/dataMigration');
+const { SessionManager } = require('@/electron/session/SessionManager');
+const { SshSessionManager } = require('@/electron/ssh/SshSessionManager');
+const { TelnetSessionManager } = require('@/electron/telnet/TelnetSessionManager');
+const { TELNET_DEFAULTS } = require('@/electron/telnet/connection');
+const { SshMonitorManager } = require('@/electron/ssh/SshMonitorManager');
+const { HomeAssetMonitor } = require('@/electron/ssh/HomeAssetMonitor');
+const { AiManager } = require('@/electron/ai/aiManager');
+const { AiSessionStore } = require('@/electron/ai/sessionStore');
+const { SSH_DEFAULTS } = require('@/electron/ssh/connection');
+const { createHostKeyVerifier } = require('@/electron/ssh/hostKeys');
+const { SshPrompts } = require('@/electron/ssh/SshPrompts');
+const { AuthRequests } = require('@/electron/session/AuthRequests');
+const { probeRemoteCwd, sanitizeRemotePath } = require('@/electron/ssh/cwdProbe');
 const { fileURLToPath, pathToFileURL } = require('url');
-const { VncSessionManager } = require('./vnc/VncSessionManager');
-const { RdpSessionManager } = require('./rdp/RdpSessionManager');
-const { SftpManager } = require('./sftp/SftpManager');
-const { EditManager } = require('./sftp/EditManager');
-const { LogStore } = require('./logs/logStore');
-const updater = require('./updater');
-const { resetAuthCache } = require('./auth/systemAuth');
-const registerAppIpc = require('./ipc/app');
-const registerStoreIpc = require('./ipc/store');
-const registerSessionIpc = require('./ipc/session');
-const registerSftpIpc = require('./ipc/sftp');
-const registerAiIpc = require('./ipc/ai');
-const registerHomeIpc = require('./ipc/home');
-const { applyProxy } = require('./proxy');
-const pkg = require('../package.json');
+const { VncSessionManager } = require('@/electron/vnc/VncSessionManager');
+const { RdpSessionManager } = require('@/electron/rdp/RdpSessionManager');
+const { SftpManager } = require('@/electron/sftp/SftpManager');
+const { EditManager } = require('@/electron/sftp/EditManager');
+const { LogStore } = require('@/electron/logs/logStore');
+const updater = require('@/electron/updater');
+const { resetAuthCache } = require('@/electron/auth/systemAuth');
+const registerAppIpc = require('@/electron/ipc/app');
+const registerStoreIpc = require('@/electron/ipc/store');
+const registerSessionIpc = require('@/electron/ipc/session');
+const registerSftpIpc = require('@/electron/ipc/sftp');
+const registerAiIpc = require('@/electron/ipc/ai');
+const registerHomeIpc = require('@/electron/ipc/home');
+const { applyProxy } = require('@/electron/proxy');
+const pkg = require('@/package.json');
 
 // 更新检查只探测 GitHub 发行版；发行版对象没有稳定的 html_url 时发布页地址由仓库地址拼出
 const repoUrl = new URL(pkg.homepage);
@@ -733,6 +740,14 @@ const overBar = (w, point) => {
   return !!rect && point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height;
 };
 
+function canQueryGlobalCursor() {
+  if (process.platform !== 'linux') return true;
+  const platform = app.commandLine.getSwitchValue('ozone-platform');
+  if (platform === 'x11') return true;
+  return platform !== 'wayland' && process.env.XDG_SESSION_TYPE !== 'wayland'
+    && (process.env.XDG_SESSION_TYPE === 'x11' || !process.env.WAYLAND_DISPLAY);
+}
+
 function pollDockTarget() {
   if (!dockRaise) return;
   const source = dockRaise.source;
@@ -755,14 +770,15 @@ function raiseDockTargets(source) {
     clearInterval(dockRaise.timer);
     clearTimeout(dockRaise.abortTimer);
   }
+  const useCursor = canQueryGlobalCursor();
   dockRaise = {
     source, forward: null, focusBack: BrowserWindow.getFocusedWindow(),
-    timer: setInterval(pollDockTarget, DOCK_POLL_MS), abortTimer: null,
+    timer: useCursor ? setInterval(pollDockTarget, DOCK_POLL_MS) : null, abortTimer: null,
   };
   for (const w of hostWindows()) {
     if (!w.webContents.isDestroyed()) w.webContents.send('session:dock-start');
   }
-  pollDockTarget();
+  if (useCursor) pollDockTarget();
 }
 
 function scheduleDockAbort(source) {
@@ -803,7 +819,7 @@ function restoreDockTargets(keepTop) {
     return;
   }
   if (!held) return;
-  if (held.source && !held.source.isDestroyed()) held.source.moveTop();
+  if (held.timer && !held.source.isDestroyed()) held.source.moveTop();
   // 抬层不能把键盘从正在拖的窗口抢走。
   const back = held.focusBack;
   if (back && !back.isDestroyed() && !back.isFocused()) back.focus();
@@ -1045,29 +1061,21 @@ function createWindow() {
   }
 }
 
-/**
- * Explorer's CF_HDROP never reaches Electron — Chromium only surfaces formats it knows, so
- * readBuffer('CF_HDROP') is empty and FileNameW carries one item. Ask the shell for the list.
- */
-function readWinClipboardFiles() {
-  const cmd = '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;(Get-Clipboard -Format FileDropList).FullName';
-  return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-Command', cmd], { timeout: 4000, windowsHide: true }, (err, stdout) => {
-      if (err) {
-        logger.warn('sftp', 'clipboard file list failed', { code: err.code, message: err.message });
-        return resolve([]);
-      }
-      resolve(String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
-    });
-  });
-}
-
 /** 文件编辑器必须是可执行程序：Windows 只认扩展名（X_OK 在那边等于写权限判定），类 Unix 认 X_OK 且必须是普通文件。 */
 function isProgramPath(p) {
   if (process.platform === 'win32') return /\.(exe|com)$/i.test(p) && fs.existsSync(p);
   try {
-    fs.accessSync(p, fs.constants.X_OK);
-    return fs.statSync(p).isFile();
+    let executable = p;
+    if (process.platform === 'darwin' && path.isAbsolute(p) && /\.app$/i.test(p)) {
+      const plist = path.join(p, 'Contents', 'Info.plist');
+      const name = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', plist], {
+        encoding: 'utf8', timeout: 2000,
+      }).trimEnd();
+      if (!name || name === '.' || name === '..' || path.basename(name) !== name) return false;
+      executable = path.join(p, 'Contents', 'MacOS', name);
+    }
+    fs.accessSync(executable, fs.constants.X_OK);
+    return fs.statSync(executable).isFile();
   } catch (_) {
     return false;
   }
@@ -1339,6 +1347,7 @@ function registerIpc() {
     sessionHostWindow,
     tabbarScreenRect,
     pollDockTarget,
+    canQueryGlobalCursor,
     raiseDockTargets,
     scheduleDockAbort,
     raiseWindow,
@@ -1366,7 +1375,6 @@ function registerIpc() {
     isProgramPath,
     isPrivateKeyFileText,
     isInternalUrl,
-    readWinClipboardFiles,
     clampedLogTotalMb,
     clampedZoom,
     resolveAdvanced,

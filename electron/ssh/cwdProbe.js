@@ -1,4 +1,4 @@
-const { exec, platformOf } = require('./exec');
+const { exec, platformOf } = require('@/electron/ssh/exec');
 
 const PLATFORM_TIMEOUT_MS = 6000;
 const CWD_TIMEOUT_MS = 3000;

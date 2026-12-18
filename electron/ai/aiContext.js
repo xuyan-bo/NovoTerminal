@@ -13,7 +13,7 @@
  */
 
 /** 窗口缺失时的兜底，与设置侧的默认值同源，避免「预算按 A、显示按 B」。 */
-const { CONTEXT_DEFAULT } = require('./aiSettings');
+const { CONTEXT_DEFAULT } = require('@/electron/ai/aiSettings');
 
 /** 水位到这个比例就触发压缩。 */
 const TRIGGER_RATIO = 0.85;

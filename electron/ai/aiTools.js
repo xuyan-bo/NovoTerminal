@@ -32,16 +32,16 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
-const { exec, spawn, platformOf } = require('../ssh/exec');
-const { redactToolOutput } = require('../logs/logStore');
-const ops = require('./aiOps');
-const { searchWeb } = require('./webSearch');
+const { exec, spawn, platformOf } = require('@/electron/ssh/exec');
+const { redactToolOutput } = require('@/electron/logs/logStore');
+const ops = require('@/electron/ai/aiOps');
+const { searchWeb } = require('@/electron/ai/webSearch');
 const {
   evaluate: evaluatePermission, shellPattern, urlPattern, pathRule,
-} = require('./aiPermission');
+} = require('@/electron/ai/aiPermission');
 const {
   listDir, transfer, inspectSource, resolveTargetPath, openSftp, publishLocalFile, fmtSize, posixBase,
-} = require('./aiTransfer');
+} = require('@/electron/ai/aiTransfer');
 
 /** 日志只记命令名与长度：整条命令行常带明文口令（mysql -p…、curl -u…），不能进持久化日志。 */
 function commandBrief(text) {

@@ -2,10 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { EditManager } = require('../../../electron/sftp/EditManager');
+const { EditManager } = require('@/electron/sftp/EditManager');
 const request = { ownerId: 1, connId: 'sftp-1', remotePath: '/demo.txt' };
 let root;
 let manager;
@@ -30,6 +30,34 @@ beforeEach(() => {
 afterEach(() => {
   manager.destroyAll();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('macOS 用应用包打开编辑副本，并等待系统返回结果', async () => {
+  const load = Module._load;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const execFile = vi.fn();
+  const modulePath = require.resolve('@/electron/sftp/EditManager');
+  const cached = require.cache[modulePath];
+  try {
+    delete require.cache[modulePath];
+    Module._load = function (name, parent, ...args) {
+      if (name === 'child_process' && parent?.filename === modulePath) return { execFile };
+      return load.call(this, name, parent, ...args);
+    };
+    const { EditManager: MacEditManager } = require(modulePath);
+    Module._load = load;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    const editor = path.join(root, 'Sample Editor.app');
+    const file = path.join(root, 'sample.txt');
+    const opened = new MacEditManager({})._launch(file, editor);
+    expect(execFile).toHaveBeenCalledExactlyOnceWith('/usr/bin/open', ['-a', editor, file], expect.any(Object), expect.any(Function));
+    execFile.mock.calls[0][3](null);
+    await expect(opened).resolves.toBeUndefined();
+  } finally {
+    Module._load = load;
+    Object.defineProperty(process, 'platform', platform);
+    require.cache[modulePath] = cached;
+  }
 });
 
 it('合并同一远端文件的并发打开请求，之后重新打开也使用同一份副本', async () => {
@@ -194,4 +222,27 @@ it('退出发生在轮询回传前，编辑副本在退出和下次打开文件�
   } finally {
     restarted.destroyAll();
   }
+});
+
+it('回传失败后重新保存相同内容可再次上传，完成状态在任务被回收后仍有效', async () => {
+  await manager.openRemote(request);
+  const rec = manager.edits.values().next().value;
+  fs.writeFileSync(rec.tempPath, 'unsent');
+  await manager._tick(rec.key);
+  sftp.upload.mock.calls[0][0].onSettled('error');
+
+  await manager._tick(rec.key);
+  expect(rec.base.digest).not.toBe(rec.failedVersion.digest);
+  expect(sftp.upload).toHaveBeenCalledOnce();
+
+  fs.writeFileSync(rec.tempPath, 'unsent');
+  const nextSave = new Date(Date.now() + 2000);
+  fs.utimesSync(rec.tempPath, nextSave, nextSave);
+  await manager._tick(rec.key);
+  expect(sftp.upload).toHaveBeenCalledTimes(2);
+  expect(fs.readFileSync(sftp.upload.mock.calls[1][0].localPath, 'utf8')).toBe('unsent');
+  sftp.upload.mock.calls[1][0].onSettled('done');
+  await manager._tick(rec.key);
+  expect(sftp.upload).toHaveBeenCalledTimes(2);
+  expect(rec.failedVersion).toBeNull();
 });

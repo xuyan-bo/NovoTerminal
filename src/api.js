@@ -1,6 +1,6 @@
 /** Renderer API wrapper with local mock fallback when preload missing. */
-import { t } from './i18n';
-import { AI_DEFAULTS } from './constants';
+import { t } from '@/src/i18n';
+import { AI_DEFAULTS } from '@/src/constants';
 
 const hasBridge = typeof window !== 'undefined' && !!window.novoTerminal;
 

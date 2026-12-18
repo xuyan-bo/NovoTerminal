@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { WebSocket } from 'ws';
 
 const require = createRequire(import.meta.url);
-const { VncSessionManager } = require('../../../electron/vnc/VncSessionManager');
+const { VncSessionManager } = require('@/electron/vnc/VncSessionManager');
 
 it.each([false, true])('VNC 只在渲染端确认握手后解除超时 (%s)', async (acknowledged) => {
   const sockets = new Set();

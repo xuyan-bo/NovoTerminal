@@ -2,10 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import Module, { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { SftpManager } = require('../../../electron/sftp/SftpManager');
+const { SftpManager } = require('@/electron/sftp/SftpManager');
 let root;
 let manager;
 let conn;
@@ -33,20 +34,26 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-it('创建本地下载目录时保留有效空格并拒绝无法按原名创建的目录', () => {
+function sftpHandlers(clipboard) {
   const load = Module._load;
   let registerSftpIpc;
   try {
     Module._load = function (name, parent, ...args) {
-      if (name === 'electron' && path.basename(parent?.filename || '') === 'sftp.js') return {};
+      if (name === 'electron' && path.basename(parent?.filename || '') === 'sftp.js') return { clipboard };
       return load.call(this, name, parent, ...args);
     };
-    registerSftpIpc = require('../../../electron/ipc/sftp');
+    registerSftpIpc = require('@/electron/ipc/sftp');
   } finally {
     Module._load = load;
+    delete require.cache[require.resolve('@/electron/ipc/sftp')];
   }
   const handlers = new Map();
   registerSftpIpc({ handle: (channel, fn) => handlers.set(channel, fn), sftpManager: manager });
+  return handlers;
+}
+
+it('创建本地下载目录时保留有效空格并拒绝无法按原名创建的目录', () => {
+  const handlers = sftpHandlers();
   const mkdir = handlers.get('sftp:local-mkdir');
 
   mkdir(null, root, ' draft');
@@ -59,6 +66,22 @@ it('创建本地下载目录时保留有效空格并拒绝无法按原名创建�
     expect(fs.readdirSync(root)).toContain('draft ');
   }
   expect(fs.readdirSync(root)).not.toContain('draft');
+});
+
+it('通过 Electron 45 剪贴板读取多个文件 URI 并保留文件名', async () => {
+  const directory = path.join(root, ' 示例 #');
+  fs.mkdirSync(directory);
+  const urls = [localPath, directory].map((file) => pathToFileURL(file).href);
+  const readText = vi.fn();
+  const handlers = sftpHandlers({
+    readText,
+    read: async () => [{
+      types: ['text/uri-list'],
+      getType: async () => new Blob([['# comment', ...urls, urls[0], 'https://invalid.example'].join('\r\n')]),
+    }],
+  });
+  await expect(handlers.get('sftp:clipboard-files')()).resolves.toEqual([localPath, directory]);
+  expect(readText).not.toHaveBeenCalled();
 });
 
 it('递归删除时使用正斜杠拼接反斜杠结尾的远端目录', async () => {
@@ -187,6 +210,10 @@ it.each([
   await vi.advanceTimersByTimeAsync(50);
   const task = manager.tasks.get(taskId);
   expect(task.status).toBe(status);
+  if (status === 'error') {
+    expect(task.partPath).toBeTruthy();
+    expect(fs.existsSync(task.partPath)).toBe(false);
+  }
   expect(task.transferred).toBeLessThanOrEqual(data.length);
   expect(fs.readFileSync(destination, 'utf8')).toBe(expected);
   await manager.closeSession(conn.connId);
@@ -202,4 +229,31 @@ it('任务在提交回包前已经按渲染端提供的 ID 注册，取消时可
   await manager.markCanceled(taskId);
   expect(manager.tasks.has(taskId)).toBe(false);
   await expect(queued).resolves.toMatchObject({ taskId });
+});
+
+it('目标探测仅把文件不存在回报为不存在，权限或连接错误会返回失败', async () => {
+  conn.sftp.stat = vi.fn()
+    .mockImplementationOnce((_p, reply) => reply(Object.assign(new Error('missing'), { code: 2 })))
+    .mockImplementationOnce((_p, reply) => reply(Object.assign(new Error('denied'), { code: 3 })));
+  await expect(manager.stat(conn.connId, '/missing')).resolves.toEqual({ exists: false });
+  await expect(manager.stat(conn.connId, '/denied')).rejects.toMatchObject({ code: 'SFTP_STAT', detail: '3' });
+  await expect(manager.stat('closed', '/file')).rejects.toMatchObject({ code: 'SFTP_NO_CONN' });
+  expect(manager.localExists(path.join(root, 'absent'))).toEqual({ exists: false });
+});
+
+it('终止失败下载并断开连接后没有残留临时文件', async () => {
+  vi.useFakeTimers();
+  const destination = path.join(root, 'download.txt');
+  fs.writeFileSync(destination, 'original');
+  conn.sftp.stat = (_p, reply) => reply(null, { size: 4 });
+  const { taskId } = await manager.download({ connId: conn.connId, remotePath: '/file', localPath: destination });
+  const task = manager.tasks.get(taskId);
+  conn.sftp.open.mock.calls[0][2](new Error('remote open failed'));
+  expect(task.status).toBe('error');
+  const removing = manager.markCanceled(taskId);
+  const closing = manager.closeSession(conn.connId);
+  await vi.advanceTimersByTimeAsync(100);
+  await Promise.all([removing, closing]);
+  expect(fs.existsSync(task.partPath)).toBe(false);
+  expect(fs.readFileSync(destination, 'utf8')).toBe('original');
 });

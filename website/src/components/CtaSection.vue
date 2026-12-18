@@ -14,8 +14,8 @@
 </template>
 
 <script>
-import SiteIcon from './SiteIcon.vue';
-import { LINKS } from '../config.js';
+import SiteIcon from '@/website/src/components/SiteIcon.vue';
+import { LINKS } from '@/website/src/config.js';
 
 export default {
   name: 'CtaSection',

@@ -19,6 +19,11 @@ export default defineConfig({
   ],
   base: './',
   root: path.resolve(import.meta.dirname),
+  resolve: {
+    alias: {
+      '@': path.resolve(import.meta.dirname),
+    },
+  },
   publicDir: 'public',
   define: {
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(pkg.version),
@@ -57,6 +62,7 @@ export default defineConfig({
   // 它的 bun:test 用例不能进 Vitest 的扫描范围。
   test: {
     include: ['tests/**/*.test.js'],
+    setupFiles: ['tests/setup.js'],
     environment: 'node',
   },
 });

@@ -6,14 +6,14 @@ import path from 'node:path';
 import { compileFunction } from 'node:vm';
 
 const require = createRequire(import.meta.url);
-const { AiManager } = require('../../../electron/ai/aiManager');
-const { AiSessionStore } = require('../../../electron/ai/sessionStore');
-const { stageTexts } = require('../../../electron/ai/aiAttachments');
-const { budget, splitForDigest, trimToFit } = require('../../../electron/ai/aiContext');
-const { normalize } = require('../../../electron/ai/aiSettings');
+const { AiManager } = require('@/electron/ai/aiManager');
+const { AiSessionStore } = require('@/electron/ai/sessionStore');
+const { stageTexts } = require('@/electron/ai/aiAttachments');
+const { budget, splitForDigest, trimToFit } = require('@/electron/ai/aiContext');
+const { normalize } = require('@/electron/ai/aiSettings');
 
 it.each([true, false])('AI 回合跟随原库身份归档（是否切到另一库 %s）', async (switching) => {
-  const filename = require.resolve('../../../electron/ai/aiManager');
+  const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
   const mod = { exports: {} };
   const entered = Promise.withResolvers();
@@ -23,7 +23,7 @@ it.each([true, false])('AI 回合跟随原库身份归档（是否切到另一�
     return reply.promise;
   });
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === './aiClient' ? { streamChat } : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : localRequire(id), mod,
   );
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-ai-library-'));
   const original = path.join(root, 'original');
@@ -76,7 +76,7 @@ it.each([true, false])('AI 回合跟随原库身份归档（是否切到另一�
 });
 
 it('同一回合回传完整文件调用，归档只保留操作结果', async () => {
-  const filename = require.resolve('../../../electron/ai/aiManager');
+  const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
   const mod = { exports: {} };
   const body = 'FIXTURE_PAYLOAD\n';
@@ -87,8 +87,8 @@ it('同一回合回传完整文件调用，归档只保留操作结果', async (
     })
     .mockResolvedValueOnce({ text: 'Done', toolCalls: [], finishReason: 'stop' });
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
-    if (id === './aiClient') return { streamChat };
-    if (id === './aiTools') return {
+    if (id === '@/electron/ai/aiClient') return { streamChat };
+    if (id === '@/electron/ai/aiTools') return {
       ...localRequire(id),
       createTools: () => ({ definitions: [], invoke: async () => ({ text: 'written', exitCode: 0 }) }),
     };
@@ -115,7 +115,7 @@ it('同一回合回传完整文件调用，归档只保留操作结果', async (
 });
 
 it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行后续项（同路径 %s）', async (samePath) => {
-  const filename = require.resolve('../../../electron/ai/aiManager');
+  const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
   const mod = { exports: {} };
   const calls = ['/tmp/a', '/tmp/existing', samePath ? '/tmp/existing' : '/tmp/b'].map((file, index) => ({
@@ -128,8 +128,8 @@ it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行�
     ? { text: '需要版本', code: 'AI_FILE_VERSION', failed: true }
     : { text: 'written', exitCode: 0 });
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
-    if (id === './aiClient') return { streamChat };
-    if (id === './aiTools') return { ...localRequire(id), createTools: () => ({ definitions: [], invoke }) };
+    if (id === '@/electron/ai/aiClient') return { streamChat };
+    if (id === '@/electron/ai/aiTools') return { ...localRequire(id), createTools: () => ({ definitions: [], invoke }) };
     return localRequire(id);
   }, mod);
   const write = vi.fn(() => ({ id: 'fixture', title: 'test' }));
@@ -152,7 +152,7 @@ it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行�
 
 describe('AI 上下文压缩', () => {
   it('默认窗口与前端一致，保留已配置的窗口和已知模型的预设', async () => {
-    const { AI_CONTEXT_DEFAULT_K, AI_CONTEXT_PRESETS } = await import('../../../src/constants.js');
+    const { AI_CONTEXT_DEFAULT_K, AI_CONTEXT_PRESETS } = await import('@/src/constants.js');
     const models = [
       { id: 'unknown' }, { id: 'other-unknown', contextTokens: null },
       { id: 'gpt-4o' }, { id: 'unknown-configured', contextTokens: 320000 },
@@ -198,7 +198,7 @@ describe('AI 上下文压缩', () => {
   });
 
   it.each(['stop', 'length', 'error'])('正式请求原样携带系统提示词（压缩结果 %s）', async (finishReason) => {
-    const filename = require.resolve('../../../electron/ai/aiManager');
+    const filename = require.resolve('@/electron/ai/aiManager');
     const localRequire = createRequire(filename);
     const mod = { exports: {} };
     const client = {
@@ -209,7 +209,7 @@ describe('AI 上下文压缩', () => {
       streamChat: vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' })),
     };
     compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-      (id) => id === './aiClient' ? client : localRequire(id), mod,
+      (id) => id === '@/electron/ai/aiClient' ? client : localRequire(id), mod,
     );
     const mgr = new mod.exports.AiManager({
       ssh: { execTarget: () => null },
@@ -250,7 +250,7 @@ describe('AI 上下文压缩', () => {
 });
 
 it('并行上传逐个结束，切回会话能看到最新状态，模型回包保持调用顺序', async () => {
-  const filename = require.resolve('../../../electron/ai/aiManager');
+  const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
   const moduleUnderTest = { exports: {} };
   const slow = Promise.withResolvers();
@@ -263,7 +263,7 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
     requests.push(messages);
     return requests.length === 1 ? { text: '', toolCalls: calls } : { text: 'Uploaded.', toolCalls: [] };
   } };
-  const tools = { ...require('../../../electron/ai/aiTools'), createTools: (ctx) => ({
+  const tools = { ...require('@/electron/ai/aiTools'), createTools: (ctx) => ({
     definitions: [],
     async invoke(call, start) {
       start();
@@ -273,7 +273,7 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
     },
   }) };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === './aiClient' ? client : id === './aiTools' ? tools : localRequire(id), moduleUnderTest,
+    (id) => id === '@/electron/ai/aiClient' ? client : id === '@/electron/ai/aiTools' ? tools : localRequire(id), moduleUnderTest,
   );
   const sessionId = 'ai-workspace';
   const manager = new moduleUnderTest.exports.AiManager({
@@ -304,7 +304,7 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
 });
 
 it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', async (failed) => {
-  const filename = require.resolve('../../../electron/ai/aiManager');
+  const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
   const mod = { exports: {} };
   const pending = Promise.withResolvers();
@@ -316,7 +316,7 @@ it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', asy
   const streamChat = vi.fn()
     .mockResolvedValueOnce({ text: '', toolCalls: calls })
     .mockResolvedValueOnce({ text: 'Done.', toolCalls: [] });
-  const toolModule = { ...require('../../../electron/ai/aiTools'), createTools: () => ({
+  const toolModule = { ...require('@/electron/ai/aiTools'), createTools: () => ({
     definitions: [],
     async invoke(call) {
       order.push(call.id);
@@ -328,7 +328,7 @@ it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', asy
     },
   }) };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === './aiClient' ? { streamChat } : id === './aiTools' ? toolModule : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/aiTools' ? toolModule : localRequire(id), mod,
   );
   const manager = new mod.exports.AiManager({
     ssh: { execTarget: () => null },
@@ -356,7 +356,7 @@ it('切换完全访问时放行默认规则等待中的文件读取', async () =
   const manager = new AiManager({ ssh: { execTarget: () => null }, send: (_, event) => events.push(event) });
   const conv = manager._conversation(sessionId);
   const ctx = { action: 'read', resource: '/opt/app/.env', readOnly: true };
-  const { evaluate } = require('../../../electron/ai/aiPermission');
+  const { evaluate } = require('@/electron/ai/aiPermission');
   conv.running = true;
   conv.turnSettings = { permission: 'auto' };
   const asked = manager._requestApproval(conv, {
@@ -434,20 +434,20 @@ it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立
 
 it('工作台会话每轮重新合并全局审批规则，并保留会话内「始终允许」追加的规则', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-rules-effect-'));
-  const filename = require.resolve('../../../electron/ai/aiManager');
+  const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
   const mod = { exports: {} };
   const seen = [];
   const streamChat = vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' }));
   const tools = {
-    ...require('../../../electron/ai/aiTools'),
+    ...require('@/electron/ai/aiTools'),
     createTools: (ctx) => {
       seen.push(ctx.settings.permissionRules.map((r) => ({ action: r.action, resource: r.resource, effect: r.effect })));
       return { definitions: [], invoke: vi.fn() };
     },
   };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === './aiClient' ? { streamChat } : id === './aiTools' ? tools : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/aiTools' ? tools : localRequire(id), mod,
   );
   let ai = {
     enabled: true,

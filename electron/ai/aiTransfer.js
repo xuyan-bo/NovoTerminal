@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { Writable } = require('stream');
-const { acquireChannel, channelOpened } = require('../ssh/exec');
+const { acquireChannel, channelOpened } = require('@/electron/ssh/exec');
 
 /** 单次列举返回的条目上限。列 /usr/lib 这种目录有上万项，全塞给模型会撑爆上下文。 */
 const LIST_DEFAULT_LIMIT = 200;

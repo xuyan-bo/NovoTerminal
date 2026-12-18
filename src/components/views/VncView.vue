@@ -53,10 +53,10 @@
 </template>
 
 <script>
-import { api, unwrap, refresh, findAsset, enabledMethods, store, connectionErrorMessage } from '../../store';
-import { t } from '../../i18n';
+import { api, unwrap, refresh, findAsset, enabledMethods, store, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
 import RFB from '@novnc/novnc';
-import createFullscreenMixin from '../session/fullscreen';
+import createFullscreenMixin from '@/src/components/session/fullscreen';
 
 /** 页签状态点：ended 与 idle 同样归为未连接的灰色。 */
 const DOT_STATE = { connecting: 'connecting', ready: 'ready', error: 'error' };
@@ -147,10 +147,6 @@ export default {
   },
   beforeUnmount() {
     this._disposed = true;
-    if (this._resizeObserver) {
-      this._resizeObserver.disconnect();
-      this._resizeObserver = null;
-    }
     this.disconnectNow(true);
   },
   methods: {
@@ -271,6 +267,10 @@ export default {
           if (this._cleanupClipboard) {
             this._cleanupClipboard();
             this._cleanupClipboard = null;
+          }
+          if (this._resizeObserver) {
+            this._resizeObserver.disconnect();
+            this._resizeObserver = null;
           }
           if (this.status !== 'ended' && this.status !== 'error') {
             this.status = 'ended';
@@ -486,9 +486,14 @@ export default {
         this._cleanupClipboard();
         this._cleanupClipboard = null;
       }
-      if (this._rfb) {
-        try { this._rfb.disconnect(); } catch (_) {}
-        this._rfb = null;
+      if (this._resizeObserver) {
+        this._resizeObserver.disconnect();
+        this._resizeObserver = null;
+      }
+      const rfb = this._rfb;
+      this._rfb = null;
+      if (rfb) {
+        try { rfb.disconnect(); } catch (_) {}
       }
       if (sid && api.vncDisconnect) {
         try {

@@ -29,7 +29,7 @@
 </template>
 
 <script>
-import SiteIcon from './SiteIcon.vue';
+import SiteIcon from '@/website/src/components/SiteIcon.vue';
 
 const ICONS = ['terminal', 'spark', 'chart', 'grid', 'key', 'tabs'];
 const MINI_ICONS = ['transfer', 'palette', 'log', 'archive', 'keyboard', 'refresh'];

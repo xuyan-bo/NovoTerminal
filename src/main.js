@@ -1,12 +1,12 @@
 import { createApp } from 'vue';
 import ElementPlus from 'element-plus';
 import 'element-plus/dist/index.css';
-import App from './App.vue';
-import SvgIcon from './components/common/SvgIcon.vue';
-import { ELEMENT_ICONS } from './lib/icons';
-import { refresh, store, api } from './store';
-import { t, applySettings } from './i18n';
-import './styles/main.css';
+import App from '@/src/App.vue';
+import SvgIcon from '@/src/components/common/SvgIcon.vue';
+import { ELEMENT_ICONS } from '@/src/lib/icons';
+import { refresh, store, api } from '@/src/store';
+import { t, applySettings } from '@/src/i18n';
+import '@/src/styles/main.css';
 
 /** Forward uncaught renderer errors to the main-process log sink (no-op in browser). */
 function forwardError(message, meta) {

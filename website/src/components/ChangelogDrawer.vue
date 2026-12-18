@@ -45,9 +45,9 @@
 </template>
 
 <script>
-import SiteIcon from './SiteIcon.vue';
-import { LINKS } from '../config.js';
-import { loadReleases } from '../releases.js';
+import SiteIcon from '@/website/src/components/SiteIcon.vue';
+import { LINKS } from '@/website/src/config.js';
+import { loadReleases } from '@/website/src/releases.js';
 
 const BODY_LIMIT = 720;
 

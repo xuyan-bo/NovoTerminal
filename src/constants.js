@@ -1,4 +1,4 @@
-import { getProtocol } from './protocols';
+import { getProtocol } from '@/src/protocols';
 
 // 资产类型（界面文案旧称「资产图标」）— win/mac/linux 是操作系统，router/nas/firewall 是操作系统那一维失效的设备类别
 const ASSET_SVG = {

@@ -1,6 +1,6 @@
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
-const { BaseAdapter } = require('./BaseAdapter');
+const { BaseAdapter } = require('@/electron/session/adapters/BaseAdapter');
 
 // 同 mstsc：裸 IPv6 要补方括号，端口只来自访问方式配置
 function targetSpec(host, port) {

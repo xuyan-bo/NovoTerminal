@@ -5,11 +5,11 @@
 const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, dialog } = require('electron');
-const { packBackup, unpackBackup, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = require('../store/backup');
-const { isPrivateKeyUsable } = require('../ssh/connection');
-const { verifySystemAuth } = require('../auth/systemAuth');
-const { CREDENTIAL_SECRET_MAX, cleanSettings } = require('../store/assetStore');
-const { applyProxy, systemProxyText, testProxy } = require('../proxy');
+const { packBackup, unpackBackup, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = require('@/electron/store/backup');
+const { isPrivateKeyUsable } = require('@/electron/ssh/connection');
+const { verifySystemAuth } = require('@/electron/auth/systemAuth');
+const { CREDENTIAL_SECRET_MAX, cleanSettings } = require('@/electron/store/assetStore');
+const { applyProxy, systemProxyText, testProxy } = require('@/electron/proxy');
 
 module.exports = function registerStoreIpc(ctx) {
   const {
@@ -282,8 +282,8 @@ module.exports = function registerStoreIpc(ctx) {
     const en = store.getSettings().lang === 'en';
     const r = await dialog.showOpenDialog(liveState.win, {
       properties: ['openFile'],
-      title: en ? 'Select file editor executable' : '选择文件编辑器可执行文件',
-      filters: [
+      title: en ? 'Select file editor' : '选择文件编辑器',
+      filters: process.platform === 'darwin' ? [] : [
         {
           name: en ? 'Programs' : '应用程序',
           extensions: process.platform === 'win32' ? ['exe', 'com'] : ['*'],

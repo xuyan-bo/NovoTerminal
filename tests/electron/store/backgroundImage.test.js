@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { prepareBackgroundUpload, MAX_BYTES } from '../../../electron/store/backgroundImage';
+import { prepareBackgroundUpload, MAX_BYTES } from '@/electron/store/backgroundImage';
 
 describe('prepareBackgroundUpload', () => {
   const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';

@@ -7,8 +7,8 @@ const path = require('path');
 const {
   app, BrowserWindow, clipboard, ipcMain, shell,
 } = require('electron');
-const { prepareBackgroundUpload } = require('../store/backgroundImage');
-const { verifySystemAuth } = require('../auth/systemAuth');
+const { prepareBackgroundUpload } = require('@/electron/store/backgroundImage');
+const { verifySystemAuth } = require('@/electron/auth/systemAuth');
 
 module.exports = function registerAppIpc(ctx) {
   const {
@@ -62,18 +62,20 @@ module.exports = function registerAppIpc(ctx) {
     }
     return true;
   }, true);
-  handle('clipboard:read-text', () => {
+  handle('clipboard:read-text', async () => {
     try {
-      return clipboard.readText() || '';
-    } catch (_) {
+      return (await clipboard.readText()) || '';
+    } catch (error) {
+      logger.warn('clipboard', 'clipboard text read failed', { code: error.code });
       return null;
     }
   }, true);
-  handle('clipboard:write-text', (text) => {
+  handle('clipboard:write-text', async (text) => {
     try {
-      clipboard.writeText(text == null ? '' : String(text));
+      await clipboard.writeText(text == null ? '' : String(text));
       return true;
-    } catch (_) {
+    } catch (error) {
+      logger.warn('clipboard', 'clipboard text write failed', { code: error.code });
       return false;
     }
   });

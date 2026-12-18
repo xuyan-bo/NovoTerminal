@@ -5,8 +5,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { LogStore } = require('../../../electron/logs/logStore');
-const { migrateSideData, validateDataMove } = require('../../../electron/store/dataMigration');
+const { LogStore } = require('@/electron/logs/logStore');
+const { migrateSideData, validateDataMove } = require('@/electron/store/dataMigration');
 let root;
 let fromDir;
 let toDir;
@@ -171,4 +171,27 @@ it('归档中途失败时保留源日志，并恢复已移走的目标日志', a
   expect(fs.readFileSync(path.join(destination, 'app.log'), 'utf8')).toContain('destination entry');
   expect(fs.readFileSync(path.join(destination, 'app.log.1'), 'utf8')).toContain('destination backup');
   expect(fs.readFileSync(path.join(fromDir, 'logs', 'app.log'), 'utf8')).toContain('old entry');
+});
+
+it('按单个文件的时间合并两个日志链，保留两个链中时间最新的记录', async () => {
+  const source = path.join(fromDir, 'logs');
+  const destination = path.join(toDir, 'logs');
+  fs.mkdirSync(destination, { recursive: true });
+  logStore.keepBackups = 1;
+  for (const [dir, name, day] of [
+    [source, 'app.log', 4], [source, 'app.log.1', 1],
+    [destination, 'app.log', 3], [destination, 'app.log.1', 2],
+  ]) {
+    const file = path.join(dir, name);
+    const date = new Date(2025, 0, day);
+    fs.writeFileSync(file, JSON.stringify({ message: String(day) }) + '\n');
+    fs.utimesSync(file, date, date);
+  }
+
+  const result = await migrateSideData({ fromDir, toDir, logStore });
+  expect(result.errors).toEqual([]);
+  expect(fs.readFileSync(path.join(destination, 'app.log.1'), 'utf8')).toContain('"message":"3"');
+  expect(fs.statSync(path.join(destination, 'app.log.1')).mtimeMs).toBe(new Date(2025, 0, 3).getTime());
+  expect(fs.readFileSync(path.join(source, 'app.log.1'), 'utf8')).toContain('"message":"1"');
+  expect(fs.readFileSync(path.join(result.logs.archiveDir, 'app.log'), 'utf8')).toContain('"message":"3"');
 });

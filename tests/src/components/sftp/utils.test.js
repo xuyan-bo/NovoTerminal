@@ -12,9 +12,9 @@ import {
   isTaskFinished,
   sortItems,
   fileIcon,
-} from '../../../../src/components/sftp/utils';
-import { t } from '../../../../src/i18n';
-import taskMethods from '../../../../src/components/sftp/taskMethods';
+} from '@/src/components/sftp/utils';
+import { t } from '@/src/i18n';
+import taskMethods from '@/src/components/sftp/taskMethods';
 
 describe('formatSize', () => {
   it('按量级切换单位', () => {

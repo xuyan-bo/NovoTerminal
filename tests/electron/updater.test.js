@@ -5,6 +5,32 @@ import os from 'node:os';
 import path from 'node:path';
 import Module from 'node:module';
 
+it('文本剪贴板等待 Electron 异步写入，并将拒绝报告为失败', async () => {
+  const require = Module.createRequire(import.meta.url);
+  const load = Module._load;
+  const pending = Promise.withResolvers();
+  const clipboard = { readText: vi.fn().mockRejectedValue(new Error('read failed')), writeText: vi.fn(() => pending.promise) };
+  let registerAppIpc;
+  try {
+    Module._load = function (name, parent, ...args) {
+      if (name === 'electron' && path.basename(parent?.filename || '') === 'app.js') return { clipboard, ipcMain: { on() {} } };
+      return load.call(this, name, parent, ...args);
+    };
+    registerAppIpc = require('@/electron/ipc/app');
+  } finally {
+    Module._load = load;
+    delete require.cache[require.resolve('@/electron/ipc/app')];
+  }
+  const handlers = new Map();
+  const logger = { warn: vi.fn() };
+  registerAppIpc({ handle: (channel, fn) => handlers.set(channel, fn), logger });
+  const writing = handlers.get('clipboard:write-text')('sample');
+  pending.reject(new Error('write failed'));
+  await expect(writing).resolves.toBe(false);
+  await expect(handlers.get('clipboard:read-text')()).resolves.toBeNull();
+  expect(logger.warn).toHaveBeenCalledTimes(2);
+});
+
 function loadUpdater(root, electron, spawn) {
   const load = Module._load;
   Module._load = function (name, parent, ...args) {
@@ -17,7 +43,7 @@ function loadUpdater(root, electron, spawn) {
   };
   try {
     const require = Module.createRequire(import.meta.url);
-    const filename = require.resolve('../../electron/updater');
+    const filename = require.resolve('@/electron/updater');
     delete require.cache[filename];
     return require(filename);
   } finally {
@@ -112,11 +138,11 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
     Module._load = function (name, parent, ...args) {
       if (path.basename(parent?.filename || '') === 'app.js') {
         if (name === 'electron') return { app: { getVersion: () => '1.0.0' }, ipcMain: { on() {} } };
-        if (name === '../auth/systemAuth') return {};
+        if (name === '@/electron/auth/systemAuth') return {};
       }
       return load.call(this, name, parent, ...args);
     };
-    registerAppIpc = require('../../electron/ipc/app');
+    registerAppIpc = require('@/electron/ipc/app');
   } finally {
     Module._load = load;
   }
@@ -146,4 +172,24 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
   expect(updater.downloadInstaller).toHaveBeenCalledExactlyOnceWith(asset, '2.0.0');
   await handlers.get('update:install')({}, '2.0.0');
   expect(updater.install).toHaveBeenCalledExactlyOnceWith('2.0.0');
+});
+
+it('同一版本的并发下载共享一个请求和安装包', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-updater-shared-'));
+  const fetch = vi.fn(async () => new Response('installer'));
+  const openPath = vi.fn(async () => '');
+  try {
+    const updater = loadUpdater(dir, { net: { fetch }, shell: { openPath } });
+    const asset = { name: 'setup.exe', url: 'mock:installer' };
+    updater.selectVersion('2.0.0');
+    const first = updater.downloadInstaller(asset, '2.0.0');
+    const second = updater.downloadInstaller(asset, '2.0.0');
+    expect(first).toBe(second);
+    await Promise.all([first, second]);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fs.readdirSync(path.join(dir, 'novoterminal-update'))).toHaveLength(1);
+    expect(openPath.mock.calls.length).toBeLessThanOrEqual(1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

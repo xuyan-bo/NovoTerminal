@@ -11,7 +11,7 @@ const { BrowserWindow, clipboard, dialog } = require('electron');
 module.exports = function registerSftpIpc(ctx) {
   const {
     handle, logger, store, sftpManager, editManager, sshRequestContext, resolveAuthForWindow,
-    deliverSftpSession, resolveSftpInitialPath, readWinClipboardFiles, recordRecent, liveState,
+    deliverSftpSession, resolveSftpInitialPath, recordRecent, liveState,
     loadIndexWithRetry, mainWinSize, sizedTo, isDev, sftpWindow, sftpCloseGuard,
     sftpPendingSessions, SFTP_WIN, SSH_AUTH_RETRY,
   } = ctx;
@@ -279,58 +279,33 @@ module.exports = function registerSftpIpc(ctx) {
     if (editManager) editManager.closeConn(connId);
     return sftpManager.closeSession(connId);
   }, true);
-  handle('sftp:clipboard-files', async (sender, fullList) => {
-    const out = [];
-    const pushFile = (p) => {
-      if (!p) return;
-      const s = String(p).trim();
-      if (!s || out.includes(s)) return;
-      try {
-        if (fs.existsSync(s)) out.push(s);
-      } catch (_) {}
-    };
-    // macOS Finder and Linux file managers publish file URLs rather than the Windows HDROP formats
-    if (process.platform === 'darwin') {
-      try {
-        const bm = clipboard.readBookmark();
-        if (bm && bm.data) pushFile(fileURLToPath(bm.data));
-      } catch (_) {}
-      if (!out.length) {
+  handle('sftp:clipboard-files', async () => {
+    const files = new Set();
+    function collect(text, allowLocalPaths = false) {
+      for (const line of text.split(/\r?\n/)) {
         try {
-          const txt = clipboard.readText();
-          if (txt && txt.trim().indexOf('file://') === 0) pushFile(fileURLToPath(txt.trim()));
-        } catch (_) {}
-      }
-    } else if (process.platform === 'linux') {
-      try {
-        const uri = clipboard.readText('text/uri-list') || clipboard.readText();
-        String(uri || '').split(/\r?\n/).forEach((line) => {
-          const s = line.trim();
-          if (s.indexOf('file://') === 0) {
-            try {
-              pushFile(fileURLToPath(s));
-            } catch (_) {}
-          } else if (s.charAt(0) === '/') pushFile(s);
-        });
-      } catch (_) {}
-    }
-    if (process.platform === 'win32') {
-      // Only the real paste pays for the shell round trip; the menu just needs a yes/no.
-      if (fullList) (await readWinClipboardFiles()).forEach(pushFile);
-      if (!out.length) {
-        try {
-          const w = clipboard.readBuffer('FileNameW');
-          if (w && w.length >= 2) pushFile(w.toString('ucs2').replace(/\0.*$/, '').trim());
-        } catch (_) {}
-      }
-      if (!out.length) {
-        try {
-          const a = clipboard.readBuffer('FileName');
-          if (a && a.length >= 1) pushFile(a.toString('utf8').replace(/\0.*$/, '').trim());
+          const url = line.trim();
+          const file = /^file:\/\//i.test(url) ? fileURLToPath(url)
+            : allowLocalPaths && line.startsWith('/') ? line : '';
+          if (file && fs.existsSync(file)) files.add(file);
         } catch (_) {}
       }
     }
-    return out;
+
+    try {
+      const fileType = 'text/uri-list';
+      const items = await clipboard.read();
+      for (const item of items) {
+        if (item.types.includes(fileType)) collect(await (await item.getType(fileType)).text());
+      }
+      if (!files.size && process.platform !== 'win32') {
+        collect(await clipboard.readText(), process.platform === 'linux');
+      }
+    } catch (error) {
+      logger.warn('sftp', 'clipboard file list failed', { code: error.code });
+      throw error;
+    }
+    return [...files];
   }, true);
   handle('sftp:pick-local-dir', (sender) => {
     const en = store.getSettings().lang === 'en';

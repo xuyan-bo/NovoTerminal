@@ -4,7 +4,7 @@
  * API Key 只在进程内使用，任何返回值都不带 key 之外的派生副本，也不得进日志。
  */
 
-const { normalizeRules } = require('./aiPermission');
+const { normalizeRules } = require('@/electron/ai/aiPermission');
 
 const AI_DEFAULTS = Object.freeze({
   enabled: true,

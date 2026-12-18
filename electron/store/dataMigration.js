@@ -21,6 +21,10 @@ function physicalPath(dir) {
   }
 }
 
+function sameDataDirectory(a, b) {
+  return path.relative(physicalPath(a), physicalPath(b)) === '';
+}
+
 function containsPath(parent, candidate) {
   const rel = path.relative(parent, candidate);
   return !rel || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
@@ -87,7 +91,7 @@ async function publishCopy(staged, dst) {
 }
 
 /** 在目标盘暂存并校验，发布时独占最终路径。应用随后写入的文件不参与校验或清理。 */
-async function copyVerified(src, dst) {
+async function copyVerified(src, dst, preserveTimes = false) {
   const dir = path.dirname(dst);
   await fsp.mkdir(dir, { recursive: true });
   const stage = await fsp.mkdtemp(path.join(dir, '.migration-'));
@@ -97,6 +101,7 @@ async function copyVerified(src, dst) {
     await fsp.copyFile(src, temp, fs.constants.COPYFILE_EXCL);
     const [after, staged] = await Promise.all([fsp.stat(src), fsp.stat(temp)]);
     if (!sameFile(before, after) || before.size !== staged.size) return null;
+    if (preserveTimes) await fsp.utimes(temp, before.atime, before.mtime);
     await publishCopy(temp, dst);
     return before;
   } finally {
@@ -203,7 +208,7 @@ async function moveLogs(srcDir, dstDir, window, errors) {
       const from = src[i];
       const name = i === 0 ? 'app.log' : 'app.log.' + i;
       try {
-        const copied = await copyVerified(from, path.join(dstDir, name));
+        const copied = await copyVerified(from, path.join(dstDir, name), true);
         if (!copied) {
           errors.push({ file: path.basename(from), reason: 'size-mismatch' });
           continue;
@@ -221,8 +226,10 @@ async function moveLogs(srcDir, dstDir, window, errors) {
   }
 
   stat.merged = true;
-  const srcFirst = mtimeOf(src[0]) > mtimeOf(dst[0]);
-  const entries = (srcFirst ? src : dst).concat(srcFirst ? dst : src);
+  const entries = dst.concat(src)
+    .map((file) => ({ file, mtime: mtimeOf(file) }))
+    .sort((a, b) => b.mtime - a.mtime)
+    .map(({ file }) => file);
   const keep = entries.slice(0, window);
   stat.dropped = entries.length - keep.length;
 
@@ -239,7 +246,7 @@ async function moveLogs(srcDir, dstDir, window, errors) {
     errors.push({ file: dstDir, reason: e.message });
     for (const [file, archivePath] of archived) {
       try {
-        if (!(await copyVerified(archivePath, file))) {
+        if (!(await copyVerified(archivePath, file, true))) {
           errors.push({ file: archivePath, reason: 'size-mismatch' });
         }
       } catch (error) {
@@ -253,7 +260,7 @@ async function moveLogs(srcDir, dstDir, window, errors) {
     const original = archived.get(file) || file;
     const name = index === 0 ? 'app.log' : 'app.log.' + index;
     try {
-      const copied = await copyVerified(original, path.join(dstDir, name));
+      const copied = await copyVerified(original, path.join(dstDir, name), true);
       if (!copied) {
         errors.push({ file: original, reason: 'size-mismatch' });
         continue;
@@ -302,4 +309,4 @@ async function migrateSideData({ fromDir, toDir, logStore }) {
   return result;
 }
 
-module.exports = { migrateSideData, validateDataMove };
+module.exports = { migrateSideData, sameDataDirectory, validateDataMove };

@@ -13,10 +13,10 @@ const {
   stageTexts: stageAiTexts,
   readMany: readAiAttachments,
   removeMany: removeAiAttachments,
-} = require('../ai/aiAttachments');
-const { testConnection, listModels } = require('../ai/aiClient');
-const { normalize: normalizeAi } = require('../ai/aiSettings');
-const { searchWeb } = require('../ai/webSearch');
+} = require('@/electron/ai/aiAttachments');
+const { testConnection, listModels } = require('@/electron/ai/aiClient');
+const { normalize: normalizeAi } = require('@/electron/ai/aiSettings');
+const { searchWeb } = require('@/electron/ai/webSearch');
 
 module.exports = function registerAiIpc(ctx) {
   const {

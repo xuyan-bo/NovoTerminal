@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { api } from '../../../../src/store';
-import SftpPage from '../../../../src/components/views/SftpPage.vue';
+import { api } from '@/src/store';
+import SftpPage from '@/src/components/views/SftpPage.vue';
 
-vi.mock('../../../../src/store', () => ({
+vi.mock('@/src/store', () => ({
   api: {
     sftpLocalUnlink: vi.fn(), sftpUnlink: vi.fn(), sftpPickLocalDir: vi.fn(),
     sftpList: vi.fn(), sftpOpen: vi.fn(),

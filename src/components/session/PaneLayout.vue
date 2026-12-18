@@ -62,7 +62,7 @@
 
 <script>
 import { defineAsyncComponent } from 'vue';
-import TabBar from '../panels/TabBar.vue';
+import TabBar from '@/src/components/panels/TabBar.vue';
 import {
   store,
   tabDrag,
@@ -80,12 +80,12 @@ import {
   layoutRegionTabs,
   reportRegionOrder,
   hostedInGroup,
-} from '../../store';
-import { t } from '../../i18n';
-import { TAB_DRAG_TYPE } from '../../constants';
-import { getProtocol } from '../../protocols';
+} from '@/src/store';
+import { t } from '@/src/i18n';
+import { TAB_DRAG_TYPE } from '@/src/constants';
+import { getProtocol } from '@/src/protocols';
 
-const HOME_VIEW = defineAsyncComponent(() => import('../views/HomeView.vue'));
+const HOME_VIEW = defineAsyncComponent(() => import('@/src/components/views/HomeView.vue'));
 
 /** Preview size of the detached-window outline shown while a tab is dragged out. */
 const GHOST_W = 320;

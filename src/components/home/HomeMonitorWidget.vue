@@ -81,8 +81,8 @@ import * as echarts from 'echarts/core';
 import { LineChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
-import { dashboard, store, unwrap, api, findAsset, monitoredAssets } from '../../store';
-import { t } from '../../i18n';
+import { dashboard, store, unwrap, api, findAsset, monitoredAssets } from '@/src/store';
+import { t } from '@/src/i18n';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 

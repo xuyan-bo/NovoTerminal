@@ -1178,6 +1178,7 @@ export default {
   'err.LOCAL_LIST': 'Failed to read the local folder',
   'err.LOCAL_PATH': 'Invalid local path',
   'err.LOCAL_WRITE': 'Cannot write local file',
+  'err.SFTP_STAT': 'Cannot check the remote file',
   'err.LOCAL_READ': 'Cannot read local file (possibly locked by the system)',
   'err.EISDIR': 'That path is a folder — use folder transfer',
   'err.SSH_OWNER': 'This window is not allowed to perform this operation',

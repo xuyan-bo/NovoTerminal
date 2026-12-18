@@ -18,7 +18,7 @@
       ref="form"
       :model="form"
       :rules="rules"
-      :disabled="isView"
+      :disabled="isView || saving"
       label-width="100px"
       style="margin-bottom:8px"
       @submit.prevent
@@ -144,12 +144,12 @@ import {
   findAsset,
   openMethodAdvanced,
   openMethodAuth,
-} from '../../store';
-import { ASSET_ICONS, assetIcon } from '../../constants';
-import { getProtocol } from '../../protocols';
-import { cascaderOptions, folderIdPath } from '../../lib/assetTree';
-import { t } from '../../i18n';
-import MethodConfig from '../common/MethodConfig.vue';
+} from '@/src/store';
+import { ASSET_ICONS, assetIcon } from '@/src/constants';
+import { getProtocol } from '@/src/protocols';
+import { cascaderOptions, folderIdPath } from '@/src/lib/assetTree';
+import { t } from '@/src/i18n';
+import MethodConfig from '@/src/components/common/MethodConfig.vue';
 
 // 主机字段只收主机名、IPv4 与 IPv6，端口一律来自各访问方式的端口框
 const HOSTNAME_RE =
@@ -393,7 +393,10 @@ export default {
   watch: {
     visible(v) {
       if (v) this.load();
-      else this.passVisible = false;
+      else {
+        this.passVisible = false;
+        this.authChecking = false;
+      }
     },
     methodAdvancedResult(r) {
       if (!r || !this.visible) return;
@@ -483,18 +486,22 @@ export default {
         this.$message.error(t('auth.needElectron'));
         return;
       }
+      const form = this.form;
+      const dialog = store.assetDialog;
+      const current = () => this.visible && this.form === form && store.assetDialog === dialog;
       this.authChecking = true;
       try {
         const r = unwrap(await api.verifySystemAuth(t('auth.viewPassReason')));
+        if (!current()) return;
         if (r && r.ok) {
           this.passVisible = true;
         } else {
           this.$message.error(this.authMessage(r));
         }
       } catch (e) {
-        this.$message.error(this.authMessage(e));
+        if (current()) this.$message.error(this.authMessage(e));
       } finally {
-        this.authChecking = false;
+        if (current()) this.authChecking = false;
       }
     },
     authMessage(r) {
@@ -511,6 +518,7 @@ export default {
     },
     async load() {
       this.passVisible = false;
+      this.authChecking = false;
       const editId = store.assetDialog.editId;
       const cloneId = store.assetDialog.cloneId;
       const viewId = store.assetDialog.viewId;
@@ -646,48 +654,46 @@ export default {
       const coded = code ? t('err.' + code) : '';
       return coded !== 'err.' + code ? coded : (detail || t('asset.testFail'));
     },
-    save() {
-      if (this.isView) return;
-      this.$refs.form.validate(async (valid) => {
-        if (!valid) return;
-        this.saving = true;
-        try {
-          const methods = {};
-          Object.keys(this.draft).forEach((id) => {
-            const row = this.draft[id];
-            const draftAdv = row.advanced;
-            methods[id] = {
-              port: row.port,
-              advanced: draftAdv && Object.keys(draftAdv).length ? { ...draftAdv } : undefined,
-              auth: row.auth ? { ...row.auth } : undefined,
-            };
-          });
-          // 浅拷贝只脱离第一层：advanced 里的 SSH 配色（含嵌套对象与 ansi 数组）仍是响应式 Proxy，
-          // 原样过 IPC 会报 "An object could not be cloned."，整份载荷统一转纯数据
-          const payload = toPlain({
-            name: this.form.name.trim(),
-            icon: this.form.icon,
-            host: normalizeHost(this.form.host),
-            auth: { ...this.form.auth },
-            note: this.form.note,
-            aiAccess: this.form.aiAccess,
-            methods,
-            gid: this.form.gid,
-          });
-          if (this.isEdit) {
-            await updateAsset(store.assetDialog.editId, payload);
-            this.$message.success(t('msg.assetUpdated'));
-          } else {
-            await createAsset(payload.gid, payload);
-            this.$message.success(t('msg.assetCreated'));
-          }
-          this.visible = false;
-        } catch (e) {
-          this.$message.error(connectionErrorMessage(e));
-        } finally {
-          this.saving = false;
-        }
-      });
+    async save() {
+      if (this.isView || this.saving) return;
+      const dialog = store.assetDialog;
+      const form = this.form;
+      const current = () => this.visible && store.assetDialog === dialog && this.form === form;
+      this.saving = true;
+      try {
+        const valid = await this.$refs.form.validate().catch(() => false);
+        if (!valid || !current()) return;
+        const methods = {};
+        Object.keys(this.draft).forEach((id) => {
+          const row = this.draft[id];
+          const draftAdv = row.advanced;
+          methods[id] = {
+            port: row.port,
+            advanced: draftAdv && Object.keys(draftAdv).length ? { ...draftAdv } : undefined,
+            auth: row.auth ? { ...row.auth } : undefined,
+          };
+        });
+        // 浅拷贝只脱离第一层：advanced 里的 SSH 配色（含嵌套对象与 ansi 数组）仍是响应式 Proxy，
+        // 原样过 IPC 会报 "An object could not be cloned."，整份载荷统一转纯数据
+        const payload = toPlain({
+          name: form.name.trim(),
+          icon: form.icon,
+          host: normalizeHost(form.host),
+          auth: { ...form.auth },
+          note: form.note,
+          aiAccess: form.aiAccess,
+          methods,
+          gid: form.gid,
+        });
+        if (dialog.editId) await updateAsset(dialog.editId, payload);
+        else await createAsset(payload.gid, payload);
+        this.$message.success(t(dialog.editId ? 'msg.assetUpdated' : 'msg.assetCreated'));
+        if (current()) this.visible = false;
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.saving = false;
+      }
     },
   },
 };

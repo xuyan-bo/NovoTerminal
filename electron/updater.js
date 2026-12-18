@@ -24,6 +24,7 @@ const UPDATE_DIR = path.join(os.tmpdir(), 'novoterminal-update');
 let send = () => {};
 let logger = null;
 const pendingInstallers = new Map();
+const downloads = new Map();
 let selectedVersion = '';
 let installing;
 
@@ -108,7 +109,7 @@ async function downloadFile(url, dest, expectedSize, onProgress) {
  * macOS 直接打开 dmg 交给用户拖拽；Windows / Linux 只落盘并进入「待安装」，
  * 由用户点「重启并安装」后再启动安装器，避免下载完突然退出。
  */
-async function downloadInstaller(asset, version) {
+async function runDownload(asset, version) {
   if (!asset || !asset.url) {
     throw Object.assign(new Error('no installer asset'), { code: 'UPDATE_UNAVAILABLE' });
   }
@@ -125,6 +126,13 @@ async function downloadInstaller(asset, version) {
     await downloadFile(asset.url, dest, expectedSize, (percent, transferred, total) => {
       emit({ type: 'progress', version, percent, transferred, total, bytesPerSecond: 0 });
     });
+    if (version !== selectedVersion) {
+      throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
+    }
+    if (process.platform === 'darwin') {
+      const openError = await shell.openPath(dest);
+      if (openError) throw new Error(openError);
+    }
   } catch (error) {
     logger && logger.error('update', 'installer download failed', { code: error.code, message: error.message });
     await fsp.rm(downloadDir, { recursive: true, force: true }).catch(() => {});
@@ -133,17 +141,24 @@ async function downloadInstaller(asset, version) {
   logger && logger.info('update', 'installer downloaded', { version, file: dest, source: asset.url });
 
   if (process.platform === 'darwin') {
-    if (version !== selectedVersion) {
-      throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
-    }
-    const openError = await shell.openPath(dest);
-    if (openError) throw new Error(openError);
     emit({ type: 'dmg-ready', version, file: dest });
     return { file: dest, version, state: 'dmg-ready' };
   }
   pendingInstallers.set(version, dest);
   emit({ type: 'downloaded', version });
   return { file: dest, version, state: 'downloaded' };
+}
+
+function downloadInstaller(asset, version) {
+  if (version !== selectedVersion) {
+    return Promise.reject(Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' }));
+  }
+  let download = downloads.get(version);
+  if (!download) {
+    download = runDownload(asset, version).finally(() => downloads.delete(version));
+    downloads.set(version, download);
+  }
+  return download;
 }
 
 async function startInstaller(command, args, file) {

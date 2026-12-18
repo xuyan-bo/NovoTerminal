@@ -24,8 +24,8 @@ Module._load = function (request) {
 afterAll(() => { Module._load = origLoad; });
 
 const loadModules = async () => ({
-  backup: await import('../../../electron/store/backup'),
-  assetStore: await import('../../../electron/store/assetStore'),
+  backup: await import('@/electron/store/backup'),
+  assetStore: await import('@/electron/store/assetStore'),
 });
 
 async function makeStore(AssetStore) {
@@ -64,6 +64,39 @@ describe('备份包加解密封装', () => {
     expect(names).toContain('assets.json');
     expect(names).toContain('credentials.json');
     expect(entries.find((e) => e.name === 'credentials.json').data.toString()).toContain('s3cret');
+  });
+
+  it('AI 会话备份恢复草稿附件的内容与元数据，跳过未引用的临时附件', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const from = store.dataDir();
+    const id = 'a'.repeat(32);
+    const unreferenced = 'b'.repeat(32);
+    const sessions = path.join(from, 'ai-sessions', 'workspace--ai');
+    const uploads = path.join(from, 'ai-uploads');
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.mkdirSync(uploads, { recursive: true });
+    fs.writeFileSync(path.join(sessions, 'session.json'), JSON.stringify({ id: 'record', draftAttachmentIds: [id] }));
+    for (const attachment of [id, unreferenced]) {
+      const storedName = attachment + '-draft.txt';
+      fs.writeFileSync(path.join(uploads, attachment + '.json'), JSON.stringify({ storedName, draftOwner: 'record' }));
+      fs.writeFileSync(path.join(uploads, storedName), 'fixture attachment');
+    }
+    const password = 'fixture-password';
+    const data = backup.packBackup({ store, include: ['ai'], password });
+    const { entries } = backup.unpackBackup({ data, password });
+    expect(entries.filter(({ name }) => name.startsWith('ai-uploads/')).map(({ name }) => name)).toEqual([
+      `ai-uploads/${id}.json`, `ai-uploads/${id}-draft.txt`,
+    ]);
+    const target = path.join(tmp, 'restore');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'novoterminal.json'), '{}');
+    await store.setCustomPath(target);
+    await expect(backup.restoreBackup({ store, entries })).resolves.toMatchObject({ aiSessions: 1 });
+    expect(fs.readFileSync(path.join(target, 'ai-uploads', id + '-draft.txt'), 'utf8')).toBe('fixture attachment');
+    expect(JSON.parse(fs.readFileSync(path.join(target, 'ai-uploads', id + '.json'), 'utf8')).draftOwner).toBe('record');
+    expect(JSON.parse(fs.readFileSync(path.join(target, 'ai-sessions', 'workspace--ai', 'session.json'), 'utf8')))
+      .toMatchObject({ draftAttachmentIds: [id] });
   });
 
   it('排队还原期间切库时拒绝导入，两个库都不会收到备份内容', async () => {
@@ -113,13 +146,13 @@ describe('备份包加解密封装', () => {
     const load = Module._load;
     const applyProxy = vi.fn(async () => {});
     Module._load = function (request) {
-      if (request === '../auth/systemAuth') return { verifySystemAuth: async () => ({ ok: true }) };
-      if (request === '../proxy') return { applyProxy };
+      if (request === '@/electron/auth/systemAuth') return { verifySystemAuth: async () => ({ ok: true }) };
+      if (request === '@/electron/proxy') return { applyProxy };
       return load.apply(this, arguments);
     };
     let registerStoreIpc;
     try {
-      registerStoreIpc = Module.createRequire(import.meta.url)('../../../electron/ipc/store');
+      registerStoreIpc = Module.createRequire(import.meta.url)('@/electron/ipc/store');
     } finally {
       Module._load = load;
     }
@@ -248,6 +281,10 @@ describe('备份包加解密封装', () => {
     fs.mkdirSync(dir, { recursive: true });
     const target = path.join(dir, 'old.json');
     fs.writeFileSync(target, 'old');
+    const id = 'c'.repeat(32);
+    const uploads = path.join(store.dataDir(), 'ai-uploads');
+    fs.mkdirSync(uploads);
+    fs.writeFileSync(path.join(uploads, id + '.bin'), 'original attachment');
     const originalPersist = store.persist;
     store.persist = async () => { throw Object.assign(new Error('simulated write failure'), { code: 'EIO' }); };
 
@@ -255,11 +292,15 @@ describe('备份包加解密封装', () => {
       { name: 'settings.json', data: Buffer.from('{"lang":"zh"}') },
       { name: 'ai-sessions/a-test--ssh/old.json', data: Buffer.from('new') },
       { name: 'ai-sessions/a-test--ssh/new.json', data: Buffer.from('new') },
+      { name: `ai-uploads/${id}.json`, data: Buffer.from('{}') },
+      { name: `ai-uploads/${id}.bin`, data: Buffer.from('new attachment') },
     ] })).rejects.toThrow('simulated write failure');
 
     store.persist = originalPersist;
     expect(fs.readFileSync(target, 'utf8')).toBe('old');
     expect(fs.existsSync(path.join(dir, 'new.json'))).toBe(false);
+    expect(fs.existsSync(path.join(uploads, id + '.json'))).toBe(false);
+    expect(fs.readFileSync(path.join(uploads, id + '.bin'), 'utf8')).toBe('original attachment');
     expect(store.getSettings().lang).toBe('en');
     const fresh = new assetStore.AssetStore();
     await fresh.init();

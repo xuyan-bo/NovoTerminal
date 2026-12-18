@@ -152,14 +152,14 @@
 </template>
 
 <script>
-import { store } from '../../../store';
-import { t } from '../../../i18n';
+import { store } from '@/src/store';
+import { t } from '@/src/i18n';
 import {
   AI_DEFAULT_PERMISSION_RULES,
   AI_RULE_ACTIONS,
   AI_RULE_EFFECTS,
   AI_RULE_MAX,
-} from '../../../constants';
+} from '@/src/constants';
 
 /** 与 electron/ai/aiPermission.js 的 RESOURCE_MAX 一致，主进程保存时同样按此截断。 */
 const RESOURCE_MAX = 300;

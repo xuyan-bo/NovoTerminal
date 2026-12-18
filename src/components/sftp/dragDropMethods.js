@@ -1,6 +1,6 @@
-import { api, unwrap, connectionErrorMessage } from '../../store';
-import { t } from '../../i18n';
-import { joinRemote, localPathOf, isAbsLocalPath } from './utils';
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { joinRemote, localBaseName, localPathOf, isAbsLocalPath } from '@/src/components/sftp/utils';
 
 export default {
   /* ========== drag & drop — restore first-working panel+list zones ========== */
@@ -222,7 +222,7 @@ export default {
       seen[p] = 1;
       out.push({
         side: 'external',
-        name: name || String(p).split(/[\\/]/).pop(),
+        name: name || localBaseName(p),
         isDir: false,
         path: p,
       });
@@ -301,15 +301,13 @@ export default {
     const dest =
       rowPath || (zoneSide === 'remote' ? s.remotePath : this.localDropDir());
     if (zoneSide === 'remote') {
+      const connId = s.connId;
       for (const item of external) {
+        if (!s.alive || s.connId !== connId) return;
         try {
-          let isDir = !!item.isDir;
-          if (api.sftpLocalExists) {
-            try {
-              const st = unwrap(await api.sftpLocalExists(item.path));
-              if (st && st.exists) isDir = !!st.isDir;
-            } catch (_) {}
-          }
+          const stat = api.sftpLocalExists ? unwrap(await api.sftpLocalExists(item.path)) : null;
+          if (!s.alive || s.connId !== connId) return;
+          const isDir = stat?.exists ? stat.isDir : item.isDir;
           if (isDir) {
             await this.transferFolderUpload(s, item.path, dest);
           } else {

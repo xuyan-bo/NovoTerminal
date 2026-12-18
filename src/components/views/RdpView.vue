@@ -56,8 +56,8 @@
 
 <script>
 import { markRaw } from 'vue';
-import { connectionErrorMessage, api, unwrap, refresh, findAsset, enabledMethods, store } from '../../store';
-import { t } from '../../i18n';
+import { connectionErrorMessage, api, unwrap, refresh, findAsset, enabledMethods, store } from '@/src/store';
+import { t } from '@/src/i18n';
 import init, {
   SessionBuilder,
   DesktopSize,
@@ -66,7 +66,7 @@ import init, {
   ClipboardData,
   Extension,
 } from 'ironrdp-wasm';
-import createFullscreenMixin from '../session/fullscreen';
+import createFullscreenMixin from '@/src/components/session/fullscreen';
 
 // keyboard `e.code` → IronRDP scancode (set-top boxes style scancodes), ported
 // from the ironrdp-wasm example.
@@ -236,10 +236,6 @@ export default {
   },
   beforeUnmount() {
     this._disposed = true;
-    if (this._resizeObserver) {
-      this._resizeObserver.disconnect();
-      this._resizeObserver = null;
-    }
     this.disconnectNow(true);
   },
   methods: {
@@ -449,9 +445,11 @@ export default {
             if (this._closing) return;
             console.error('[rdp] session.run error:', e);
             if (this.session === session) {
-              this.session = null;
-              this._stopClipPoll();
-              this._clearScreen();
+              api.logWrite?.({
+                level: 'warn', source: 'rdp', message: 'rdp session runtime failed',
+                meta: { sessionId: r.sessionId, code: 'RDP_RUNTIME' },
+              })?.catch(() => {});
+              this.disconnectNow(true);
               this.status = 'error';
               this.statusDetail = this.authErrorText(e);
               this.retryAuth();
@@ -598,7 +596,7 @@ export default {
     },
 
     // Remote → local clipboard.
-    _onRemoteClipboard(cbData) {
+    async _onRemoteClipboard(cbData) {
       const session = this.session;
       if (!session || !this._clipboardEnabled || !this._canClipboard()) return;
       try {
@@ -613,9 +611,8 @@ export default {
         }
         if (text) {
           const normalized = text.replace(/\r\n/g, '\n');
-          api.clipboardWriteText(normalized).catch(() => {});
-          // Mark as seen so the local→remote poll does not push it straight back.
-          this._lastClipText = normalized;
+          const written = unwrap(await api.clipboardWriteText(normalized));
+          if (written && this.session === session) this._lastClipText = normalized;
         }
       } catch (_) {}
     },
@@ -624,18 +621,28 @@ export default {
     async _syncLocalToRemote(force = true) {
       const session = this.session;
       const version = this._connectVersion;
-      if (!session || !this._clipboardEnabled || !this._canClipboard()) return;
-      try {
-        const text = await api.clipboardReadText();
-        if (this.session !== session || this._connectVersion !== version
-          || !this._clipboardEnabled || !this._canClipboard()) return;
-        const cur = typeof text === 'string' ? text : '';
-        if (!force && (!cur || cur === this._lastClipText)) return;
+      const active = () => this.session === session && this._connectVersion === version
+        && this._clipboardEnabled && this._canClipboard();
+      if (!session || !active()) return;
+      if (this._clipSync) {
+        if (force) {
+          await this._clipSync;
+          if (active()) return this._syncLocalToRemote(true);
+        }
+        return;
+      }
+      const pending = (async () => {
+        const text = unwrap(await api.clipboardReadText());
+        if (!active() || typeof text !== 'string' || (!force && text === this._lastClipText)) return;
         const data = new ClipboardData();
-        if (cur) data.addText('text/plain', cur);
-        this._lastClipText = cur;
+        data.addText('text/plain', text);
         await session.onClipboardPaste(data);
-      } catch (_) {}
+        if (active()) this._lastClipText = text;
+      })();
+      this._clipSync = pending.catch(() => {});
+      const sync = this._clipSync;
+      await sync;
+      if (this._clipSync === sync) this._clipSync = null;
     },
 
     // Poll the local clipboard and push changes into the remote session.
@@ -649,6 +656,7 @@ export default {
     },
 
     _stopClipPoll() {
+      this._clipSync = null;
       if (this._clipPollTimer) {
         clearInterval(this._clipPollTimer);
         this._clipPollTimer = null;
@@ -670,10 +678,7 @@ export default {
     cleanupSession(session) {
       if (this.session === session) {
         this.session = null;
-        if (this._disposeInput) this._disposeInput();
-        // 会话自己结束时也要停掉剪贴板轮询，不能留到页签销毁
-        this._stopClipPoll();
-        this._clearScreen();
+        this.disconnectNow(true);
         // 代理的 ended 可能晚一步到，先按真实结束把状态翻过来
         if (this.status === 'connected') {
           this.status = 'ended';
@@ -739,6 +744,10 @@ export default {
         } catch (_) {}
       }
       if (this._disposeInput) this._disposeInput();
+      if (this._resizeObserver) {
+        this._resizeObserver.disconnect();
+        this._resizeObserver = null;
+      }
       this._stopClipPoll();
       this._clearScreen();
       if (sid && api.rdpDisconnect) {

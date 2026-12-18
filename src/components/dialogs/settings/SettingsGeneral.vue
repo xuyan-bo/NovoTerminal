@@ -105,9 +105,9 @@
 </template>
 
 <script>
-import { api, unwrap } from '../../../store';
-import { t } from '../../../i18n';
-import { LOG_TOTAL_MIN_MB, LOG_TOTAL_MAX_MB } from '../../../constants';
+import { api, unwrap } from '@/src/store';
+import { t } from '@/src/i18n';
+import { LOG_TOTAL_MIN_MB, LOG_TOTAL_MAX_MB } from '@/src/constants';
 
 const PROXY_REFRESH_MS = 5000;
 
@@ -195,8 +195,8 @@ export default {
       this.testing = true;
       try {
         const r = unwrap(await api.proxyTest(this.network));
-        if (r && r.ok) this.$message.success(t('settings.proxyTestOk', { status: r.status }));
-        else this.$message.error(t('settings.proxyTestFail', { msg: (r && r.message) || r.code || '' }));
+        if (r?.ok && r.reachable) this.$message.success(t('settings.proxyTestOk', { status: r.status }));
+        else this.$message.error(t('settings.proxyTestFail', { msg: r?.message || r?.code || (r?.status ? `HTTP ${r.status}` : '') }));
       } catch (e) {
         this.$message.error(t('settings.proxyTestFail', { msg: e.message || '' }));
       } finally {

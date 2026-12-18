@@ -1,8 +1,8 @@
 const { isDeepStrictEqual } = require('node:util');
-const collectors = require('./monitor/collectors');
-const { PowerShellChannel } = require('./monitor/PowerShellChannel');
-const { exec, platformOf } = require('./exec');
-const { createSshConnection } = require('./connection');
+const collectors = require('@/electron/ssh/monitor/collectors');
+const { PowerShellChannel } = require('@/electron/ssh/monitor/PowerShellChannel');
+const { exec, platformOf } = require('@/electron/ssh/exec');
+const { createSshConnection } = require('@/electron/ssh/connection');
 
 const PROBE_TIMEOUT_MS = 6000;
 const POLL_TIMEOUT_MS = 8000;

@@ -396,8 +396,8 @@
 
 <script>
 import { shallowReactive } from 'vue';
-import { api, unwrap } from '../../../store';
-import { t } from '../../../i18n';
+import { api, unwrap } from '@/src/store';
+import { t } from '@/src/i18n';
 import {
   AI_PERMISSIONS,
   AI_DEFAULTS,
@@ -410,8 +410,8 @@ import {
   AI_CTX_IN_PRESETS,
   AI_CTX_OUT_PRESETS,
   AI_RULE_MAX,
-} from '../../../constants';
-import AiRulesDialog from './AiRulesDialog.vue';
+} from '@/src/constants';
+import AiRulesDialog from '@/src/components/dialogs/settings/AiRulesDialog.vue';
 
 /** 上下文窗口：界面按 k token 输入（1k = 1000 token），落盘仍是 token。 */
 const K_UNIT = 1000;

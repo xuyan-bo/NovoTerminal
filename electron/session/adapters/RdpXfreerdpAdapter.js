@@ -1,5 +1,5 @@
-const { FreeRdpAdapterBase } = require('./FreeRdpAdapterBase');
-const { tcpProbe } = require('../testers');
+const { FreeRdpAdapterBase } = require('@/electron/session/adapters/FreeRdpAdapterBase');
+const { tcpProbe } = require('@/electron/session/testers');
 
 // 常见安装位置：brew（Apple Silicon / Intel）、apt/dnf 系统路径；FreeRDP 3 的可执行文件叫 xfreerdp3。
 const XFREEERDP_CANDIDATES = [

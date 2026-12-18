@@ -226,16 +226,16 @@
 </template>
 
 <script>
-import { api, unwrap, store, connectionErrorMessage } from '../../../store';
-import { t } from '../../../i18n';
-import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset, findBgPreset } from '../../../lib/appearance';
+import { api, unwrap, store, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset, findBgPreset } from '@/src/lib/appearance';
 import {
   UI_FONTS,
   TERMINAL_THEMES,
   CUSTOM_THEME_DEFAULT,
   resolveSshTheme,
-} from '../../../constants';
-import TerminalThemeDialog from '../TerminalThemeDialog.vue';
+} from '@/src/constants';
+import TerminalThemeDialog from '@/src/components/dialogs/TerminalThemeDialog.vue';
 
 /** 把本地文件读成 data URL：字符串跨 contextBridge 传输比二进制稳定 */
 function readFileAsDataUrl(file) {

@@ -115,12 +115,12 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
-import { dashboard, monitoredAssets, saveDashboard } from '../../store';
-import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
-import { DASH_WIDGETS, DASH_GROUP_ORDER } from '../../lib/dashWidgets.js';
+import { dashboard, monitoredAssets, saveDashboard } from '@/src/store';
+import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
+import { DASH_WIDGETS, DASH_GROUP_ORDER } from '@/src/lib/dashWidgets.js';
 import {
   DASH_COLS, appendItem, boardHeight, compact, metrics as gridMetrics, placeItem, rectOf,
-} from '../../lib/dashGrid.js';
+} from '@/src/lib/dashGrid.js';
 
 const LONG_PRESS_MS = 667;
 const RING_R = 30;
@@ -128,12 +128,12 @@ const RING_CIRCUM = 2 * Math.PI * RING_R;
 
 /** 组件实现与目录数据分开：尺寸、默认值、i18n 键都在 lib/dashWidgets.js，新增组件两边各补一处 */
 const WIDGET_COMPONENTS = {
-  monitor: defineAsyncComponent(() => import('../home/HomeMonitorWidget.vue')),
-  assets: defineAsyncComponent(() => import('../home/HomeAssetsWidget.vue')),
-  recent: defineAsyncComponent(() => import('../home/HomeRecentWidget.vue')),
-  localinfo: defineAsyncComponent(() => import('../home/HomeLocalInfoWidget.vue')),
-  aiSummary: defineAsyncComponent(() => import('../home/HomeAiUsageWidget.vue')),
-  audit: defineAsyncComponent(() => import('../home/HomeAuditWidget.vue')),
+  monitor: defineAsyncComponent(() => import('@/src/components/home/HomeMonitorWidget.vue')),
+  assets: defineAsyncComponent(() => import('@/src/components/home/HomeAssetsWidget.vue')),
+  recent: defineAsyncComponent(() => import('@/src/components/home/HomeRecentWidget.vue')),
+  localinfo: defineAsyncComponent(() => import('@/src/components/home/HomeLocalInfoWidget.vue')),
+  aiSummary: defineAsyncComponent(() => import('@/src/components/home/HomeAiUsageWidget.vue')),
+  audit: defineAsyncComponent(() => import('@/src/components/home/HomeAuditWidget.vue')),
 };
 
 // 无原型的对象：备份还原进来的布局 id 可能是 constructor 之类，取 WIDGETS[id] 不该拿到 Object 本身

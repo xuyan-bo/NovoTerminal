@@ -129,8 +129,8 @@
 
 <script>
 import { Plus, Rank, Close } from '@element-plus/icons-vue';
-import { store, findAsset } from '../../store';
-import { assetIcon, assetIconGlyph } from '../../constants';
+import { store, findAsset } from '@/src/store';
+import { assetIcon, assetIconGlyph } from '@/src/constants';
 
 export default {
   name: 'HomeAssetPickerDialog',

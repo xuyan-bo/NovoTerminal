@@ -99,8 +99,8 @@
 </template>
 
 <script>
-import { store } from '../../../store';
-import { t } from '../../../i18n';
+import { store } from '@/src/store';
+import { t } from '@/src/i18n';
 import {
   SHORTCUT_GROUPS,
   shortcutItems,
@@ -112,7 +112,7 @@ import {
   expandPrefix,
   prefixOfBindings,
   splitCombo,
-} from '../../../lib/shortcuts';
+} from '@/src/lib/shortcuts';
 
 export default {
   name: 'SettingsShortcuts',

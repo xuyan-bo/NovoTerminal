@@ -53,8 +53,8 @@
 </template>
 
 <script>
-import SiteIcon from './SiteIcon.vue';
-import { TOUR_ITEMS } from '../data/shots.js';
+import SiteIcon from '@/website/src/components/SiteIcon.vue';
+import { TOUR_ITEMS } from '@/website/src/data/shots.js';
 
 export default {
   name: 'TourSection',

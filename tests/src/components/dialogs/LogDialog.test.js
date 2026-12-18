@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { api } from '../../../../src/store';
-import LogDialog from '../../../../src/components/dialogs/LogDialog.vue';
+import { api } from '@/src/store';
+import LogDialog from '@/src/components/dialogs/LogDialog.vue';
 
-vi.mock('../../../../src/store', () => ({
+vi.mock('@/src/store', () => ({
   api: { logList: vi.fn(), logClear: vi.fn() },
   unwrap: (value) => value,
   connectionErrorMessage: (error) => error.message,

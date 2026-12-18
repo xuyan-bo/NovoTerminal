@@ -1,8 +1,8 @@
 <script>
 import { h } from 'vue';
-import { api } from '../../store';
-import { t } from '../../i18n';
-import { parseMarkdown, safeHref } from '../../lib/markdown';
+import { api } from '@/src/store';
+import { t } from '@/src/i18n';
+import { parseMarkdown, safeHref } from '@/src/lib/markdown';
 
 /** 需要按块级元素渲染的 token，其余在列表项里当行内内容处理。 */
 const BLOCK_TYPES = ['paragraph', 'heading', 'code', 'blockquote', 'table', 'hr'];

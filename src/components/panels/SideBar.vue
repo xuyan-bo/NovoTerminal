@@ -99,12 +99,12 @@ import {
   deleteGroup,
   deleteAsset,
   assetDisplayUser,
-} from '../../store';
-import { assetIcon, assetIconGlyph, methodPillClass } from '../../constants';
-import { protocolLabel } from '../../protocols';
-import { buildAssetTree, filterTree, folderKeys, isDescendantOf } from '../../lib/assetTree';
-import CtxMenu from '../common/CtxMenu.vue';
-import { t } from '../../i18n';
+} from '@/src/store';
+import { assetIcon, assetIconGlyph, methodPillClass } from '@/src/constants';
+import { protocolLabel } from '@/src/protocols';
+import { buildAssetTree, filterTree, folderKeys, isDescendantOf } from '@/src/lib/assetTree';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
+import { t } from '@/src/i18n';
 
 export default {
   name: 'SideBar',

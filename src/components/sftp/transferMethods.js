@@ -1,6 +1,6 @@
-import { api, unwrap, connectionErrorMessage, findAsset } from '../../store';
-import { t } from '../../i18n';
-import { joinLocal, joinRemote, parentRemote, transferErrorText } from './utils';
+import { api, unwrap, connectionErrorMessage, findAsset } from '@/src/store';
+import { t } from '@/src/i18n';
+import { joinLocal, joinRemote, localBaseName, parentRemote, transferErrorText } from '@/src/components/sftp/utils';
 
 // 文件夹任务的 row-key 尾巴：同一毫秒建出两条任务时 Date.now() 会重复，el-table 的 row-key 必须唯一
 let folderSeq = 0;
@@ -27,19 +27,10 @@ export default {
     const policy = this.sftpOverwritePolicy(s);
     // replace 不关心目标是否已存在，跳过每个文件一次远端 stat——这是串行提交的主要往返开销
     if (policy === 'replace') return true;
-    let exists = false;
-    try {
-      const st = unwrap(
-        await (direction === 'upload'
-          ? api.sftpStat(s.connId, row.targetPath)
-          : api.sftpLocalExists(row.targetPath))
-      );
-      exists = !!(st && st.exists && !st.isDir);
-    } catch (_) {
-      // 探测失败不拦正常传输：主进程自己还会返回真实的写入错误
-      return true;
-    }
-    if (!exists) return true;
+    const target = unwrap(await (direction === 'upload'
+      ? api.sftpStat(s.connId, row.targetPath)
+      : api.sftpLocalExists(row.targetPath)));
+    if (!target?.exists || target.isDir) return true;
     const state = this.folderState(s, root.taskId);
     if (!state) return true;
     if (state.overwrite === undefined) {
@@ -91,23 +82,27 @@ export default {
     );
   },
   async submitFolderFile(s, root, state, row, direction) {
-    if (!(await this.allowFolderTarget(s, root, row, direction))) return;
-    if (state.canceled || !s.alive || row.dropped) return;
     const connId = s.connId;
-    const taskId = 't-ui-' + crypto.randomUUID();
-    // 先绑定 ID，删除操作可在上传或下载的提交回包到来前取消同一条任务。
-    this.bindTransfer(s, row, taskId);
-    const upload = direction === 'upload';
-    const request = {
-      connId, taskId,
-      localPath: upload ? row.sourcePath : row.targetPath,
-      remotePath: upload ? row.targetPath : row.sourcePath,
-    };
+    let taskId;
     try {
+      if (!(await this.allowFolderTarget(s, root, row, direction))) return;
+      while (state.paused && !state.canceled && s.alive && !row.dropped && s.connId === connId) {
+        await this.waitForResume(state);
+      }
+      if (state.canceled || !s.alive || row.dropped || s.connId !== connId) return;
+      taskId = 't-ui-' + crypto.randomUUID();
+      // 先绑定 ID，删除操作可在上传或下载的提交回包到来前取消同一条任务。
+      this.bindTransfer(s, row, taskId);
+      const upload = direction === 'upload';
+      const request = {
+        connId, taskId,
+        localPath: upload ? row.sourcePath : row.targetPath,
+        remotePath: upload ? row.targetPath : row.sourcePath,
+      };
       unwrap(await (upload ? api.sftpUpload(request) : api.sftpDownload(request)));
     } catch (error) {
-      if (state.canceled || !s.alive || row.dropped || s.connId !== connId) return;
-      s.rowByXferId.delete(taskId);
+      if (state.canceled || !s.alive || row.dropped || s.connId !== connId || this.isTaskFinished(row)) return;
+      if (taskId) s.rowByXferId.delete(taskId);
       row.xferId = null;
       row.status = 'error';
       row.error = error.message || String(error);
@@ -116,7 +111,7 @@ export default {
   },
   /** 同一路径可能已经在某棵文件夹树里传：进度事件会按 source|target 命中那一行，两条任务不能各建一份。 */
   rowByKeyHit(s, sourcePath, targetPath) {
-    const row = s.rowByKey && s.rowByKey.get(`${sourcePath}|${targetPath}`);
+    const row = s.rowByKey?.get(this.childKey({ sourcePath, targetPath }));
     if (!row || this.isTaskFinished(row)) return null;
     return row;
   },
@@ -146,23 +141,30 @@ export default {
   /** Move a dragged item list across panels: files batch, folders keep their aggregated task. */
   async runTransfers(s, items, zoneSide, destDir) {
     if (!s || !s.connId) return;
+    const connId = s.connId;
     const dir = destDir || (zoneSide === 'local' ? this.localDropDir() : s.remotePath || '/');
     const named = (items || []).map((it) => ({
       ...it,
       name:
         it.name ||
-        String(it.path || '').split(/[\\/]/).filter(Boolean).pop() ||
+        localBaseName(it.path) ||
         (zoneSide === 'local' ? 'download.bin' : 'upload.bin'),
     }));
     const files = named.filter((x) => !x.isDir).map((x) => x.path);
     const dirs = named.filter((x) => x.isDir);
     if (zoneSide === 'local') {
       if (files.length) await this.downloadPaths(s, files, dir);
-      for (const x of dirs) await this.transferFolderDownload(s, x.path, dir);
+      for (const x of dirs) {
+        if (!s.alive || s.connId !== connId) return;
+        await this.transferFolderDownload(s, x.path, dir);
+      }
       return;
     }
     if (files.length) await this.uploadPaths(s, files, dir);
-    for (const x of dirs) await this.transferFolderUpload(s, x.path, dir);
+    for (const x of dirs) {
+      if (!s.alive || s.connId !== connId) return;
+      await this.transferFolderUpload(s, x.path, dir);
+    }
   },
 
   /** Paste files copied in the OS file manager into the current remote directory. */
@@ -174,6 +176,7 @@ export default {
     }
     if (!s || !s.connId) return;
     if (this._pasting) return;
+    const { connId, remotePath } = s;
     this._pasting = true;
     let files = [];
     try {
@@ -183,17 +186,18 @@ export default {
     } finally {
       this._pasting = false;
     }
+    if (!s.alive || s.connId !== connId) return;
     if (!files.length) {
       this.$message.warning(t('sftp.clipboardEmpty'));
       return;
     }
-    await this.uploadPaths(s, files, s.remotePath);
+    await this.uploadPaths(s, files, remotePath);
   },
 
   /** Folder upload: the task row shows up at once, directories are listed and sent one by one. */
   async transferFolderUpload(s, localDir, remoteDir) {
     if (!s || !s.connId) return;
-    const folderName = String(localDir).split(/[\\/]/).filter(Boolean).pop() || 'folder';
+    const folderName = localBaseName(localDir) || 'folder';
     const remoteRoot = joinRemote(remoteDir, folderName);
     const root = this.makeTaskRow(s, {
       taskId: `folder-${s.id}-${Date.now().toString(36)}-${(folderSeq += 1).toString(36)}`,
@@ -384,10 +388,10 @@ export default {
     }
     s.pendingTransfers.add(key);
     try {
-      let local;
-      try {
-        if (api.sftpLocalExists) local = unwrap(await api.sftpLocalExists(localPath));
-      } catch (_) {}
+      const policy = this.sftpOverwritePolicy(s);
+      const local = (upload || policy !== 'replace') && api.sftpLocalExists
+        ? unwrap(await api.sftpLocalExists(localPath))
+        : null;
       if (!s.alive || s.connId !== connId) return;
       if (upload && local?.exists && local.isDir) {
         await this.transferFolderUpload(s, localPath, parentRemote(remotePath) || s.remotePath);
@@ -396,14 +400,10 @@ export default {
 
       const name = upload
         ? remotePath.split('/').filter(Boolean).pop() || localPath
-        : localPath.split(/[\\/]/).pop() || remotePath;
+        : localBaseName(localPath) || remotePath;
       let target = upload ? null : local;
-      if (upload && api.sftpStat) {
-        try {
-          target = unwrap(await api.sftpStat(connId, remotePath));
-        } catch (_) {
-          target = null;
-        }
+      if (upload && policy !== 'replace' && api.sftpStat) {
+        target = unwrap(await api.sftpStat(connId, remotePath));
       }
       if (!s.alive || s.connId !== connId) return;
       if (target?.exists && !target.isDir && !(await this.confirmOverwrite(s, direction, name))) return;
@@ -426,7 +426,7 @@ export default {
     const dir = remoteDir || s.remotePath;
     for (const p of localPaths) {
       if (s.connId !== connId) return;
-      const name = p.split(/[\\/]/).pop();
+      const name = localBaseName(p);
       try {
         await this.startUpload(s, p, joinRemote(dir, name));
       } catch (e) {

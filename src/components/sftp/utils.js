@@ -1,4 +1,4 @@
-import { t } from '../../i18n';
+import { t } from '@/src/i18n';
 
 export const PARENT_ROW = { name: '..', isDir: true, isParent: true, sizeText: '—', mtime: '' };
 
@@ -40,6 +40,12 @@ export function normalizeRemotePath(p) {
 /** Local separator: drive letters and backslash paths are Windows, everything else is POSIX. */
 function localSep(dir) {
   return /^[A-Za-z]:/.test(dir) || (dir.includes('\\') && !dir.startsWith('/')) ? '\\' : '/';
+}
+
+export function localBaseName(p) {
+  const value = String(p || '');
+  const separators = localSep(value) === '\\' ? /[\\/]/ : /\//;
+  return value.split(separators).filter(Boolean).pop() || '';
 }
 
 /** Absolute filesystem path on any supported OS: POSIX root, Windows drive, or UNC share. */

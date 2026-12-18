@@ -1,7 +1,7 @@
 import { reactive } from 'vue';
-import { api, unwrap, connectionErrorMessage } from '../../store';
-import { t } from '../../i18n';
-import { formatSize, parentLocal, parentRemote, isTaskFinished, transferErrorText } from './utils';
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { formatSize, parentLocal, parentRemote, isTaskFinished, transferErrorText } from '@/src/components/sftp/utils';
 
 /** Folder totals are only worth recomputing a few times per second, not per progress event. */
 const RECALC_THROTTLE_MS = 400;
@@ -128,7 +128,8 @@ export default {
     });
     state.dirs.clear();
     const drop = (row) => {
-      s.rowByKey.delete(this.childKey(row));
+      const key = this.childKey(row);
+      if (s.rowByKey.get(key) === row) s.rowByKey.delete(key);
       if (row.xferId) s.rowByXferId.delete(row.xferId);
       (row.children || []).forEach(drop);
     };
@@ -358,20 +359,13 @@ export default {
     };
     remove(state.root);
     if (row.xferId) this.ignoreXfer(s, [row.xferId]);
-    s.rowByKey.delete(this.childKey(row));
+    const key = this.childKey(row);
+    if (s.rowByKey.get(key) === row) s.rowByKey.delete(key);
     if (row.xferId) s.rowByXferId.delete(row.xferId);
     this.scheduleRecalc(s, state.root);
   },
   childKey(row) {
-    return `${(row && row.sourcePath) || ''}|${(row && row.targetPath) || ''}`;
-  },
-  /** Progress events carry the main-process id; folder rows are keyed by their stable row id. */
-  findFolderRow(s, p) {
-    if (!p) return null;
-    const byXfer = p.taskId ? s.rowByXferId.get(p.taskId) : null;
-    if (byXfer) return byXfer;
-    const key = this.childKey(p);
-    return key === '|' ? null : s.rowByKey.get(key) || null;
+    return JSON.stringify([row.sourcePath || '', row.targetPath || '']);
   },
   mergeTask(s, p) {
     if (!s || !s.alive || !p || !p.taskId) return;
@@ -379,8 +373,9 @@ export default {
     if (this.isIgnoredEvent(s, p)) return;
     // 主进程事件负载没有 xferId 字段，它的 taskId 才是传输 id；行对象自带 xferId，taskId 是渲染端 row-key
     const fromEvent = !Object.prototype.hasOwnProperty.call(p, 'xferId');
-    const row = this.findFolderRow(s, p);
+    const row = s.rowByXferId.get(p.xferId || p.taskId);
     if (row) {
+      if (this.isTaskFinished(row)) return;
       // In-place update keeps the row identity the table cells already depend on.
       this.assignRow(row, Object.assign({}, p, {
         taskId: row.taskId,
@@ -408,6 +403,7 @@ export default {
       s.pendingAdd.push(standalone);
       this.scheduleStandaloneAdd(s);
     } else {
+      if (this.isTaskFinished(standalone)) return;
       this.assignRow(standalone, Object.assign({}, p, { xferId: fromEvent ? p.taskId : standalone.xferId }));
     }
     if (standalone.status === 'error' && !standalone._errorNoted) {
@@ -525,25 +521,16 @@ export default {
       const list = unwrap(await api.sftpTasks(connId));
       if (!s.alive || s.connId !== connId) return;
       if (!Array.isArray(list)) return;
-      const map = {};
-      const keyMap = {};
-      list.forEach((x) => {
-        if (!x || !x.taskId) return;
-        map[x.taskId] = x;
-        keyMap[this.childKey(x)] = x;
-      });
+      const byId = new Map(list.filter((x) => x?.taskId).map((x) => [x.taskId, x]));
       // Folder trees are scanned incrementally: patch known rows instead of rebuilding them.
       s.folderStates.forEach((state) => {
         this.folderFiles(state.root).forEach((c) => {
-          const m = (c.xferId && map[c.xferId]) || keyMap[this.childKey(c)];
-          if (!m) return;
-          this.assignRow(c, Object.assign({}, m, { taskId: c.taskId, isDir: c.isDir, isFolder: false, xferId: m.taskId }));
-          if (m.taskId) s.rowByXferId.set(m.taskId, c);
+          const m = byId.get(c.xferId);
+          if (m && !this.isTaskFinished(c)) this.mergeTask(s, m);
         });
         this.scheduleRecalc(s, state.root);
       });
       const childIds = new Set(s.rowByXferId.keys());
-      const childKeys = new Set(s.rowByKey.keys());
       const next = [];
       const dropped = [];
       s.tasks.forEach((row) => {
@@ -555,7 +542,7 @@ export default {
           else dropped.push(row);
           return;
         }
-        if (childIds.has(row.taskId) || childKeys.has(this.childKey(row))) return;
+        if (childIds.has(row.taskId)) return;
         if (row.status === 'done') return;
         next.push(row);
       });
@@ -611,22 +598,22 @@ export default {
     if (this.isTaskFinished(task)) return;
     const s = this.sessionOf(task);
     if (!s) return;
-    const pause = task.status !== 'paused';
+    const folder = task.isFolder ? this.folderState(s, task.taskId) : null;
+    if (folder?.changingPause) return;
+    const pause = folder ? !folder.paused : task.status !== 'paused';
     try {
-      if (task.isFolder) {
-        const state = this.folderState(s, task.taskId);
-        if (state) state.paused = pause;
-        const rows = this.folderFiles(task).filter((c) => c.xferId && !this.isTaskFinished(c));
-        const ids = rows.map((c) => c.xferId);
+      if (folder) {
+        folder.changingPause = true;
+        // 暂停时立即关扫描闸门，恢复时等待主进程处理完已提交的任务。
+        if (pause) folder.paused = true;
+        const ids = this.folderFiles(task).filter((c) => c.xferId && !this.isTaskFinished(c)).map((c) => c.xferId);
         if (ids.length) {
           if (api.sftpPauseBatch) unwrap(await api.sftpPauseBatch(ids, pause));
-          else for (const id of ids) { try { unwrap(await api.sftpPause(id, pause)); } catch (_) {} }
-          rows.forEach((c) => {
-            // Resumed children wait for a transfer slot; the running transition arrives as an event
-            c.status = pause ? 'paused' : 'queued';
-          });
+          else for (const id of ids) unwrap(await api.sftpPause(id, pause));
         }
-        task.status = pause ? 'paused' : 'running';
+        if (folder.canceled || !s.alive) return;
+        folder.paused = pause;
+        this.flushProgress(s);
         this.recalcTree(s, task);
         this.syncTasks(s);
         return;
@@ -648,7 +635,13 @@ export default {
       this.mergeTask(s, { ...task, status: r.status || (pause ? 'paused' : 'running') });
       this.syncTasks(s);
     } catch (e) {
+      if (folder && !folder.canceled) {
+        folder.paused = !pause;
+        this.recalcTree(s, task);
+      }
       this.$message.error(connectionErrorMessage(e));
+    } finally {
+      if (folder) folder.changingPause = false;
     }
   },
   async refreshListsAfterTaskRemove(s, task) {

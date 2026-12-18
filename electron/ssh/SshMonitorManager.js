@@ -1,6 +1,6 @@
-const collectors = require('./monitor/collectors');
-const { PowerShellChannel } = require('./monitor/PowerShellChannel');
-const { exec: remoteExec, platformOf } = require('./exec');
+const collectors = require('@/electron/ssh/monitor/collectors');
+const { PowerShellChannel } = require('@/electron/ssh/monitor/PowerShellChannel');
+const { exec: remoteExec, platformOf } = require('@/electron/ssh/exec');
 
 const PROBE_TIMEOUT_MS = 6000;
 const META_TIMEOUT_MS = 12000;

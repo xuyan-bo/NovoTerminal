@@ -36,10 +36,10 @@
 </template>
 
 <script>
-import { store, findAsset, enabledMethods, connectAsset, connectionErrorMessage, removeRecent } from '../../store';
-import { protocolLabel } from '../../protocols';
-import { assetIcon, assetIconGlyph, RECENT_LIMIT } from '../../constants';
-import { formatTime } from '../../i18n';
+import { store, findAsset, enabledMethods, connectAsset, connectionErrorMessage, removeRecent } from '@/src/store';
+import { protocolLabel } from '@/src/protocols';
+import { assetIcon, assetIconGlyph, RECENT_LIMIT } from '@/src/constants';
+import { formatTime } from '@/src/i18n';
 
 export default {
   name: 'HomeRecentWidget',

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { SshMonitorManager } = require('../../../electron/ssh/SshMonitorManager');
+const { SshMonitorManager } = require('@/electron/ssh/SshMonitorManager');
 
 it('探测完成但首帧仍在等待时，修改间隔不会启动额外的采集通道', async () => {
   vi.useFakeTimers();

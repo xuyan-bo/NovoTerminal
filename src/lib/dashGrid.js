@@ -1,4 +1,4 @@
-import { DASH_WIDGETS } from './dashWidgets.js';
+import { DASH_WIDGETS } from '@/src/lib/dashWidgets.js';
 
 /** 看板网格：12 列、行高 30、间距 10。布局项存 { id, x, y, w, h }（网格单位），渲染时按列宽换算成像素。 */
 export const DASH_COLS = 12;

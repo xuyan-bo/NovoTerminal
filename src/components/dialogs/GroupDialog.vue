@@ -67,9 +67,9 @@
 </template>
 
 <script>
-import { connectionErrorMessage, store, createGroup, updateGroup } from '../../store';
-import { t } from '../../i18n';
-import { cascaderOptions, folderIdPath, subtreeIds } from '../../lib/assetTree';
+import { connectionErrorMessage, store, createGroup, updateGroup } from '@/src/store';
+import { t } from '@/src/i18n';
+import { cascaderOptions, folderIdPath, subtreeIds } from '@/src/lib/assetTree';
 
 const HEX_RE = /^#[0-9A-Fa-f]{6}$/;
 

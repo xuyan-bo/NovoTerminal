@@ -135,8 +135,8 @@
 </template>
 
 <script>
-import { store, api, unwrap, refresh, connectionErrorMessage } from '../../store';
-import { applyTheme, applyFont, setLocale, t } from '../../i18n';
+import { store, api, unwrap, refresh, connectionErrorMessage } from '@/src/store';
+import { applyTheme, applyFont, setLocale, t } from '@/src/i18n';
 import {
   BG_PRESETS,
   ACCENT_PRESETS,
@@ -148,21 +148,21 @@ import {
   systemPrefersLight,
   systemThemeTick,
   applyAppearance as applyAppearanceVars,
-} from '../../lib/appearance';
+} from '@/src/lib/appearance';
 import {
   CUSTOM_THEME_DEFAULT,
   resolveSshTheme,
   LOG_TOTAL_DEFAULT_MB,
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,
-} from '../../constants';
-import { resolveBindings, defaultBindings, countConflicts } from '../../lib/shortcuts';
-import SettingsGeneral from './settings/SettingsGeneral.vue';
-import SettingsData from './settings/SettingsData.vue';
-import SettingsAppearance from './settings/SettingsAppearance.vue';
-import SettingsAi from './settings/SettingsAi.vue';
-import SettingsShortcuts from './settings/SettingsShortcuts.vue';
-import SettingsAbout from './settings/SettingsAbout.vue';
+} from '@/src/constants';
+import { resolveBindings, defaultBindings, countConflicts } from '@/src/lib/shortcuts';
+import SettingsGeneral from '@/src/components/dialogs/settings/SettingsGeneral.vue';
+import SettingsData from '@/src/components/dialogs/settings/SettingsData.vue';
+import SettingsAppearance from '@/src/components/dialogs/settings/SettingsAppearance.vue';
+import SettingsAi from '@/src/components/dialogs/settings/SettingsAi.vue';
+import SettingsShortcuts from '@/src/components/dialogs/settings/SettingsShortcuts.vue';
+import SettingsAbout from '@/src/components/dialogs/settings/SettingsAbout.vue';
 
 /** 自定义配色的初值副本：编辑弹窗会就地改对象，不能让它改到常量本身 */
 function defaultCustomTheme() {
@@ -278,6 +278,8 @@ export default {
       set(v) {
         store.settingsDialog = v;
         if (!v) {
+          this._settingsLoadId++;
+          this.settingsLoaded = false;
           this.resetTransient();
           // 没保存就不该留下预览效果：按已落盘的设置重新应用一遍（保存路径里 snapshot 已刷新，等于保持新外观）
           const saved = (store.snapshot && store.snapshot.settings) || {};
@@ -327,9 +329,8 @@ export default {
       const cur = this.form.terminalTheme || {};
       return resolveSshTheme(cur.custom || CUSTOM_THEME_DEFAULT);
     },
-    /** 备份弹窗开着时设置表单会停在旧值；备份关掉后按最新设置重载，避免用户随手保存又覆盖回去。 */
-    backupMode() {
-      return store.backupDialog;
+    restoredSettingsRevision() {
+      return store.restoredSettingsRevision;
     },
     persistedSettings() {
       return store.snapshot.settings;
@@ -344,8 +345,8 @@ export default {
         this.load();
       }
     },
-    backupMode(v) {
-      if (!v && this.visible) this.load();
+    restoredSettingsRevision() {
+      if (this.visible) this.load();
     },
     /** 任何 store:changed 都会 refresh() 并按已落盘值重贴外观，弹窗开着时未保存的预览不能被它打回。 */
     persistedSettings() {

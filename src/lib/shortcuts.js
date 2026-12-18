@@ -7,8 +7,8 @@
  * 它们就收不到该按键，远端会话也不会被误输入。
  */
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { t } from '../i18n';
-import { api } from '../api';
+import { t } from '@/src/i18n';
+import { api } from '@/src/api';
 import {
   store,
   closeTab,
@@ -18,7 +18,7 @@ import {
   layoutRegionOfTab,
   layoutRegionTabs,
   layoutUnsplit,
-} from '../store';
+} from '@/src/store';
 
 export const IS_MAC =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent || '');

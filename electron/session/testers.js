@@ -1,6 +1,6 @@
 const net = require('net');
 const crypto = require('crypto');
-const { createSshConnection } = require('../ssh/connection');
+const { createSshConnection } = require('@/electron/ssh/connection');
 
 /** ssh2 的子系统请求没有自带超时，服务器接受请求却不响应时不能让探测一直挂着。 */
 const SFTP_TIMEOUT_DEFAULT_S = 20;

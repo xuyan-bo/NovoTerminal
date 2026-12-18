@@ -258,8 +258,8 @@ import {
   updateCredential,
   deleteCredential,
   reorderCredential,
-} from '../../store';
-import { t } from '../../i18n';
+} from '@/src/store';
+import { t } from '@/src/i18n';
 
 const TWO = (n) => String(n).padStart(2, '0');
 
@@ -386,6 +386,7 @@ export default {
   },
   created() {
     this._revealSeq = 0;
+    this._keyPickSeq = 0;
     this._dragRow = null;
   },
   methods: {
@@ -453,12 +454,16 @@ export default {
     /** 主进程挑文件并读内容，取消时回 null；私钥内容仍可手改，所以填完再校验一次清掉旧报错。 */
     async pickKeyFile() {
       if (this.readonly) return;
+      const form = this.form;
+      const seq = ++this._keyPickSeq;
+      const current = () => this.formOpen && !this.readonly && this.form === form && this._keyPickSeq === seq;
       try {
         const picked = unwrap(await api.browseCredentialKey());
-        if (!picked) return;
-        this.form.privateKey = picked.content;
+        if (!picked || !current()) return;
+        form.privateKey = picked.content;
         if (this.$refs.form) this.$refs.form.validateField('privateKey', () => {});
       } catch (e) {
+        if (!current()) return;
         const code = e.code === 'KEY_TOO_LARGE' ? 'cred.keyTooLarge' : e.code === 'NOT_PRIVATE_KEY' ? 'cred.keyInvalid' : '';
         this.$message.error(code ? t(code) : e.message || t('cred.keyInvalid'));
       }

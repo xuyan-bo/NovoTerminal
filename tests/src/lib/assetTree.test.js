@@ -8,7 +8,7 @@ import {
   buildAssetTree,
   filterTree,
   folderKeys,
-} from '../../../src/lib/assetTree';
+} from '@/src/lib/assetTree';
 
 const asset = (id, name, host) => ({ id, name, host });
 

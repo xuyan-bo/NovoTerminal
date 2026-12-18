@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discover, load } from '../../../electron/ai/aiSkills';
+import { discover, load } from '@/electron/ai/aiSkills';
 
 let root;
 

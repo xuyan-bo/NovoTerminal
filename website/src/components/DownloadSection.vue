@@ -83,8 +83,8 @@
 </template>
 
 <script>
-import SiteIcon from './SiteIcon.vue';
-import { SITE, LINKS } from '../config.js';
+import SiteIcon from '@/website/src/components/SiteIcon.vue';
+import { SITE, LINKS } from '@/website/src/config.js';
 import {
   loadReleases,
   assetDownloadUrl,
@@ -92,7 +92,7 @@ import {
   detectPlatform,
   detectArch,
   formatSize,
-} from '../releases.js';
+} from '@/website/src/releases.js';
 
 const PLATFORMS = [
   { id: 'win', icon: 'win' },

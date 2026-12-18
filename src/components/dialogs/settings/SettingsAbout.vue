@@ -1,7 +1,7 @@
 <template>
   <div class="about-hero">
     <div class="about-logo">
-      <img src="../../../assets/logo.svg" alt="Logo" width="30" height="30" />
+      <img src="@/src/assets/logo.svg" alt="Logo" width="30" height="30" />
     </div>
     <div class="about-title">
       NovoTerminal<span class="about-ver">v{{ appVersion }}</span>
@@ -77,8 +77,8 @@
 </template>
 
 <script>
-import { api, checkForUpdates } from '../../../store';
-import { t } from '../../../i18n';
+import { api, checkForUpdates } from '@/src/store';
+import { t } from '@/src/i18n';
 
 export default {
   name: 'SettingsAbout',

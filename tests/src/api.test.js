@@ -17,7 +17,7 @@ describe('api 桥接边界', () => {
   async function loadBridge(bridge) {
     globalThis.window = { novoTerminal: bridge };
     vi.resetModules();
-    const { api } = await import('../../src/api.js');
+    const { api } = await import('@/src/api.js');
     return api;
   }
 
@@ -41,6 +41,12 @@ describe('api 桥接边界', () => {
     // 到手时必须是纯数据：既能克隆，内容也没被改坏
     expect(() => structuredClone(calls[0])).not.toThrow();
     expect(calls[0]).toEqual(plain);
+  });
+
+  it('看板保存将 IPC 错误交给页面处理', async () => {
+    await loadBridge({ updateSettings: () => ({ __error: true, code: 'STORE_ENCRYPT_UNAVAILABLE' }) });
+    const { saveDashboard } = await import('@/src/store.js');
+    await expect(saveDashboard()).rejects.toMatchObject({ code: 'STORE_ENCRYPT_UNAVAILABLE' });
   });
 
   it('层层嵌套的数组与对象也会被逐层展开', async () => {

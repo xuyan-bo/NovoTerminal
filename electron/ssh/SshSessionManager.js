@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const iconv = require('iconv-lite');
-const { createSshConnection, resolveAdvanced } = require('./connection');
-const { createX11Forwarder } = require('./x11');
+const { createSshConnection, resolveAdvanced } = require('@/electron/ssh/connection');
+const { createX11Forwarder } = require('@/electron/ssh/x11');
 
 /** Cap of the per-session output tail replayed when a view re-attaches after detach. */
 const SSH_TAIL_LIMIT = 512 * 1024;

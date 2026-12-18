@@ -10,21 +10,21 @@
  */
 
 const crypto = require('crypto');
-const { streamChat, completeOnce } = require('./aiClient');
-const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('./aiAttachments');
-const { normalize, resolveModel, PERMISSIONS } = require('./aiSettings');
-const { createTools, cancelSessionJobs, commandBrief } = require('./aiTools');
-const { redactToolOutput } = require('../logs/logStore');
-const { normalizeWorkflow, normalizeJob } = require('./aiOps');
-const { channelDegraded } = require('../ssh/exec');
-const { discover: discoverSkills, load: loadSkill } = require('./aiSkills');
-const { appendRules } = require('./aiPermission');
-const { normalizeTargetAssets } = require('./sessionStore');
+const { streamChat, completeOnce } = require('@/electron/ai/aiClient');
+const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('@/electron/ai/aiAttachments');
+const { normalize, resolveModel, PERMISSIONS } = require('@/electron/ai/aiSettings');
+const { createTools, cancelSessionJobs, commandBrief } = require('@/electron/ai/aiTools');
+const { redactToolOutput } = require('@/electron/logs/logStore');
+const { normalizeWorkflow, normalizeJob } = require('@/electron/ai/aiOps');
+const { channelDegraded } = require('@/electron/ssh/exec');
+const { discover: discoverSkills, load: loadSkill } = require('@/electron/ai/aiSkills');
+const { appendRules } = require('@/electron/ai/aiPermission');
+const { normalizeTargetAssets } = require('@/electron/ai/sessionStore');
 const {
   DIGEST_OUT_TOKENS, DIGEST_GAIN_RATIO, DIGEST_PROMPT,
   budget, messagesTokens,
   trimToFit, splitForDigest, digestMessage, restoreDigestRole,
-} = require('./aiContext');
+} = require('@/electron/ai/aiContext');
 
 const SCREEN_TIMEOUT_MS = 3000;
 const TITLE_CHARS = 40;

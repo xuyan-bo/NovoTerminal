@@ -13,7 +13,7 @@ Module._load = function (name, parent, ...args) {
 };
 let SessionManager;
 try {
-  ({ SessionManager } = require('../../../electron/session/SessionManager'));
+  ({ SessionManager } = require('@/electron/session/SessionManager'));
 } finally {
   Module._load = load;
 }
@@ -23,6 +23,31 @@ const request = {
   method: { protocol: 'rdp', port: 3389, advanced: { client: 'mstsc' } },
   auth: { username: 'fixture', password: 'fixture' }, display: {},
 };
+
+it('Wayland 上未收到真实落点的拖拽不会查询屏幕坐标或创建会话窗', async () => {
+  const screen = { getCursorScreenPoint: vi.fn() };
+  let registerSessionIpc;
+  try {
+    Module._load = function (name, parent, ...args) {
+      if (name === 'electron' && parent?.filename.endsWith('ipc' + require('node:path').sep + 'session.js')) {
+        return { BrowserWindow: { fromWebContents: () => ({}) }, screen };
+      }
+      return load.call(this, name, parent, ...args);
+    };
+    registerSessionIpc = require('@/electron/ipc/session');
+  } finally {
+    Module._load = load;
+  }
+  const handlers = new Map();
+  registerSessionIpc({
+    handle: (channel, fn) => handlers.set(channel, fn),
+    detachedGroups: new Map(), groupOf: () => null, liveState: {},
+    canQueryGlobalCursor: () => false, logger: { info: vi.fn() },
+  });
+  await expect(handlers.get('session:detach')({}, { tab: { id: 'tab', kind: 'ssh' }, fromDrag: true }))
+    .resolves.toEqual({ ok: true, cancelled: true });
+  expect(screen.getCursorScreenPoint).not.toHaveBeenCalled();
+});
 
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
@@ -91,4 +116,70 @@ it('退出发生在写凭证期间时，写入完成后回收临时凭证并取�
   await Promise.all([quitting, canceled]);
   expect(spawn).not.toHaveBeenCalled();
   expect(execFile).toHaveBeenCalledWith('cmdkey.exe', ['/delete:TERMSRV/fixture.invalid'], expect.any(Function));
+});
+
+it.each(['ssh', 'telnet'])('先交接 %s 连接，再关闭原来只有一个页签的独立窗口', async (kind) => {
+  let windowId = 0;
+  class FakeWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = Object.assign(new EventEmitter(), { id: ++windowId, window: this, send: vi.fn() });
+    }
+    static fromWebContents(sender) { return sender.window; }
+    isDestroyed() { return !!this.dead; }
+    destroy() {
+      this.dead = true;
+      this.webContents.emit('destroyed');
+      this.emit('closed');
+    }
+  }
+
+  const modulePath = require.resolve('@/electron/ipc/session');
+  const cached = require.cache[modulePath];
+  let register;
+  try {
+    delete require.cache[modulePath];
+    Module._load = function (name, parent, ...args) {
+      if (name === 'electron' && parent?.filename === modulePath) return { BrowserWindow: FakeWindow };
+      return load.call(this, name, parent, ...args);
+    };
+    register = require(modulePath);
+  } finally {
+    Module._load = load;
+    require.cache[modulePath] = cached;
+  }
+
+  const tab = { id: 'tab', kind, liveSessionId: 'ssh-fixture', connState: 'ready' };
+  const source = new FakeWindow();
+  const sessions = new Map([[tab.liveSessionId, source.webContents.id]]);
+  const manager = {
+    sessions, owns: (id, ownerId) => sessions.get(id) === ownerId,
+    transferOwner: (id, ownerId) => sessions.set(id, ownerId),
+    tail: () => ({ chunks: ['original output'], ready: true }), resize: vi.fn(),
+  };
+  source.webContents.on('destroyed', () => {
+    if (manager.owns(tab.liveSessionId, source.webContents.id)) sessions.delete(tab.liveSessionId);
+  });
+  const groups = new Map([['old', { id: 'old', window: source, tabIds: [tab.id] }]]);
+  const membership = new Map([[tab.id, 'old']]);
+  const handlers = new Map();
+  const groupOf = (id) => groups.get(membership.get(id));
+  register({
+    handle: (name, fn) => handlers.set(name, fn),
+    liveState: {}, logger: { info: vi.fn() },
+    detachedGroups: groups, tabGroup: membership, detachedTabs: new Map([[tab.id, tab]]), tabbarRects: new Map(),
+    groupOf, sessionHostWindow: (id) => groupOf(id)?.window,
+    sshSessions: kind === 'ssh' ? manager : undefined, telnetSessions: kind === 'telnet' ? manager : undefined,
+    mainWinSize: () => ({}), sizedTo: () => ({ width: 800, height: 600 }),
+    bindWindowChrome: vi.fn(), loadIndexWithRetry: vi.fn(), sendGroup: vi.fn(), restoreDockTargets: vi.fn(),
+  });
+
+  const result = await handlers.get('session:detach')(source.webContents, { tab });
+  expect(result.ok).toBe(true);
+  const target = groups.get(result.groupId).window.webContents;
+  expect(source.isDestroyed()).toBe(true);
+  expect(manager.owns(tab.liveSessionId, target.id)).toBe(true);
+  expect(source.webContents.send).toHaveBeenCalledWith('session:handover', { tabId: tab.id });
+  expect(handlers.get('ssh:attach')(target, { tabId: tab.id, sessionId: tab.liveSessionId }).ok).toBe(true);
+  expect(target.send).toHaveBeenCalledWith('ssh:data:ssh-fixture', expect.objectContaining({ chunks: ['original output'] }));
 });

@@ -164,14 +164,14 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
-import { api, unwrap, refresh, findAsset, store, takeSessionHandover, connectionErrorMessage } from '../../store';
-import { t } from '../../i18n';
-import { sshThemeToXterm, resolveTerminalTheme, ADVANCED_DEFAULTS } from '../../constants';
-import { hexToRgba, UI_OPACITY_MIN } from '../../lib/appearance';
-import CtxMenu from '../common/CtxMenu.vue';
-import AiSelectionPopover from '../common/AiSelectionPopover.vue';
-import createFullscreenMixin from '../session/fullscreen';
-import { setContentTarget, clearContentTarget } from '../../lib/shortcuts';
+import { api, unwrap, refresh, findAsset, store, takeSessionHandover, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { sshThemeToXterm, resolveTerminalTheme, ADVANCED_DEFAULTS } from '@/src/constants';
+import { hexToRgba, UI_OPACITY_MIN } from '@/src/lib/appearance';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
+import AiSelectionPopover from '@/src/components/common/AiSelectionPopover.vue';
+import createFullscreenMixin from '@/src/components/session/fullscreen';
+import { setContentTarget, clearContentTarget } from '@/src/lib/shortcuts';
 
 const FIT_DEBOUNCE_MS = 120;
 const REMOTE_RESIZE_DEBOUNCE_MS = 220;
@@ -184,8 +184,8 @@ export default {
   components: {
     CtxMenu,
     AiSelectionPopover,
-    SshMonitorPanel: defineAsyncComponent(() => import('../panels/SshMonitorPanel.vue')),
-    AiAssistantPanel: defineAsyncComponent(() => import('../panels/AiAssistantPanel.vue')),
+    SshMonitorPanel: defineAsyncComponent(() => import('@/src/components/panels/SshMonitorPanel.vue')),
+    AiAssistantPanel: defineAsyncComponent(() => import('@/src/components/panels/AiAssistantPanel.vue')),
   },
   mixins: [createFullscreenMixin({
     fallbackClass: 'is-terminal-fullscreen',

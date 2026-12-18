@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { createHash } = require('crypto');
 
 /** 编辑器不给退出/保存事件，按内容轮询本地副本。 */
@@ -30,14 +30,18 @@ function fail(code, message) {
   return Object.assign(new Error(message || code), { code });
 }
 
+function sameFileVersion(a, b) {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
 async function fingerprint(file, signal) {
   const before = await fs.promises.stat(file);
   const hash = createHash('sha256');
   for await (const chunk of fs.createReadStream(file, { signal })) hash.update(chunk);
   const after = await fs.promises.stat(file);
-  if (before.ino !== after.ino || before.dev !== after.dev || before.size !== after.size
-    || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) return null;
-  return { digest: hash.digest('hex'), size: after.size };
+  if (!sameFileVersion(before, after)) return null;
+  return { digest: hash.digest('hex'), size: after.size, version: after };
 }
 
 /**
@@ -68,6 +72,13 @@ class EditManager {
 
   _launch(file, cmd) {
     return new Promise((resolve, reject) => {
+      if (process.platform === 'darwin' && path.isAbsolute(cmd) && /\.app$/i.test(cmd)) {
+        execFile('/usr/bin/open', ['-a', cmd, file], { timeout: 10000 }, (error) => {
+          if (error) reject(fail('NO_EDITOR', error.message));
+          else resolve();
+        });
+        return;
+      }
       let child;
       try {
         // 记事本（Win11 已是 Store 应用）会继承 STARTUPINFO 的显示标志：windowsHide/detached
@@ -173,7 +184,11 @@ class EditManager {
     try {
       const cur = await fingerprint(rec.tempPath, rec.abort.signal);
       if (this.edits.get(key) !== rec || !cur) return;
-      if (cur.digest !== rec.base.digest) await this._startUpload(rec, cur);
+      const failed = rec.failedVersion;
+      if (cur.digest !== rec.base.digest
+        && (!failed || failed.digest !== cur.digest || !sameFileVersion(failed.version, cur.version))) {
+        await this._startUpload(rec, cur);
+      }
       rec.readErrorCode = '';
     } catch (error) {
       const code = error.code || 'LOCAL_READ';
@@ -206,12 +221,17 @@ class EditManager {
       const snapshot = await fingerprint(localPath, rec.abort.signal);
       if (this.edits.get(rec.key) !== rec || snapshot?.digest !== cur.digest) return;
       try {
+        const upload = { content: cur, status: null };
         const { taskId } = await this.sftp.upload({
-          connId: rec.connId, localPath, remotePath: rec.remotePath, onSettled: cleanup,
+          connId: rec.connId, localPath, remotePath: rec.remotePath,
+          onSettled: (status) => {
+            upload.status = status;
+            cleanup();
+          },
         });
         queued = true;
         rec.uploadTaskId = taskId;
-        rec.base = snapshot;
+        rec.upload = upload;
         this.log?.info('sftp', 'sftp edit upload queued', {
           connId: rec.connId, remotePath: rec.remotePath, size: snapshot.size,
         });
@@ -225,28 +245,29 @@ class EditManager {
 
   _checkUpload(rec) {
     const task = this.sftp.tasks.get(rec.uploadTaskId);
-    if (task && (task.status === 'queued' || task.status === 'running' || task.status === 'paused')) return false;
+    const { content, status: settled } = rec.upload;
+    const status = settled || task?.status;
+    if (status === 'queued' || status === 'running' || status === 'paused') return false;
     rec.uploadTaskId = null;
-    if (!task) {
-      // 任务被取消或被回收：保留副本，用户下一次保存会重新排队
-      this.log && this.log.warn('sftp', 'sftp edit upload task vanished', { remotePath: rec.remotePath });
-      return true;
-    }
-    if (task.status === 'done') {
+    rec.upload = null;
+    if (status === 'done') {
+      rec.base = content;
+      rec.failedVersion = null;
       this.log &&
         this.log.info('sftp', 'sftp edit upload done', {
           connId: rec.connId,
           remotePath: rec.remotePath,
-          size: task.size || 0,
+          size: content.size,
         });
       // 当前轮询继续比对内容，回传期间发生的保存会再排一轮。
       return true;
     }
+    rec.failedVersion = content;
     this.log &&
       this.log.warn('sftp', 'sftp edit upload unfinished', {
         remotePath: rec.remotePath,
-        status: task.status,
-        errorCode: task.errorCode || '',
+        status: status || 'missing',
+        errorCode: task?.errorCode || '',
       });
     return true;
   }

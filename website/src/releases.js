@@ -1,4 +1,4 @@
-import { SITE, LINKS } from './config.js';
+import { SITE, LINKS } from '@/website/src/config.js';
 
 const API_URL = `https://api.github.com/repos/${SITE.github.owner}/${SITE.github.repo}/releases?per_page=8`;
 const GITEE_API_URL = SITE.gitee.enabled && LINKS.gitee

@@ -19,7 +19,7 @@
 </template>
 
 <script>
-import SiteIcon from './SiteIcon.vue';
+import SiteIcon from '@/website/src/components/SiteIcon.vue';
 
 const ICONS = ['key', 'shield', 'archive', 'log', 'terminal', 'spark'];
 

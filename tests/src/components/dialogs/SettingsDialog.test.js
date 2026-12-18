@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { api } from '../../../../src/store';
-import SettingsDialog from '../../../../src/components/dialogs/SettingsDialog.vue';
+import { api, store } from '@/src/store';
+import SettingsDialog from '@/src/components/dialogs/SettingsDialog.vue';
 
-vi.mock('../../../../src/store', () => ({
+vi.mock('@/src/store', () => ({
   store: {},
   api: { browseDataPath: vi.fn(), getSettings: vi.fn(), updateSettings: vi.fn() },
   unwrap: (value) => value,
@@ -13,6 +13,7 @@ vi.mock('../../../../src/store', () => ({
 function makeDialog() {
   const dialog = {
     ...SettingsDialog.data(),
+    visible: true,
     ...SettingsDialog.methods,
     applyAppearance: vi.fn(),
     $nextTick: async (fn) => fn(),
@@ -85,4 +86,36 @@ it('读取新库失败后禁止保存旧库表单', async () => {
   await dialog.save();
   expect(dialog.settingsLoaded).toBe(false);
   expect(api.updateSettings).not.toHaveBeenCalled();
+});
+
+it('取消备份或导出备份保留设置草稿，只有实际导入设置才重读', async () => {
+  const dialog = makeDialog();
+  api.getSettings.mockResolvedValue({ zoom: 100 });
+  await dialog.load();
+  dialog.form.zoom = 150;
+
+  store.backupDialog = 'export';
+  store.backupDialog = '';
+  expect(SettingsDialog.computed.restoredSettingsRevision.call(dialog)).toBeUndefined();
+  expect(dialog.form.zoom).toBe(150);
+  expect(api.getSettings).toHaveBeenCalledOnce();
+
+  api.getSettings.mockResolvedValue({ zoom: 125 });
+  const load = vi.spyOn(dialog, 'load');
+  SettingsDialog.watch.restoredSettingsRevision.call(dialog);
+  await load.mock.results[0].value;
+  expect(dialog.form.zoom).toBe(125);
+});
+
+it('关闭设置后忽略尚未完成的加载，不重新应用临时外观', async () => {
+  const dialog = makeDialog();
+  store.snapshot = { settings: { theme: 'light' } };
+  const response = Promise.withResolvers();
+  api.getSettings.mockReturnValue(response.promise);
+  const loading = dialog.load();
+  SettingsDialog.computed.visible.set.call(dialog, false);
+  response.resolve({ theme: 'dark' });
+  await loading;
+  expect(dialog.applyAppearance).toHaveBeenCalledExactlyOnceWith({ theme: 'light' });
+  expect(dialog.settingsLoaded).toBe(false);
 });

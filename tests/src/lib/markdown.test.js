@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseMarkdown, safeHref } from '../../../src/lib/markdown';
+import { parseMarkdown, safeHref } from '@/src/lib/markdown';
 
 describe('parseMarkdown', () => {
   it('空文本返回空 token 列表', () => {

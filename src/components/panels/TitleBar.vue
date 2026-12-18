@@ -57,7 +57,7 @@
 </template>
 
 <script>
-import { api } from '../../store';
+import { api } from '@/src/store';
 
 /** 只认 Electron 的三个桌面平台；浏览器预览按 Windows 那套画按钮，方便核对样式 */
 const KNOWN_PLATFORMS = ['win32', 'darwin', 'linux'];

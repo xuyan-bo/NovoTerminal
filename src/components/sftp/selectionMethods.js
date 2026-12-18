@@ -1,4 +1,4 @@
-import { api } from '../../store';
+import { api } from '@/src/store';
 
 /** Multi-select modifier follows the platform convention: Cmd on macOS, Ctrl elsewhere. */
 function isMultiKey(e) {

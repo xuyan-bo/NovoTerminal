@@ -4,7 +4,7 @@
  */
 const path = require('path');
 const { BrowserWindow, dialog, screen } = require('electron');
-const { createHostKeyVerifier } = require('../ssh/hostKeys');
+const { createHostKeyVerifier } = require('@/electron/ssh/hostKeys');
 
 /** 拆分窗分组序号：只在 session 通道里递增，跨窗口搬运时用来生成 gid */
 let detachedGroupSeq = 0;
@@ -14,7 +14,7 @@ module.exports = function registerSessionIpc(ctx) {
     handle, logger, store, sessions, sshSessions, telnetSessions, vncSessions, rdpSessions,
     sshMonitor, sshPrompts, authRequests, sshRequestContext, resolveAuthForWindow, ownSsh,
     isMainWindow, liveState, recordRecent, sendToHost, sendGroup, sendHostTabState, groupSnapshot, groupOf,
-    sessionHostWindow, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort, restoreDockTargets,
+    sessionHostWindow, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort, restoreDockTargets, canQueryGlobalCursor,
     overBar, hostWindows, mainWinSize, sizedTo, mapRdpDisplay, resolveAdvanced, protocolKey,
     SSH_AUTH_RETRY, SESSION_WIN, isDev, detachedGroups, detachedTabs, tabGroup, tabbarRects,
     windowChrome, bindWindowChrome,
@@ -556,7 +556,11 @@ module.exports = function registerSessionIpc(ctx) {
       let dropAt = null;
       let dropArea = null;
       const dragAtDetach = liveState.dockRaise;
-      if (req && req.fromDrag) {
+      if (req?.fromDrag && !req.fromSurface && !canQueryGlobalCursor()) {
+        logger.info('session', 'drag detach canceled without global cursor', { tabId: tab.id });
+        return { ok: true, cancelled: true };
+      }
+      if (req?.fromDrag && canQueryGlobalCursor()) {
         const point = screen.getCursorScreenPoint();
         // 只有 dragend 兜底需要避开宿主页签栏，等待目标窗口提交 drop。
         // 源窗口已收到有效的空闲区 drop 时，下层窗口的页签栏矩形不能拦截这次拆出。
@@ -574,6 +578,7 @@ module.exports = function registerSessionIpc(ctx) {
         throw Object.assign(new Error('Unknown target group'), { code: 'SSH_OWNER' });
       }
       if (ownGroup) {
+        handoverTab(detachedTabs.get(tab.id) || tab, fromWindow, group.window);
         ownGroup.tabIds = ownGroup.tabIds.filter((id) => id !== tab.id);
         // createGroup 已经把这条页签记到新组名下了，只有归属还指向旧组时才需要摘掉。
         if (tabGroup.get(tab.id) === ownGroup.id) tabGroup.delete(tab.id);

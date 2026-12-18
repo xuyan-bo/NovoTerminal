@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { AiSessionStore } = require('../../../electron/ai/sessionStore');
+const { AiSessionStore } = require('@/electron/ai/sessionStore');
 
 /** 真实落盘往返：走 write/read 而不是直接调 normalizeMessage，确保写盘那一层也不会把卡片洗掉。 */
 describe('会话记录落盘往返（重启后卡片还在）', () => {

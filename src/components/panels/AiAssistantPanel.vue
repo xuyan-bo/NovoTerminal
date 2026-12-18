@@ -793,17 +793,17 @@
 
 <script>
 import { ElImageViewer, ElMessageBox } from 'element-plus';
-import { api, unwrap, store, setAiTargets, setAiSession, dropAiSession, releaseAiTarget, releaseAiTargets, retainWorkspaceTargetTransport, aiTargetRefCount, findAsset, sshAssets } from '../../store';
-import { t } from '../../i18n';
-import { AI_PERMISSIONS } from '../../constants';
-import AiMarkdown from '../common/AiMarkdown.vue';
-import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
-import AiSessionList from './AiSessionList.vue';
-import { isElementIcon } from '../../lib/icons';
+import { api, unwrap, store, setAiTargets, setAiSession, dropAiSession, releaseAiTarget, releaseAiTargets, retainWorkspaceTargetTransport, aiTargetRefCount, findAsset, sshAssets } from '@/src/store';
+import { t } from '@/src/i18n';
+import { AI_PERMISSIONS } from '@/src/constants';
+import AiMarkdown from '@/src/components/common/AiMarkdown.vue';
+import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
+import AiSessionList from '@/src/components/panels/AiSessionList.vue';
+import { isElementIcon } from '@/src/lib/icons';
 import {
   nextKey, nextUserId, pad2, clip, fmtS, fmtK, fmtBytes,
   isUserRow, EMPTY_CTX, newTurn, splitSegments, isBadStep, closeTurn, rowsFromRecord,
-} from '../../lib/aiSession';
+} from '@/src/lib/aiSession';
 
 const LINE_LIMIT = 120;
 const BOX_MIN_H = 88;
@@ -2908,8 +2908,9 @@ export default {
     async copyMessage(item) {
       if (!api.clipboardWriteText) return;
       try {
-        await api.clipboardWriteText(item.text || '');
-        this.$message.success(t('ai.editCopied'));
+        const copied = unwrap(await api.clipboardWriteText(item.text || ''));
+        if (copied) this.$message.success(t('ai.editCopied'));
+        else this.$message.warning(t('ai.copyFailed'));
       } catch (_) {
         this.$message.warning(t('ai.copyFailed'));
       }

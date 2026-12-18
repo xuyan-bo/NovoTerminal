@@ -74,25 +74,25 @@
 
 <script>
 import { defineAsyncComponent } from 'vue';
-import SideBar from './components/panels/SideBar.vue';
-import TitleBar from './components/panels/TitleBar.vue';
-import PaneLayout from './components/session/PaneLayout.vue';
-import SettingsDialog from './components/dialogs/SettingsDialog.vue';
-import CredentialDialog from './components/dialogs/CredentialDialog.vue';
-import BackupDialog from './components/dialogs/BackupDialog.vue';
-import LogDialog from './components/dialogs/LogDialog.vue';
-import AssetDialog from './components/dialogs/AssetDialog.vue';
-import GroupDialog from './components/dialogs/GroupDialog.vue';
-import MethodAdvancedDialog from './components/dialogs/MethodAdvancedDialog.vue';
-import MethodAuthDialog from './components/dialogs/MethodAuthDialog.vue';
-import ConnectAuthDialog from './components/dialogs/ConnectAuthDialog.vue';
-import ClosePromptDialog from './components/dialogs/ClosePromptDialog.vue';
-import UpdateDialog from './components/dialogs/UpdateDialog.vue';
-import SshAuthDialog from './components/dialogs/SshAuthDialog.vue';
-import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from './store';
-import { t, applySettings, elementLocale } from './i18n';
-import { applyAppearance, reapplyAppearance, watchSystemTheme } from './lib/appearance';
-import { installShortcuts } from './lib/shortcuts';
+import SideBar from '@/src/components/panels/SideBar.vue';
+import TitleBar from '@/src/components/panels/TitleBar.vue';
+import PaneLayout from '@/src/components/session/PaneLayout.vue';
+import SettingsDialog from '@/src/components/dialogs/SettingsDialog.vue';
+import CredentialDialog from '@/src/components/dialogs/CredentialDialog.vue';
+import BackupDialog from '@/src/components/dialogs/BackupDialog.vue';
+import LogDialog from '@/src/components/dialogs/LogDialog.vue';
+import AssetDialog from '@/src/components/dialogs/AssetDialog.vue';
+import GroupDialog from '@/src/components/dialogs/GroupDialog.vue';
+import MethodAdvancedDialog from '@/src/components/dialogs/MethodAdvancedDialog.vue';
+import MethodAuthDialog from '@/src/components/dialogs/MethodAuthDialog.vue';
+import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
+import ClosePromptDialog from '@/src/components/dialogs/ClosePromptDialog.vue';
+import UpdateDialog from '@/src/components/dialogs/UpdateDialog.vue';
+import SshAuthDialog from '@/src/components/dialogs/SshAuthDialog.vue';
+import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from '@/src/store';
+import { t, applySettings, elementLocale } from '@/src/i18n';
+import { applyAppearance, reapplyAppearance, watchSystemTheme } from '@/src/lib/appearance';
+import { installShortcuts } from '@/src/lib/shortcuts';
 
 const MIN_SIDEBAR_W = 180;
 const MAX_SIDEBAR_W = 640;
@@ -144,9 +144,9 @@ export default {
     ClosePromptDialog,
     UpdateDialog,
     SshAuthDialog,
-    AiWorkspaceView: defineAsyncComponent(() => import('./components/views/AiWorkspaceView.vue')),
-    SftpPage: defineAsyncComponent(() => import('./components/views/SftpPage.vue')),
-    SessionWindow: defineAsyncComponent(() => import('./components/views/SessionWindow.vue')),
+    AiWorkspaceView: defineAsyncComponent(() => import('@/src/components/views/AiWorkspaceView.vue')),
+    SftpPage: defineAsyncComponent(() => import('@/src/components/views/SftpPage.vue')),
+    SessionWindow: defineAsyncComponent(() => import('@/src/components/views/SessionWindow.vue')),
   },
   data() {
     const defaultSideWidth = defaultSidebarWidth();

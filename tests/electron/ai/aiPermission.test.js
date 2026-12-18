@@ -13,7 +13,7 @@ const {
   urlPattern,
   pathRule,
   wildcard,
-} = require('../../../electron/ai/aiPermission');
+} = require('@/electron/ai/aiPermission');
 
 describe('通配符匹配', () => {
   it('* 跨路径分隔符，? 只匹配单字符', () => {

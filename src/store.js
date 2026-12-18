@@ -1,10 +1,10 @@
 import { reactive } from 'vue';
-import { api, unwrap } from './api';
-import { applySettings, t } from './i18n';
-import { resolveAdvanced } from './constants';
-import { getProtocol } from './protocols';
-import { DASH_DEFAULT_LAYOUT } from './lib/dashWidgets.js';
-import { normalizeLayout } from './lib/dashGrid.js';
+import { api, unwrap } from '@/src/api';
+import { applySettings, t } from '@/src/i18n';
+import { resolveAdvanced } from '@/src/constants';
+import { getProtocol } from '@/src/protocols';
+import { DASH_DEFAULT_LAYOUT } from '@/src/lib/dashWidgets.js';
+import { normalizeLayout } from '@/src/lib/dashGrid.js';
 
 export const store = reactive({
   aiLibraryRevision: 0,
@@ -27,6 +27,7 @@ export const store = reactive({
   updateJob: updateJob(),
   /** 备份弹窗模式：'' 关闭，'export' 导出，'import' 导入 */
   backupDialog: '',
+  restoredSettingsRevision: 0,
   logDialog: false,
   assetDialog: { visible: false, editId: null, gid: null, cloneId: null, viewId: null },
   groupDialog: { visible: false, editId: null },
@@ -135,14 +136,14 @@ export function loadDashboard(settings) {
 }
 
 export async function saveDashboard() {
-  await api.updateSettings({
+  unwrap(await api.updateSettings({
     homeDashboard: {
       layout: dashboard.layout.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
       cfg: { monitor: dashboard.cfg.monitor.slice() },
       monitorIntervalSec: dashboard.monitorIntervalSec,
       carouselSec: dashboard.carouselSec,
     },
-  });
+  }));
 }
 
 const workspaceTargetTransports = new Set();
@@ -263,7 +264,7 @@ function updateJob(version = '', state = 'idle') {
 export async function ignoreUpdateVersion(version) {
   const v = String(version || '').trim();
   if (!v) return;
-  await api.updateSettings({ skippedUpdateVersion: v });
+  unwrap(await api.updateSettings({ skippedUpdateVersion: v }));
   await refresh();
 }
 

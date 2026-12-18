@@ -48,7 +48,7 @@
 | `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
 | `website/` | 独立官网工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/dist/` 可直接静态托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；下载链接指向代码托管平台 Releases，不自建资源托管 |
-| `tests/` | Vitest 单测集中目录，按被测源码层级镜像（`tests/src/…`、`tests/electron/…`）；统一用 `*.test.js`，不把测试放进业务目录；导入路径按新位置调整，`createRequire`、`require.resolve` 等按测试文件位置解析的依赖也要同步改写 |
+| `tests/` | Vitest 单测集中目录，按被测源码层级镜像（`tests/src/…`、`tests/electron/…`）；统一用 `*.test.js`，不把测试放进业务目录；模块引用统一使用 `@/` 别名，`tests/setup.js` 为 `createRequire` 等 CommonJS 解析补齐同一别名；`require.resolve`、`createRequire` 等按测试文件位置解析的路径也同步使用 `@/` |
 | `.github/workflows/` | CI（`ci.yml`）：Node 24 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
 
 - 普通页面使用 store 页签；SFTP 使用独立窗口的 `#/sftp` 入口（会话由 `sftp:add-session` 事件交给面板，不靠 URL 传资产），拆分出去的会话窗口使用 `#window?gid=…`（一个窗口承载多条页签），两者都不擅自迁移为另一套路由。
@@ -59,6 +59,7 @@
 ## 3. 编码风格
 
 - 沿用当前 JavaScript 风格：两空格缩进、单引号、分号；Vue 单文件组件按 template、script、style 排列。
+- **模块引用路径**：项目源码（`src/`、`electron/`、`tests/`、`website/src/`）内的模块引用统一使用 `@/` 别名，`@` 指向仓库根（`vite.config.mjs` 与 `website/vite.config.mjs` 的 `resolve.alias`），例如 `@/src/store`、`@/electron/sftp/EditManager`、`@/screenshots/ssh-1.png`；包括 JS/Vue 的 `import`、动态 `import()`、`require`、`require.resolve`、`vi.mock` 以及模板资源（如 `<img src="@/src/assets/logo.svg">`）。禁止使用 `./`、`../`、`../../../../` 等相对路径；CommonJS 侧由 `electron/main.js` 与 `tests/setup.js` 注册 `@/` 解析钩子，`jsconfig.json` 的 `paths` 同步映射 `@/*` 供 IDE 解析。
 - Vue 组件文件使用 PascalCase，普通变量与函数使用 camelCase，协议 ID 使用稳定的小写字符串，常量使用 UPPER_SNAKE_CASE。
 - 不为局部需求引入 TypeScript、把既有组件改写成 Composition API/`setup`，或新状态库（Pinia/Vuex）。注意区分：**不为了风格而迁移写法**，不等于可以用 Vue 2 API——语义必须符合 Vue 3，见第 4 节。第三方依赖（现成轮子）可以引入，但必须先给出候选、实测体积与模块格式、说明取舍并获得用户批准；做技术调研时应主动优先推荐可用的轮子，而不是默认自研。
 - 简单条件赋值优先用清晰的三目表达式；复杂分支使用早返回，不堆叠多层三目或重复状态守卫。
@@ -156,7 +157,7 @@
 - 面板、根节点和 document 的多层监听不能导致同一次 drop 重复传输；保持事件传播控制和去重锁。
 - 不随意合并 `onZoneDrop` 与 `runDrop`：前者处理面板直传，后者是区域判定与 document 兜底；两者的文件/文件夹分发统一收敛在 `transferMethods.runTransfers(items, zoneSide, destDir)`（文件走 `uploadPaths`/`downloadPaths`，文件夹走 `transferFolderUpload`/`transferFolderDownload` 聚合任务），目标目录由 `dragDropMethods.localDropDir` 解析。
 - 面板 `selected` 是名称数组，选中状态由 `selectionMethods` 持有：普通单击替换、多选修饰键切换（macOS 用 Cmd、其他平台用 Ctrl）、Shift 按锚点范围选、空白区橡皮筋框选、Ctrl/Cmd+A 全选、Escape 清空；导航与刷新必须同时清空选中与锚点。框选只能从 `.file-list` 空白处起手，行上按下要保持 HTML5 拖拽语义。
-- 本机文件管理器复制的文件用 Ctrl/Cmd+V 上传到远端当前目录（`transferMethods.pasteFromClipboard`，与远端空白区右键「粘贴」共用同一条路径），未连接时不劫持按键。Windows 下 Electron 读不到 `CF_HDROP`（Chromium 不透出该格式，`FileNameW` 只有首项），完整列表由主进程经 `Get-Clipboard -Format FileDropList` 获取，仅在真正粘贴时调用；菜单置灰判断走廉价的 `FileNameW` 探测。
+- 本机文件管理器复制的文件用 Ctrl/Cmd+V 上传到远端当前目录（`transferMethods.pasteFromClipboard`，与远端空白区右键「粘贴」共用同一条路径），未连接时不劫持按键。主进程通过 Electron 45 的 `clipboard.read()` 读取原生文件引用映射的 `text/uri-list`，菜单可用性与粘贴共用同一文件列表入口。
 - 拖拽载荷是 `{ side, list }`：被拖行属于选中集时携带全部选中项，否则只携带该行；右键菜单项随选中数量变化（多项时不提供重命名，删除按数量切换确认文案）。空白处右键固定包含新建目录、刷新、全选（远端侧另有粘贴）。
 - 列头排序由页面按侧持有 `{ key: 'name'|'size'|'time', dir }`，统一经 `utils.sortItems` 排序：`..` 恒在首位、目录先于文件、组内按列排序。按时间排序依赖主进程 `SftpManager.list`/`localList` 返回的原始 `mtimeMs`，不要用本地化后的 `mtime` 字符串比较；新增列表字段时同步两处。
 - 保持本机/远端路径规则独立，不能用 Windows 分隔符拼远端路径，也不能让路径工具变更悄悄改变已有目标位置。

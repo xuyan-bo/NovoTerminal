@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const {
   listDir, transfer, inspectSource, resolveTargetPath, openSftp,
   posixJoin, posixBase, posixDir, fmtSize,
-} = require('../../../electron/ai/aiTransfer');
+} = require('@/electron/ai/aiTransfer');
 
 let root;
 beforeEach(() => {

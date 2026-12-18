@@ -85,8 +85,8 @@
 </template>
 
 <script>
-import { store, api, unwrap } from '../../store';
-import { t } from '../../i18n';
+import { store, api, unwrap } from '@/src/store';
+import { t } from '@/src/i18n';
 
 const MODES = ['inline', 'credential'];
 

@@ -13,7 +13,7 @@ import {
   hexToRgba,
   mixHex,
   reapplyAppearance,
-} from '../../../src/lib/appearance';
+} from '@/src/lib/appearance';
 
 const HEX6 = /^#[0-9a-f]{6}$/;
 

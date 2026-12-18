@@ -1,11 +1,18 @@
-import { expect, it, vi } from 'vitest';
-import { api } from '../../../../src/store';
-import HomeAiUsageWidget from '../../../../src/components/home/HomeAiUsageWidget.vue';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api } from '@/src/store';
+import HomeAiUsageWidget from '@/src/components/home/HomeAiUsageWidget.vue';
 
-vi.mock('../../../../src/store', () => ({
+vi.mock('@/src/store', () => ({
   api: { homeAiUsage: vi.fn() },
   unwrap: (value) => value,
 }));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 18, 9));
+  api.homeAiUsage.mockReset();
+});
+afterEach(() => vi.useRealTimers());
 
 it('切换时间范围后忽略晚到的上一范围结果', async () => {
   const week = Promise.withResolvers();
@@ -13,7 +20,6 @@ it('切换时间范围后忽略晚到的上一范围结果', async () => {
   api.homeAiUsage.mockReturnValueOnce(week.promise).mockReturnValueOnce(month.promise);
   const widget = {
     ...HomeAiUsageWidget.methods, range: '7', raw: null,
-    get sinceMs() { return Number(this.range); },
   };
   HomeAiUsageWidget.created.call(widget);
   const loadingWeek = widget.load();
@@ -23,6 +29,24 @@ it('切换时间范围后忽略晚到的上一范围结果', async () => {
   await loadingMonth;
   week.resolve({ sessions: 7 });
   await loadingWeek;
-  expect(api.homeAiUsage.mock.calls).toEqual([[{ sinceMs: 7 }], [{ sinceMs: 30 }]]);
+  expect(api.homeAiUsage.mock.calls).toEqual([
+    [{ sinceMs: new Date(2026, 11, 12).getTime() }],
+    [{ sinceMs: new Date(2026, 10, 19).getTime() }],
+  ]);
   expect(widget.raw).toEqual({ sessions: 30 });
+});
+
+it('范围不变也会跨日滚动，趋势从查询起点起恰好显示七个本地日期', async () => {
+  api.homeAiUsage.mockResolvedValue({ days: [] });
+  const widget = { ...HomeAiUsageWidget.methods, range: '7', raw: null };
+  HomeAiUsageWidget.created.call(widget);
+  await widget.load();
+  expect(api.homeAiUsage).toHaveBeenLastCalledWith({ sinceMs: new Date(2026, 11, 12).getTime() });
+
+  vi.setSystemTime(new Date(2026, 11, 19, 9));
+  await widget.load();
+  expect(api.homeAiUsage).toHaveBeenLastCalledWith({ sinceMs: new Date(2026, 11, 13).getTime() });
+  expect(HomeAiUsageWidget.computed.trendDays.call(widget).map(({ d }) => d)).toEqual([
+    '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19',
+  ]);
 });

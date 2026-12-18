@@ -21,8 +21,8 @@
 </template>
 
 <script>
-import { api, unwrap } from '../../store';
-import { t } from '../../i18n';
+import { api, unwrap } from '@/src/store';
+import { t } from '@/src/i18n';
 
 function makeRequestId() {
   const rand = typeof crypto !== 'undefined' && crypto.randomUUID

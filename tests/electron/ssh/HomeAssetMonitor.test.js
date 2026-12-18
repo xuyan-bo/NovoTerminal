@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { HomeAssetMonitor } = require('../../../electron/ssh/HomeAssetMonitor');
+const { HomeAssetMonitor } = require('@/electron/ssh/HomeAssetMonitor');
 
 it('连接参数改变后停止旧采样，后续刷新只采集新主机', () => {
   const monitor = new HomeAssetMonitor();

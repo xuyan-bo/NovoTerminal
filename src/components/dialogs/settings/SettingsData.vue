@@ -24,8 +24,8 @@
 </template>
 
 <script>
-import { api, unwrap, connectionErrorMessage } from '../../../store';
-import { t } from '../../../i18n';
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
 
 export default {
   name: 'SettingsData',

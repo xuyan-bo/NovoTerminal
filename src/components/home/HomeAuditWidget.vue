@@ -25,8 +25,8 @@
 </template>
 
 <script>
-import { api, store } from '../../store';
-import { formatTime } from '../../i18n';
+import { api, store } from '@/src/store';
+import { formatTime } from '@/src/i18n';
 
 /** 只消费日志里已经持久化的技术事件，不新增采集 */
 const SOURCES = new Set(['ssh', 'telnet', 'sftp', 'session', 'rdp', 'vnc']);

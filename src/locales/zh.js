@@ -1178,6 +1178,7 @@ export default {
   'err.LOCAL_LIST': '读取本机目录失败',
   'err.LOCAL_PATH': '本机路径无效',
   'err.LOCAL_WRITE': '无法写入本地文件',
+  'err.SFTP_STAT': '无法检查远端文件',
   'err.LOCAL_READ': '无法读取本地文件（可能被系统占用）',
   'err.EISDIR': '该路径是文件夹，请使用文件夹传输',
   'err.SSH_OWNER': '当前窗口无权执行该操作',

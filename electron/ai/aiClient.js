@@ -7,7 +7,7 @@
  */
 
 const { OpenAI } = require('openai');
-const { appFetch } = require('../proxy');
+const { appFetch } = require('@/electron/proxy');
 
 const REQUEST_TIMEOUT_MS = 90000;
 const TEST_TIMEOUT_MS = 12000;

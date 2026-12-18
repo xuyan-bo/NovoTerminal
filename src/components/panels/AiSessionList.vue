@@ -90,7 +90,7 @@
 </template>
 
 <script>
-import { pad2 } from '../../lib/aiSession';
+import { pad2 } from '@/src/lib/aiSession';
 
 export default {
   name: 'AiSessionList',

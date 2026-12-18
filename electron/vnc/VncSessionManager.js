@@ -1,5 +1,5 @@
 const { webContents } = require('electron');
-const { VncProxy } = require('../session/VncProxy');
+const { VncProxy } = require('@/electron/session/VncProxy');
 
 const ADVANCED_VNC_DEFAULTS = {
   password: '',

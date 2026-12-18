@@ -23,7 +23,7 @@
 </template>
 
 <script>
-import { AI_SHOT } from '../data/shots.js';
+import { AI_SHOT } from '@/website/src/data/shots.js';
 
 export default {
   name: 'AiSection',

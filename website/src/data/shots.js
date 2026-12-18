@@ -1,23 +1,23 @@
 // 截图全部复用仓库根 screenshots/，由 Vite 打包进产物，文件名做哈希。
-import ssh1 from '../../../screenshots/ssh-1.png';
-import ssh2 from '../../../screenshots/ssh-2.png';
-import ssh3 from '../../../screenshots/ssh-3.png';
-import homeDark from '../../../screenshots/home-dark.png';
-import homeLight from '../../../screenshots/home-light.png';
-import assetTree from '../../../screenshots/asset-tree.png';
-import asset from '../../../screenshots/asset.png';
-import credentials1 from '../../../screenshots/credentials-1.png';
-import credentials2 from '../../../screenshots/credentials-2.png';
-import rdp1 from '../../../screenshots/rdp-1.png';
-import rdp3 from '../../../screenshots/rdp-3.png';
-import vnc1 from '../../../screenshots/vnc-1.png';
-import vnc2 from '../../../screenshots/vnc-2.png';
-import sftp from '../../../screenshots/sftp.png';
-import tabs from '../../../screenshots/tabs.png';
-import logs from '../../../screenshots/logs.png';
-import settings1 from '../../../screenshots/settings-1.png';
-import settings2 from '../../../screenshots/settings-2.png';
-import settings3 from '../../../screenshots/settings-3.png';
+import ssh1 from '@/screenshots/ssh-1.png';
+import ssh2 from '@/screenshots/ssh-2.png';
+import ssh3 from '@/screenshots/ssh-3.png';
+import homeDark from '@/screenshots/home-dark.png';
+import homeLight from '@/screenshots/home-light.png';
+import assetTree from '@/screenshots/asset-tree.png';
+import asset from '@/screenshots/asset.png';
+import credentials1 from '@/screenshots/credentials-1.png';
+import credentials2 from '@/screenshots/credentials-2.png';
+import rdp1 from '@/screenshots/rdp-1.png';
+import rdp3 from '@/screenshots/rdp-3.png';
+import vnc1 from '@/screenshots/vnc-1.png';
+import vnc2 from '@/screenshots/vnc-2.png';
+import sftp from '@/screenshots/sftp.png';
+import tabs from '@/screenshots/tabs.png';
+import logs from '@/screenshots/logs.png';
+import settings1 from '@/screenshots/settings-1.png';
+import settings2 from '@/screenshots/settings-2.png';
+import settings3 from '@/screenshots/settings-3.png';
 
 export const HERO_SHOTS = [
   { id: 'ai', src: ssh3 },

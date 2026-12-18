@@ -8,9 +8,9 @@ import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 
 const require = createRequire(import.meta.url);
-const { isReadOnly, createTools } = require('../../../electron/ai/aiTools');
-const { spawn, channelDegraded } = require('../../../electron/ssh/exec');
-const { runWorkflow } = require('../../../electron/ai/aiOps');
+const { isReadOnly, createTools } = require('@/electron/ai/aiTools');
+const { spawn, channelDegraded } = require('@/electron/ssh/exec');
+const { runWorkflow } = require('@/electron/ai/aiOps');
 
 describe('SSH 通道限流', () => {
   it('同一连接最多打开两个通道，取消排队不会下发命令', async () => {

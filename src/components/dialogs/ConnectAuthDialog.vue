@@ -63,8 +63,8 @@
 </template>
 
 <script>
-import { store, api } from '../../store';
-import { t } from '../../i18n';
+import { store, api } from '@/src/store';
+import { t } from '@/src/i18n';
 
 function emptyForm() {
   // 走到这个弹窗就是「没配好凭证」，所以默认落在手填；选已有凭证是次要分支

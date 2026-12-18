@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { LogStore } = require('../../../electron/logs/logStore');
+const { LogStore } = require('@/electron/logs/logStore');
 
 it('清理部分日志失败时报告错误，并清理其余可删除文件', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-clear-'));

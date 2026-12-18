@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   pad2, clip, fmtS, fmtK, isUserRow, EMPTY_CTX,
   newTurn, splitSegments, isBadStep, closeTurn, rowsFromRecord,
-} from '../../../src/lib/aiSession';
+} from '@/src/lib/aiSession';
 
 const node = (nk, extra = {}) => ({ key: 'k' + Math.random(), nk, ...extra });
 

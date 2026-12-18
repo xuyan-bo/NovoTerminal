@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const { app, safeStorage } = require('electron');
-const { AI_DEFAULTS, normalize: normalizeAi } = require('../ai/aiSettings');
-const { normalizeNetwork } = require('../proxy');
-const { validateDataMove } = require('./dataMigration');
+const { AI_DEFAULTS, normalize: normalizeAi } = require('@/electron/ai/aiSettings');
+const { normalizeNetwork } = require('@/electron/proxy');
+const { sameDataDirectory, validateDataMove } = require('@/electron/store/dataMigration');
 
 const CIPHER_PREFIX = 'novoterminal1:';
 
@@ -423,7 +423,7 @@ class AssetStore {
   async setCustomPath(dir) {
     if (!dir) return this.file;
     const target = path.join(dir, 'novoterminal.json');
-    if (target === this.file) return this.file;
+    if (target === this.file || sameDataDirectory(this.dataDir(), dir)) return this.file;
     const existing = fs.existsSync(target) || fs.existsSync(target + '.bak');
     if (!existing && !validateDataMove(this.dataDir(), dir)) return this.file;
     await this.persistPending();
@@ -591,10 +591,10 @@ class AssetStore {
   /**
    * 把持久化的 groups[] 收敛成可用的分组树：groups 仍是扁平数组，层级由 pid 表达。
    */
-  normalizeTree() {
-    if (!Array.isArray(this.data.groups)) this.data.groups = [];
+  normalizeTree(data = this.data) {
+    if (!Array.isArray(data.groups)) data.groups = [];
     const ids = new Set();
-    this.data.groups.forEach((g) => {
+    data.groups.forEach((g) => {
       if (!g || typeof g !== 'object') return;
       if (!Array.isArray(g.nodes)) g.nodes = [];
       if (typeof g.open !== 'boolean') g.open = true;
@@ -603,19 +603,19 @@ class AssetStore {
       ids.add(g.id);
     });
     // 父级不存在的节点回落到根，避免断链分支从界面上消失
-    this.data.groups.forEach((g) => {
+    data.groups.forEach((g) => {
       if (g.pid && !ids.has(g.pid)) g.pid = '';
     });
-    this.breakParentCycles();
+    this.breakParentCycles(data.groups);
     // 记录只在资产存在时才有意义：还原备份或手改数据后，指向已消失资产的记录一并收敛掉
     const alive = new Set();
-    this.data.groups.forEach((g) => g.nodes.forEach((n) => alive.add(n.id)));
-    this.data.recent = (this.data.recent || []).filter((r) => alive.has(r.id));
+    data.groups.forEach((g) => g.nodes.forEach((n) => alive.add(n.id)));
+    data.recent = (data.recent || []).filter((r) => alive.has(r.id));
   }
 
   /** pid 链成环（手改数据或导入异常）时断掉成环的那一条 */
-  breakParentCycles() {
-    this.data.groups.forEach((g) => {
+  breakParentCycles(groups) {
+    groups.forEach((g) => {
       const seen = new Set([g.id]);
       let cur = g;
       while (cur.pid) {
@@ -624,7 +624,7 @@ class AssetStore {
           break;
         }
         seen.add(cur.pid);
-        cur = this.data.groups.find((x) => x.id === cur.pid);
+        cur = groups.find((x) => x.id === cur.pid);
         if (!cur) break;
       }
     });
@@ -780,16 +780,13 @@ class AssetStore {
   }
 
   /** 把分组放到同一父级的兄弟之后；根级则接到数组末尾 */
-  placeFolder(g) {
-    const cur = this.data.groups.indexOf(g);
-    if (cur >= 0) this.data.groups.splice(cur, 1);
-    const sibs = this.childFolders(g.pid);
-    const last = sibs[sibs.length - 1];
-    const parent = this.findGroup(g.pid);
-    let at = this.data.groups.length;
-    if (last) at = this.data.groups.indexOf(last) + 1;
-    else if (parent) at = this.data.groups.indexOf(parent) + 1;
-    this.data.groups.splice(at, 0, g);
+  placeFolder(groups, g) {
+    const cur = groups.indexOf(g);
+    if (cur >= 0) groups.splice(cur, 1);
+    const last = groups.findLast((group) => (group.pid || '') === (g.pid || ''));
+    const parent = groups.find((group) => group.id === g.pid);
+    const after = last || parent;
+    groups.splice(after ? groups.indexOf(after) + 1 : groups.length, 0, g);
   }
 
   async createGroup(payload) {
@@ -804,15 +801,23 @@ class AssetStore {
       open: true,
       nodes: [],
     };
-    this.placeFolder(g);
-    await this.persist();
+    const groups = [...this.data.groups];
+    this.placeFolder(groups, g);
+    await this.replaceData({ ...this.data, groups });
     this.logEvent('info', 'group created', { gid: g.id, pid, name: g.name });
     return this.snapshot();
   }
 
   async updateGroup(gid, payload) {
-    const g = this.requireGroup(gid);
+    const current = this.requireGroup(gid);
     const input = payload || {};
+    if (typeof input.open === 'boolean' && Object.keys(input).length === 1) {
+      current.open = input.open;
+      this.persistSoon();
+      return this.snapshot();
+    }
+    const g = { ...current };
+    const groups = this.data.groups.map((group) => group === current ? g : group);
     if ('pid' in input) {
       const pid = input.pid || '';
       if (pid === g.id) throw new Error(this.L('分组不能挂到自己下面', 'A group cannot contain itself'));
@@ -824,16 +829,14 @@ class AssetStore {
       }
       if (pid !== (g.pid || '')) {
         g.pid = pid;
-        this.placeFolder(g);
-        this.logEvent('info', 'group moved', { gid: g.id, pid, name: g.name });
+        this.placeFolder(groups, g);
       }
     }
     if (input.name) g.name = input.name;
     if (input.color) g.color = input.color;
     if (typeof input.open === 'boolean') g.open = input.open;
-    const openOnly = typeof input.open === 'boolean' && Object.keys(input).length === 1;
-    if (openOnly) this.persistSoon();
-    else await this.persist();
+    await this.replaceData({ ...this.data, groups });
+    if (g.pid !== current.pid) this.logEvent('info', 'group moved', { gid: g.id, pid: g.pid, name: g.name });
     return this.snapshot();
   }
 
@@ -843,7 +846,9 @@ class AssetStore {
    */
   async reorderGroups(p) {
     const input = p || {};
-    const g = this.requireGroup(input.fromId);
+    const current = this.requireGroup(input.fromId);
+    const g = { ...current };
+    const groups = this.data.groups.map((group) => group === current ? g : group);
     const toGid = input.toGid || '';
     if (toGid) {
       this.requireGroup(toGid);
@@ -859,14 +864,14 @@ class AssetStore {
     }
     g.pid = toGid;
     if (before) {
-      this.data.groups.splice(this.data.groups.indexOf(g), 1);
-      this.data.groups.splice(this.data.groups.indexOf(before), 0, g);
+      groups.splice(groups.indexOf(g), 1);
+      groups.splice(groups.indexOf(before), 0, g);
     } else {
-      this.placeFolder(g);
+      this.placeFolder(groups, g);
     }
-    const parent = this.findGroup(toGid);
-    if (parent) parent.open = true;
-    await this.persist();
+    const parentIndex = groups.findIndex((group) => group.id === toGid);
+    if (parentIndex >= 0) groups[parentIndex] = { ...groups[parentIndex], open: true };
+    await this.replaceData({ ...this.data, groups });
     this.logEvent('info', 'group moved', { gid: g.id, toGid, beforeId });
     return this.snapshot();
   }
@@ -880,19 +885,19 @@ class AssetStore {
     const assetId = p && p.assetId;
     const hit = assetId ? this.findAsset(assetId) : null;
     if (!hit) throw new Error(this.L('资产不存在', 'Asset not found'));
-    const fromG = hit.group;
-    const asset = hit.asset;
-    const toG = p.toGid ? this.requireGroup(p.toGid) : fromG;
-
-    fromG.nodes = fromG.nodes.filter((n) => n.id !== assetId);
+    const source = hit.group;
+    const target = p.toGid ? this.requireGroup(p.toGid) : source;
+    const fromG = { ...source, nodes: source.nodes.filter((n) => n.id !== assetId) };
+    const toG = target === source ? fromG : { ...target, nodes: [...target.nodes] };
     let insertAt = toG.nodes.length;
     if (p.beforeAssetId) {
       const bi = toG.nodes.findIndex((n) => n.id === p.beforeAssetId);
       if (bi >= 0) insertAt = bi;
     }
-    toG.nodes.splice(insertAt, 0, asset);
+    toG.nodes.splice(insertAt, 0, hit.asset);
     toG.open = true;
-    await this.persist();
+    const groups = this.data.groups.map((g) => g === source ? fromG : g === target ? toG : g);
+    await this.replaceData({ ...this.data, groups });
     this.logEvent('info', 'asset moved', {
       assetId,
       fromGid: fromG.id,
@@ -944,8 +949,8 @@ class AssetStore {
       aiAccess: payload.aiAccess === 'allow' ? 'allow' : 'deny',
       methods: normalizeAssetMethods(payload.methods),
     };
-    g.nodes.push(asset);
-    await this.persist();
+    const groups = this.data.groups.map((group) => group === g ? { ...g, nodes: [...g.nodes, asset] } : group);
+    await this.replaceData({ ...this.data, groups });
     this.logEvent('info', 'asset created', { assetId: asset.id, gid: g.id, name: asset.name, host: asset.host });
     return { snapshot: this.snapshot(), asset };
   }
@@ -953,8 +958,9 @@ class AssetStore {
   async updateAsset(aid, payload) {
     const hit = this.findAsset(aid);
     if (!hit) throw new Error('asset not found');
-    const targetGid = payload.gid;
-    let { group, asset } = hit;
+    const { group } = hit;
+    const target = payload.gid && payload.gid !== group.id ? this.requireGroup(payload.gid) : group;
+    const asset = { ...hit.asset };
     Object.assign(asset, {
       name: payload.name != null ? payload.name : asset.name,
       icon:
@@ -970,19 +976,20 @@ class AssetStore {
       aiAccess: payload.aiAccess != null ? (payload.aiAccess === 'allow' ? 'allow' : 'deny') : asset.aiAccess,
     });
     if (payload.auth != null) asset.auth = normalizeMainAuth(payload.auth);
-    if (targetGid && targetGid !== group.id) {
-      const ng = this.requireGroup(targetGid);
-      const fromGid = group.id;
-      group.nodes = group.nodes.filter((n) => n.id !== aid);
-      ng.nodes.push(asset);
-      ng.open = true;
-      group = ng;
-      this.logEvent('info', 'asset moved', { assetId: aid, fromGid, toGid: ng.id });
-    }
-    await this.persist();
+    const moved = group !== target;
+    const groups = this.data.groups.map((g) => {
+      if (g === group) {
+        const nodes = moved ? g.nodes.filter((n) => n.id !== aid) : g.nodes.map((n) => n.id === aid ? asset : n);
+        return { ...g, nodes };
+      }
+      if (g === target) return { ...g, nodes: [...g.nodes, asset], open: true };
+      return g;
+    });
+    await this.replaceData({ ...this.data, groups });
+    if (moved) this.logEvent('info', 'asset moved', { assetId: aid, fromGid: group.id, toGid: target.id });
     this.logEvent('info', 'asset updated', {
       assetId: aid,
-      gid: group.id,
+      gid: target.id,
       name: asset.name,
       host: asset.host,
     });
@@ -1071,8 +1078,10 @@ class AssetStore {
     if (!auth) throw new Error(this.L('凭证信息不完整，无法记住', 'Credential is incomplete; nothing was saved'));
     row.auth = auth;
     methods[methodId] = row;
-    hit.asset.methods = methods;
-    await this.persist();
+    const groups = this.data.groups.map((g) => g === hit.group
+      ? { ...g, nodes: g.nodes.map((asset) => asset === hit.asset ? { ...asset, methods } : asset) }
+      : g);
+    await this.replaceData({ ...this.data, groups });
     this.logEvent('info', 'method credential remembered', {
       assetId: aid,
       methodId,
@@ -1084,8 +1093,7 @@ class AssetStore {
   async createCredential(payload) {
     const credential = normalizeCredential(this.assertCredentialSecrets(payload), null);
     credential.name = credential.name || this.L('未命名凭证', 'Unnamed credential');
-    this.data.credentials.push(credential);
-    await this.persist();
+    await this.replaceData({ ...this.data, credentials: [...this.data.credentials, credential] });
     this.logEvent('info', 'credential created', {
       credentialId: credential.id,
       name: credential.name,
@@ -1100,8 +1108,9 @@ class AssetStore {
     const index = this.data.credentials.indexOf(current);
     const credential = normalizeCredential(this.assertCredentialSecrets(payload), current);
     credential.name = credential.name || this.L('未命名凭证', 'Unnamed credential');
-    this.data.credentials[index] = credential;
-    await this.persist();
+    const credentials = [...this.data.credentials];
+    credentials[index] = credential;
+    await this.replaceData({ ...this.data, credentials });
     this.logEvent('info', 'credential updated', {
       credentialId: cid,
       name: credential.name,
@@ -1177,13 +1186,13 @@ class AssetStore {
     const moved = this.requireCredential(fromId);
     const beforeId = p && p.beforeId && p.beforeId !== fromId ? p.beforeId : null;
     const before = beforeId ? this.requireCredential(beforeId) : null;
-    this.data.credentials.splice(this.data.credentials.indexOf(moved), 1);
-    this.data.credentials.splice(
-      before ? this.data.credentials.indexOf(before) : this.data.credentials.length,
+    const credentials = this.data.credentials.filter((credential) => credential !== moved);
+    credentials.splice(
+      before ? credentials.indexOf(before) : credentials.length,
       0,
       moved
     );
-    await this.persist();
+    await this.replaceData({ ...this.data, credentials });
     this.logEvent('info', 'credential moved', { credentialId: fromId, beforeId });
     return this.snapshot();
   }
@@ -1216,10 +1225,8 @@ class AssetStore {
   }
 
   async removeRecent(id, method) {
-    this.data.recent = (this.data.recent || []).filter(
-      (r) => !(r.id === id && r.method === method)
-    );
-    await this.persist();
+    const recent = (this.data.recent || []).filter((r) => !(r.id === id && r.method === method));
+    await this.replaceData({ ...this.data, recent });
     return this.snapshot();
   }
 
@@ -1263,13 +1270,7 @@ class AssetStore {
     if (credentials !== null) {
       data.credentials = this.parseCredentials(credentials);
     }
-    const previous = this.data;
-    try {
-      this.data = data;
-      if (assets !== null) this.normalizeTree();
-    } finally {
-      this.data = previous;
-    }
+    if (assets !== null) this.normalizeTree(data);
     await this.replaceData(data);
   }
 
@@ -1284,10 +1285,9 @@ class AssetStore {
   }
 
   async importGroups(jsonText) {
-    this.data.groups = this.parseGroups(jsonText);
-    // 导出的扁平分组可能没有 pid，重新补默认值并修断链/成环
-    this.normalizeTree();
-    await this.persist();
+    const data = { ...this.data, groups: this.parseGroups(jsonText) };
+    this.normalizeTree(data);
+    await this.replaceData(data);
     return this.snapshot();
   }
 

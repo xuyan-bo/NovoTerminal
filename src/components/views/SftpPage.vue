@@ -170,17 +170,17 @@
 
 <script>
 import { reactive } from 'vue';
-import { api, unwrap, connectionErrorMessage, refresh } from '../../store';
-import { t } from '../../i18n';
-import CtxMenu from '../common/CtxMenu.vue';
-import SftpNameDialog from '../dialogs/SftpNameDialog.vue';
-import SftpFilePanel from '../sftp/SftpFilePanel.vue';
-import SftpTransferQueue from '../sftp/SftpTransferQueue.vue';
-import { PARENT_ROW, joinLocal, joinRemote, localPathOf, parentLocal, parentRemote, normalizeRemotePath, sortItems } from '../sftp/utils';
-import taskMethods from '../sftp/taskMethods';
-import transferMethods from '../sftp/transferMethods';
-import dragDropMethods from '../sftp/dragDropMethods';
-import selectionMethods from '../sftp/selectionMethods';
+import { api, unwrap, connectionErrorMessage, refresh } from '@/src/store';
+import { t } from '@/src/i18n';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
+import SftpNameDialog from '@/src/components/dialogs/SftpNameDialog.vue';
+import SftpFilePanel from '@/src/components/sftp/SftpFilePanel.vue';
+import SftpTransferQueue from '@/src/components/sftp/SftpTransferQueue.vue';
+import { PARENT_ROW, joinLocal, joinRemote, localPathOf, parentLocal, parentRemote, normalizeRemotePath, sortItems } from '@/src/components/sftp/utils';
+import taskMethods from '@/src/components/sftp/taskMethods';
+import transferMethods from '@/src/components/sftp/transferMethods';
+import dragDropMethods from '@/src/components/sftp/dragDropMethods';
+import selectionMethods from '@/src/components/sftp/selectionMethods';
 
 const TAB_DRAG_TYPE = 'application/x-novoterminal-sftp-tab';
 

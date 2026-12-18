@@ -76,7 +76,7 @@
 </template>
 
 <script>
-import { isTaskFinished, transferErrorText } from './utils';
+import { isTaskFinished, transferErrorText } from '@/src/components/sftp/utils';
 
 const ROW_HEIGHT = 40;
 const OVERSCAN = 6;

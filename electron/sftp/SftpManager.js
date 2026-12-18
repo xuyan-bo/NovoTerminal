@@ -1,7 +1,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createSshConnection } = require('../ssh/connection');
+const { createSshConnection } = require('@/electron/ssh/connection');
 
 function formatSize(n) {
   const num = Number(n) || 0;
@@ -96,6 +96,7 @@ class SftpManager {
       task.speed = 0;
     }
     const settled = this._isFinished(task);
+    if (task.status === 'error' && task._touched && !task._partialCleanup) this._cleanupCanceledTasks([task]);
     // Chunk callbacks run per request; without this bound a folder of tiny files
     // floods the renderer with one IPC event per chunk per task.
     if (!settled && !(opts && opts.force) && task._lastSent && now - task._lastSent < PROGRESS_INTERVAL_MS) {
@@ -129,7 +130,7 @@ class SftpManager {
     if (settled) {
       const onSettled = task._onSettled;
       task._onSettled = null;
-      onSettled?.();
+      onSettled?.(task.status);
       if (task.status === 'done') {
         this.log &&
           this.log.info('sftp', 'sftp transfer done', {
@@ -733,17 +734,18 @@ class SftpManager {
   }
 
   stat(connId, remotePath) {
-    return new Promise((resolve) => {
-      try {
-        const c = this._conn(connId);
-        c.sftp.stat(remotePath, (err, st) => {
-          if (err || !st) return resolve({ exists: false });
-          const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : false;
-          resolve({ exists: true, isDir, size: Number(st.size) || 0 });
-        });
-      } catch (_) {
-        resolve({ exists: false });
-      }
+    return new Promise((resolve, reject) => {
+      const c = this._conn(connId);
+      c.sftp.stat(remotePath, (err, st) => {
+        if (err?.code === 2 || err?.code === 'ENOENT') return resolve({ exists: false });
+        if (err || !st) {
+          return reject(this._remoteError('STAT', err, 'sftp stat failed', {
+            connId, host: c.host, port: c.port, path: remotePath,
+          }));
+        }
+        const isDir = typeof st.isDirectory === 'function' ? st.isDirectory() : false;
+        resolve({ exists: true, isDir, size: Number(st.size) || 0 });
+      });
     });
   }
 
@@ -803,8 +805,10 @@ class SftpManager {
     try {
       const st = fs.statSync(p);
       return { exists: true, isDir: st.isDirectory(), size: st.size };
-    } catch (_) {
-      return { exists: false };
+    } catch (error) {
+      if (error.code === 'ENOENT') return { exists: false };
+      this.log?.warn('sftp', 'local stat failed', { path: p, code: error.code });
+      throw Object.assign(error, { code: 'LOCAL_READ' });
     }
   }
 
@@ -1293,7 +1297,7 @@ class SftpManager {
 
   /** Shared cancel path for one id or a whole folder subtree. */
   _markCanceled(task) {
-    const wasUnfinished = task.status === 'running' || task.status === 'paused';
+    const needsCleanup = task.status !== 'done' && (task._touched || task._openingPart);
     task.status = 'canceled';
     task.paused = false;
     task._resume = null;
@@ -1318,7 +1322,7 @@ class SftpManager {
         sourcePath: task.sourcePath,
         targetPath: task.targetPath,
       });
-    return wasUnfinished;
+    return needsCleanup;
   }
 
   /** Cancel a batch without serializing each partial-target cleanup (they sleep and hit the network). */
@@ -1361,7 +1365,10 @@ class SftpManager {
 
   _cleanupCanceledTasks(tasks) {
     const conns = new Set(tasks.map((task) => this.conns.get(task.connId)).filter(Boolean));
-    const cleanup = this._runPool(tasks.map((task) => () => this.cleanupPartialTarget(task)), CLEANUP_POOL);
+    const cleanup = this._runPool(tasks.map((task) => () => {
+      task._partialCleanup ??= this.cleanupPartialTarget(task);
+      return task._partialCleanup;
+    }), CLEANUP_POOL);
     for (const c of conns) {
       c.cancelCleanups ??= new Set();
       c.cancelCleanups.add(cleanup);
