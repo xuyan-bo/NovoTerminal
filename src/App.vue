@@ -11,6 +11,7 @@
       :tree-hidden="treeHidden"
       :resizing-sidebar="resizing"
       @change-mode="workspaceMode = $event"
+      @toggle-tree="treeHidden = !treeHidden"
     />
     <div class="mode-stage">
       <transition name="mode-view">

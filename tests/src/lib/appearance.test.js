@@ -4,6 +4,7 @@ import {
   BG_PRESETS,
   FONT_SCALES,
   UI_OPACITY_MIN,
+  adaptAccentToMode,
   applyAppearance,
   backgroundImageSrc,
   buildCustomPreset,
@@ -52,10 +53,19 @@ describe('外观预设表', () => {
     }
   });
 
-  it('主题色候选深色 9 个、浅色 8 个', () => {
-    expect(ACCENT_PRESETS.filter((a) => a.mode === 'dark')).toHaveLength(9);
+  it('主题色候选深色与浅色各 8 个，不超过两行色块网格', () => {
+    expect(ACCENT_PRESETS.filter((a) => a.mode === 'dark')).toHaveLength(8);
     expect(ACCENT_PRESETS.filter((a) => a.mode === 'light')).toHaveLength(8);
     for (const a of ACCENT_PRESETS) expect(a.hex, a.zh).toMatch(HEX6);
+    expect(ACCENT_PRESETS.some((a) => a.zh === '暖灰')).toBe(false);
+  });
+
+  it('切换明暗时把内置推荐主题色映射到新明暗的同槽位色值，默认色与自定义色原样保留', () => {
+    expect(adaptAccentToMode('', true)).toBe('');
+    expect(adaptAccentToMode('#3fb950', true)).toBe('#2f9e44');
+    expect(adaptAccentToMode('#2563eb', false)).toBe('#3b82f6');
+    expect(adaptAccentToMode('#123456', true)).toBe('#123456');
+    expect(adaptAccentToMode('garbage', false)).toBe('garbage');
   });
 
   it('默认预设与默认明暗归属一致，避免回退时套错主题', () => {

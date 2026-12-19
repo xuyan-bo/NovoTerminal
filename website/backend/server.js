@@ -1,14 +1,20 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const net = require('node:net');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.SITE_PORT || 3000);
 const HOST = process.env.SITE_HOST || '127.0.0.1';
-const DIST = path.resolve(__dirname, '../dist');
+const DIST = path.resolve(__dirname, '../frontend/dist');
 const DATA_DIR = path.join(__dirname, 'data');
 const LOG_USER = process.env.SITE_LOG_USER || '';
 const LOG_PASS = process.env.SITE_LOG_PASS || '';
+const TRUST_PROXY = process.env.SITE_TRUST_PROXY === '1';
+if (LOG_USER && LOG_PASS && LOG_PASS.length < 12) {
+  console.warn('SITE_LOG_PASS 少于 12 位，建议换更长的密码');
+}
 const RATE_WINDOW = 60_000;
 const RATE_LIMIT = 20;
 const AUTH_LIMIT = 10;
@@ -53,13 +59,35 @@ const countVisits = db.prepare('SELECT COUNT(*) AS total FROM visits');
 const countDownloads = db.prepare('SELECT COUNT(*) AS total FROM downloads');
 
 function send(res, status, body, headers = {}) {
-  res.writeHead(status, { 'X-Content-Type-Options': 'nosniff', ...headers });
+  res.writeHead(status, {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    ...headers,
+  });
   res.end(body);
 }
 
+function normalizeIp(value) {
+  const ip = String(value || '').trim();
+  const normalized = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  return net.isIP(normalized) ? normalized : '';
+}
+
 function clientIp(req) {
-  const addr = req.socket.remoteAddress || '';
-  return addr.startsWith('::ffff:') ? addr.slice(7) : addr;
+  if (TRUST_PROXY) {
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0];
+    const ip = normalizeIp(forwarded);
+    if (ip) return ip;
+  }
+  return normalizeIp(req.socket.remoteAddress) || 'unknown';
+}
+
+function requestHost(req) {
+  if (TRUST_PROXY) {
+    const forwarded = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    if (forwarded) return forwarded;
+  }
+  return String(req.headers.host || '');
 }
 
 function parseBrowser(ua) {
@@ -81,6 +109,12 @@ function esc(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char]);
+}
+
+function safeEqual(a, b) {
+  const left = crypto.createHash('sha256').update(String(a)).digest();
+  const right = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(left, right);
 }
 
 function readBody(req, limit = 8192) {
@@ -135,7 +169,11 @@ function validOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
   try {
-    return new URL(origin).hostname === String(req.headers.host || '').split(':')[0];
+    const hostHeader = requestHost(req);
+    const host = hostHeader.startsWith('[')
+      ? hostHeader.slice(1, hostHeader.indexOf(']'))
+      : hostHeader.split(':')[0];
+    return new URL(origin).hostname === host;
   } catch {
     return false;
   }
@@ -159,7 +197,7 @@ function checkAuth(req, res) {
   if (scheme === 'Basic' && value) {
     const decoded = Buffer.from(value, 'base64').toString('utf8');
     const colon = decoded.indexOf(':');
-    valid = colon >= 0 && decoded.slice(0, colon) === LOG_USER && decoded.slice(colon + 1) === LOG_PASS;
+    valid = colon >= 0 && safeEqual(decoded.slice(0, colon), LOG_USER) && safeEqual(decoded.slice(colon + 1), LOG_PASS);
   }
   if (!valid) {
     send(res, 401, 'Unauthorized', {
@@ -267,7 +305,7 @@ function serveStatic(req, res, pathname) {
   }
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   let url;
   let pathname;
   try {
@@ -326,11 +364,23 @@ const server = http.createServer(async (req, res) => {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     });
     return;
   }
 
   serveStatic(req, res, pathname);
+}
+
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((error) => {
+    console.error('site request failed', error && error.message);
+    if (!res.headersSent) {
+      send(res, 500, 'Internal Server Error', { 'Content-Type': 'text/plain; charset=utf-8' });
+    } else if (!res.writableEnded) {
+      res.destroy();
+    }
+  });
 });
 
 server.requestTimeout = 30_000;

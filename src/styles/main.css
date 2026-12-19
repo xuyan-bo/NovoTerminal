@@ -641,6 +641,8 @@ button {
   display: flex;
   flex: none;
   align-items: center;
+  position: relative;
+  z-index: 1;
   width: calc(var(--titlebar-inset) + 72px);
   border-right: 1px solid transparent;
   transition: width var(--window-motion), border-color var(--window-motion);
@@ -709,6 +711,16 @@ button {
   display: flex;
 }
 
+/* 分屏后各区域页签条按内容区实测列位绝对定位在标题栏同一行：左边落在左格上方，右边落在右格上方 */
+.titlebar-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .titlebar-tabs .tabbar-row {
   flex: 1 1 auto;
   display: flex;
@@ -753,6 +765,8 @@ button {
 
 /* 窗口按钮组：贴齐右上角、无圆角；命中区 46px 宽、撑满栏内高度（整条 36px，含 1px 底边） */
 .titlebar-controls {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: stretch;
   flex-shrink: 0;

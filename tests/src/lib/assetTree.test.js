@@ -5,6 +5,7 @@ import {
   folderPathText,
   folderIdPath,
   cascaderOptions,
+  siblingGroupNameTaken,
   buildAssetTree,
   filterTree,
   folderKeys,
@@ -88,6 +89,19 @@ describe('cascaderOptions', () => {
       { value: 'a', label: 'A' },
       { value: 'z', label: 'Z' },
     ]);
+  });
+});
+
+describe('siblingGroupNameTaken', () => {
+  it('只比较同一父级下的分组，忽略首尾空白与大小写', () => {
+    expect(siblingGroupNameTaken(groups, ' A ', '')).toBe(true);
+    expect(siblingGroupNameTaken(groups, 'b', 'a')).toBe(true);
+    expect(siblingGroupNameTaken(groups, 'c', '')).toBe(false);
+  });
+
+  it('excludeId 排除编辑中的分组自身，空名称不算重名', () => {
+    expect(siblingGroupNameTaken(groups, 'A', '', 'a')).toBe(false);
+    expect(siblingGroupNameTaken(groups, '  ', '')).toBe(false);
   });
 });
 

@@ -3,7 +3,7 @@
     class="titlebar"
     :class="[`is-${platform}`, { 'is-fullscreen': fullscreen, 'is-blurred': !focused, 'is-resizing-sidebar': resizingSidebar, 'is-secondary': !mode }]"
   >
-    <div v-if="mode" class="titlebar-leading" :class="{ 'is-aligned': alignSidebar }"
+    <div v-if="mode" ref="leadingEl" class="titlebar-leading" :class="{ 'is-aligned': alignSidebar }"
       :style="{ '--asset-tree-width': sidebarWidth + 'px' }">
       <div class="titlebar-mode" :class="{ 'is-ai': mode === 'ai' }" role="group" :aria-label="$t('nav.workMode')">
         <button type="button" :aria-pressed="mode === 'traditional'" :aria-label="$t('nav.terminalMode')"
@@ -17,7 +17,23 @@
       </div>
     </div>
     <transition name="titlebar-tabs">
-      <div v-show="mode !== 'ai'" id="main-titlebar-tabs" class="titlebar-tabs" :inert="mode === 'ai'"></div>
+      <div v-show="mode !== 'ai'" id="main-titlebar-tabs" class="titlebar-tabs" :inert="mode === 'ai'">
+        <div
+          v-for="seg in titleSegments"
+          :key="seg.id"
+          class="titlebar-seg"
+          :style="seg.style"
+        >
+          <tab-bar
+            :node="seg.node"
+            :main="seg.main"
+            titlebar
+            :tree-hidden="treeHidden"
+            :visible="mode !== 'ai'"
+            @toggle-tree="$emit('toggle-tree')"
+          />
+        </div>
+      </div>
     </transition>
     <div v-if="mode" v-show="mode === 'ai'" id="workspace-mode-context" class="titlebar-context"></div>
     <div class="titlebar-drag"></div>
@@ -57,13 +73,14 @@
 </template>
 
 <script>
-import { api } from '@/src/store';
+import TabBar from '@/src/components/panels/TabBar.vue';
+import { api, store, layoutMainRegionId } from '@/src/store';
 
 /** 只认 Electron 的三个桌面平台；浏览器预览按 Windows 那套画按钮，方便核对样式 */
 const KNOWN_PLATFORMS = ['win32', 'darwin', 'linux'];
 
 /**
- * 主窗口和独立会话窗口共用标题栏。
+ * 主窗口和独立会话窗口共用标题栏，并承载唯一的顶栏页签栏（TabBar）。
  *
  * 三平台差异都在这里收口：
  * - Windows / Linux：整条无边框（主进程 titleBarStyle: hidden），右上角自绘最小化/最大化/关闭。
@@ -72,7 +89,8 @@ const KNOWN_PLATFORMS = ['win32', 'darwin', 'linux'];
  */
 export default {
   name: 'TitleBar',
-  emits: ['change-mode'],
+  emits: ['change-mode', 'toggle-tree'],
+  components: { TabBar },
   props: {
     mode: { type: String, default: '' },
     sidebarWidth: { type: Number, default: 0 },
@@ -85,6 +103,7 @@ export default {
       maximized: false,
       fullscreen: false,
       focused: true,
+      leadingRight: 0,
     };
   },
   computed: {
@@ -94,6 +113,37 @@ export default {
     /** macOS 的窗口按钮由系统画，自绘按钮组只在另外两个平台出现 */
     showControls() {
       return this.platform !== 'darwin';
+    },
+    /**
+     * 贴着内容区顶边的各区域页签条，按 PaneLayout 实测的各列像素位置铺在标题栏里：
+     * 左右分屏时右栏页签条正对其他区域上方；上下分屏时只有上排进标题栏，下排在格内自带。
+     */
+    titleSegments() {
+      const geo = store.paneLayout;
+      const layout = store.layout;
+      if (!geo || !layout || !Array.isArray(geo.leaves)) return [];
+      const groups = new Map();
+      (function walk(node) {
+        if (!node) return;
+        if (node.type === 'group') groups.set(node.id, node);
+        else {
+          walk(node.a);
+          walk(node.b);
+        }
+      })(layout);
+      const mainId = layoutMainRegionId();
+      const contentRight = geo.left + geo.width;
+      const controlsW = this.showControls ? 138 : 0;
+      const leadRight = this.leadingRight;
+      return geo.leaves
+        .filter((leaf) => groups.has(leaf.id) && leaf.width > 0 && Math.abs(leaf.top - geo.top) < 1.5)
+        .sort((a, b) => a.left - b.left)
+        .map((leaf) => {
+          const style = { left: Math.round(leaf.left) + 'px', width: leaf.width + 'px' };
+          if (leaf.left < leadRight - 0.5) style.paddingLeft = Math.ceil(leadRight - leaf.left) + 'px';
+          if (controlsW && leaf.left + leaf.width >= contentRight - 1) style.paddingRight = controlsW + 'px';
+          return { id: leaf.id, node: groups.get(leaf.id), main: leaf.id === mainId, style };
+        });
     },
   },
   created() {
@@ -105,11 +155,37 @@ export default {
     if (api.windowState) {
       api.windowState().then((state) => this.applyState(state)).catch(() => {});
     }
+    this._leadingObsEl = null;
+    this._leadingResizeObs = null;
+    this.measureLeading();
+    this.syncLeadingObserver();
+  },
+  updated() {
+    this.syncLeadingObserver();
+    this.measureLeading();
   },
   beforeUnmount() {
     if (this._offState) this._offState();
+    if (this._leadingResizeObs) this._leadingResizeObs.disconnect();
   },
   methods: {
+    /** 标题栏左侧让位（侧栏/模式开关）的真实右边界，分段页签内容要让过它；实测而非按 props 猜，侧栏收起时它仍可能占位。 */
+    measureLeading() {
+      const el = this.$refs.leadingEl;
+      const right = el && el.getBoundingClientRect ? el.getBoundingClientRect().right : 0;
+      if (Math.abs(right - this.leadingRight) > 0.5) this.leadingRight = right;
+    },
+    syncLeadingObserver() {
+      const el = this.$refs.leadingEl || null;
+      if (el === this._leadingObsEl) return;
+      if (this._leadingResizeObs) this._leadingResizeObs.disconnect();
+      this._leadingObsEl = el;
+      this._leadingResizeObs = null;
+      if (el && window.ResizeObserver) {
+        this._leadingResizeObs = new ResizeObserver(() => this.measureLeading());
+        this._leadingResizeObs.observe(el);
+      }
+    },
     applyState(state) {
       if (!state) return;
       if (typeof state.maximized === 'boolean') this.maximized = state.maximized;

@@ -69,7 +69,7 @@
 <script>
 import { connectionErrorMessage, store, createGroup, updateGroup } from '@/src/store';
 import { t } from '@/src/i18n';
-import { cascaderOptions, folderIdPath, subtreeIds } from '@/src/lib/assetTree';
+import { cascaderOptions, folderIdPath, subtreeIds, siblingGroupNameTaken } from '@/src/lib/assetTree';
 
 const HEX_RE = /^#[0-9A-Fa-f]{6}$/;
 
@@ -109,7 +109,11 @@ export default {
         '#64748B',
         '#0F172A',
       ],
-      rules: {
+    };
+  },
+  computed: {
+    rules() {
+      return {
         name: [
           {
             required: true,
@@ -127,6 +131,24 @@ export default {
             },
             trigger: 'blur',
           },
+          {
+            validator: (rule, value, cb) => {
+              const editId = store.groupDialog && store.groupDialog.editId;
+              const original = editId ? this.groups.find((g) => g.id === editId) : null;
+              const norm = (v) => String(v || '').trim().toLowerCase();
+              // 已有同名老数据只改颜色等字段时放行，避免改不动
+              const sameSlot =
+                !!original &&
+                norm(original.name) === norm(value) &&
+                (original.pid || '') === (this.form.pid || '');
+              if (!sameSlot && siblingGroupNameTaken(this.groups, value, this.form.pid, editId)) {
+                cb(new Error(t('group.nameDuplicate')));
+              } else {
+                cb();
+              }
+            },
+            trigger: 'blur',
+          },
         ],
         color: [
           {
@@ -139,10 +161,8 @@ export default {
             trigger: ['blur', 'change'],
           },
         ],
-      },
-    };
-  },
-  computed: {
+      };
+    },
     visible: {
       get() {
         return store.groupDialog.visible;
@@ -188,6 +208,7 @@ export default {
   methods: {
     onParentChange(val) {
       this.form.pid = Array.isArray(val) && val.length ? val[val.length - 1] : '';
+      if (this.$refs.form) this.$refs.form.validateField('name', () => {});
       // Element 的选项是 aria-hidden 的 el-radio 原生 input，面板收起时焦点还在它上面，Chrome 会报 a11y 警告
       const focused = document.activeElement;
       if (focused && focused.closest('.el-cascader__dropdown')) focused.blur();

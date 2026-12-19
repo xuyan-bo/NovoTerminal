@@ -47,8 +47,8 @@
 | `electron/logs/` | `logStore.js`：日志落盘、查询与脱敏；各 manager 通过注入的 `logger` 写入，渲染端经 preload 的 `logWrite` 写入 |
 | `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
-| `website/frontend/` | 官网前端工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/dist/` 由后端一体托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；模块引用仍统一使用 `@/` 别名；下载链接指向代码托管平台 Releases，不自建资源托管 |
-| `website/backend/` | 官网 Node 服务（`server.js`，`node:http` + `node:sqlite` 零依赖）：一体托管静态站点、访问/下载打点接口与一个带双页签和分页的 Basic Auth 日志页；SQLite 文件落在 `website/backend/data/`（不入库）；不引入第三方依赖，不访问渲染端 `src/` |
+| `website/frontend/` | 官网前端工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/frontend/dist/` 由后端一体托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；模块引用仍统一使用 `@/` 别名；下载链接指向代码托管平台 Releases，不自建资源托管 |
+| `website/backend/` | 官网 Node 服务（`server.js`，`node:http` + `node:sqlite` 零依赖）：一体托管静态站点、访问/下载打点接口与一个带双页签和分页的 Basic Auth 日志页；静态产物读取 `website/frontend/dist/`，SQLite 文件落在 `website/backend/data/`（均不入库）；反代场景需设 `SITE_TRUST_PROXY=1` 才能识别真实 IP；不引入第三方依赖，不访问渲染端 `src/` |
 | `tests/` | Vitest 单测集中目录，按被测源码层级镜像（`tests/src/…`、`tests/electron/…`）；统一用 `*.test.js`，不把测试放进业务目录；模块引用统一使用 `@/` 别名，`tests/setup.js` 为 `createRequire` 等 CommonJS 解析补齐同一别名；`require.resolve`、`createRequire` 等按测试文件位置解析的路径也同步使用 `@/` |
 | `.github/workflows/` | CI（`ci.yml`）：Node 24 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
 

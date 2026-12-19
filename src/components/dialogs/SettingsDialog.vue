@@ -145,6 +145,7 @@ import {
   defaultPresetId,
   findBgPreset,
   buildCustomPreset,
+  adaptAccentToMode,
   systemPrefersLight,
   systemThemeTick,
   applyAppearance as applyAppearanceVars,
@@ -174,6 +175,11 @@ function legacyAccentCustom(s) {
   const color = String((s && s.accentColor) || '').toLowerCase();
   if (!color || ACCENT_PRESETS.some((p) => p.hex === color)) return '';
   return String(s.accentColor);
+}
+
+/** 当前主题对应的实际明暗；手动 light/dark 直接由值决定，system 跟随系统偏好。 */
+function themeLight(theme) {
+  return theme === 'light' || (theme === 'system' && systemPrefersLight());
 }
 
 /** 把一份完整设置裁剪成外观字段：广播负载里绝不能带上 AI Key 与快捷键 */
@@ -296,7 +302,10 @@ export default {
     lightMode() {
       // 「跟随系统」的实际明暗要等主进程改完 themeSource 才翻转，读一下版本号才会跟着换组
       void systemThemeTick.value;
-      return this.form.theme === 'light' || (this.form.theme === 'system' && systemPrefersLight());
+      return themeLight(this.form.theme);
+    },
+    systemThemeTickValue() {
+      return systemThemeTick.value;
     },
     visiblePresets() {
       const mode = this.lightMode ? 'light' : 'dark';
@@ -351,6 +360,14 @@ export default {
     /** 任何 store:changed 都会 refresh() 并按已落盘值重贴外观，弹窗开着时未保存的预览不能被它打回。 */
     persistedSettings() {
       if (this.visible) this.applyAppearance(this.form);
+    },
+    /** 跟随系统时 OS 明暗翻转会晚一步生效：与手动切深浅一样，背景回该明暗的默认首项并同步推荐主题色。 */
+    systemThemeTickValue() {
+      if (!this.visible || !this.settingsLoaded || this.form.theme !== 'system') return;
+      const light = systemPrefersLight();
+      this.form.bgPreset = defaultPresetId(light);
+      this.form.accentColor = adaptAccentToMode(this.form.accentColor, light);
+      this.previewAppearance();
     },
   },
   created() {
@@ -467,16 +484,25 @@ export default {
       this.applyAppearance(this.form);
     },
     onTheme(id) {
+      const beforeLight = themeLight(this.form.theme);
       this.form.theme = id;
-      // 主题切换后原来的预设可能明暗不符，这里不强行改写用户选择，交由 currentPresetId 回落默认
+      // 实际明暗真的变了才重置：背景回新明暗的默认首项，已选推荐主题色换到同槽位色值，避免被误判成自定义
+      const afterLight = themeLight(id);
+      if (afterLight !== beforeLight) {
+        this.form.bgPreset = defaultPresetId(afterLight);
+        this.form.accentColor = adaptAccentToMode(this.form.accentColor, afterLight);
+      }
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
     onBgPreset(id) {
       const preset = findBgPreset(id);
+      const beforeLight = themeLight(this.form.theme);
       this.form.bgPreset = id;
       // 预设自带明暗，选浅色预设就同时把主题切到浅色，避免文本色与背景打架
       if (preset) this.form.theme = preset.mode;
+      const afterLight = themeLight(this.form.theme);
+      if (afterLight !== beforeLight) this.form.accentColor = adaptAccentToMode(this.form.accentColor, afterLight);
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
@@ -492,8 +518,11 @@ export default {
       this.applyBgCustom();
     },
     applyBgCustom() {
+      const beforeLight = themeLight(this.form.theme);
+      const mode = buildCustomPreset(this.form.bgCustom).mode;
       this.form.bgPreset = 'custom';
-      this.form.theme = buildCustomPreset(this.form.bgCustom).mode;
+      this.form.theme = mode;
+      if ((mode === 'light') !== beforeLight) this.form.accentColor = adaptAccentToMode(this.form.accentColor, mode === 'light');
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },

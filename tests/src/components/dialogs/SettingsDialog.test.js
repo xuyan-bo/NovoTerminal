@@ -18,7 +18,7 @@ function makeDialog() {
     applyAppearance: vi.fn(),
     $nextTick: async (fn) => fn(),
     $message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
-    $refs: { form: { validate: async () => true, clearValidate() {} } },
+    $refs: { form: { validate: async () => true, validateField: () => {}, clearValidate() {} } },
   };
   dialog.$refs.ai = {
     reset() {}, commitPending: () => true, checkServices: () => true,
@@ -139,4 +139,34 @@ it('关闭设置后忽略尚未完成的加载，不重新应用临时外观', a
   await loading;
   expect(dialog.applyAppearance).toHaveBeenCalledExactlyOnceWith({ theme: 'light' });
   expect(dialog.settingsLoaded).toBe(false);
+});
+
+it('切换深浅主题时背景回该明暗的默认首项，内置主题色切到新明暗同槽位色值', () => {
+  const dialog = makeDialog();
+  dialog.form.theme = 'dark';
+  dialog.form.bgPreset = 'ink';
+  dialog.form.accentColor = '#3b82f6';
+  dialog.previewAppearance = vi.fn();
+  SettingsDialog.methods.onTheme.call(dialog, 'light');
+  expect(dialog.form.theme).toBe('light');
+  expect(dialog.form.bgPreset).toBe('bright');
+  expect(dialog.form.accentColor).toBe('#2563eb');
+  expect(dialog.previewAppearance).toHaveBeenCalledOnce();
+
+  dialog.form.accentColor = '#123456';
+  SettingsDialog.methods.onTheme.call(dialog, 'dark');
+  expect(dialog.form.bgPreset).toBe('night');
+  expect(dialog.form.accentColor).toBe('#123456');
+});
+
+it('选择跨明暗的背景预设时保留所选预设，只同步推荐主题色', () => {
+  const dialog = makeDialog();
+  dialog.form.theme = 'dark';
+  dialog.form.bgPreset = 'night';
+  dialog.form.accentColor = '#3fb950';
+  dialog.previewAppearance = vi.fn();
+  SettingsDialog.methods.onBgPreset.call(dialog, 'gold');
+  expect(dialog.form.theme).toBe('light');
+  expect(dialog.form.bgPreset).toBe('gold');
+  expect(dialog.form.accentColor).toBe('#2f9e44');
 });

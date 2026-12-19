@@ -332,7 +332,7 @@
       </div>
       <!-- 会话进度条：每条用户提问一个刻度，悬停拉长并预览该轮内容，点击跳转到那次对话 -->
       <div
-        v-if="railAnchors.length > 1"
+        v-if="workspace && railAnchors.length > 1"
         class="ai-rail"
         :style="{ height: Math.min(railAnchors.length * 12, 420) + 'px' }"
         @mouseleave="railHover = -1"
@@ -349,7 +349,7 @@
           @click="jumpAnchor(a, i)"
         ><i class="rail-bar"></i></button>
       </div>
-      <div v-if="railTip" class="rail-tip" :style="{ top: railTipTop + 'px' }">
+      <div v-if="workspace && railTip" class="rail-tip" :style="{ top: railTipTop + 'px' }">
         <div v-if="railTip.q" class="rail-tip-q">{{ railTip.q }}</div>
         <div v-if="railTip.a" class="rail-tip-a">{{ railTip.a }}</div>
       </div>
@@ -3979,7 +3979,7 @@ export default {
       // 收起时容器 display:none，布局塌缩引发的滚动不算用户上翻，否则收起前的位置就丢了
       if (!this.open || !this.$refs.logEl?.clientHeight) return;
       this.follow = this.atBottom();
-      this.queueRailActive();
+      if (this.workspace) this.queueRailActive();
     },
     goBottom() {
       this.follow = true;
@@ -4295,7 +4295,7 @@ export default {
 /* 底部渐隐：上翻离开底部时，最后几行朝输入区淡出，提示下面还有内容。
    贴底时不做——刚出的答复被淡掉会被误读成还没写完。用遮罩而不是 backdrop-filter：
    13px 正文经不起真模糊，糊一层反而更难读。 */
-.is-workspace .ai-log.is-faded {
+.ai-log.is-faded {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent 100%);
 }

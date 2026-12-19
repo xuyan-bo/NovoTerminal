@@ -406,9 +406,24 @@ export default {
       }, 150);
     },
     reportTabbarBounds() {
-      // 只有主栏的矩形参与跨窗口拖放命中判定；别的区域上报会覆盖同一窗口的主栏矩形。
+      // 只有主栏的矩形参与跨窗口拖放命中判定；分屏时顶栏多条区域页签条合成整条顶栏范围上报。
       if (!this.main || !api.sessionTabbarBounds || !this.$el || !this.$el.getBoundingClientRect) return;
-      const rect = this.visible ? this.$el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      let rect = this.visible ? this.$el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      const segs = this.visible && this.titlebar ? this.$el.closest('.titlebar')?.querySelectorAll('.titlebar-seg') : null;
+      if (segs && segs.length > 1) {
+        let left = Infinity;
+        let top = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
+        segs.forEach((el) => {
+          const r = el.getBoundingClientRect();
+          left = Math.min(left, r.left);
+          top = Math.min(top, r.top);
+          right = Math.max(right, r.right);
+          bottom = Math.max(bottom, r.bottom);
+        });
+        rect = { left, top, width: right - left, height: bottom - top };
+      }
       api
         .sessionTabbarBounds({ x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) })
         .catch(() => {});

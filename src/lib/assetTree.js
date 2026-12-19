@@ -64,6 +64,19 @@ export function folderIdPath(groups, gid) {
   return ancestorsOf(groups, gid).concat(gid);
 }
 
+/** 同级分组名查重：忽略首尾空白与大小写；excludeId 用于编辑时排除自身 */
+export function siblingGroupNameTaken(groups, name, pid, excludeId = null) {
+  const target = String(name || '').trim().toLowerCase();
+  if (!target) return false;
+  const parent = pid || '';
+  return (groups || []).some(
+    (g) =>
+      g.id !== excludeId &&
+      (g.pid || '') === parent &&
+      String(g.name || '').trim().toLowerCase() === target
+  );
+}
+
 /**
  * 级联选择用的树；omitIds 用于编辑文件夹时排除自身与子孙，避免把父级选成自己的后代。
  * value 取文件夹 id，因此即使同名文件夹也能唯一回显。

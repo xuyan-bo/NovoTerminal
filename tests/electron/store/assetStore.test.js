@@ -138,6 +138,25 @@ describe('凭证加密落盘', () => {
     }
   });
 
+  it('同级分组不能重名，跨级、改名与移动同样校验', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'ops' });
+    await expect(store.createGroup({ name: 'ops' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await expect(store.createGroup({ name: ' OPS ' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    const prod = (await store.createGroup({ name: 'prod' })).groups.find((g) => g.name === 'prod');
+    const sub = (await store.createGroup({ name: 'ops', pid: prod.id })).groups.find((g) => g.pid === prod.id);
+    expect(sub).toMatchObject({ name: 'ops', pid: prod.id });
+    await expect(store.updateGroup(prod.id, { name: 'OPS' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await expect(store.updateGroup(sub.id, { pid: '' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await expect(store.reorderGroups({ fromId: sub.id, toGid: '' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await store.updateGroup(prod.id, { name: 'PROD' });
+    await store.updateGroup(sub.id, { name: 'ops2' });
+    await store.reorderGroups({ fromId: sub.id, toGid: '' });
+    expect(store.getGroups().find((g) => g.id === sub.id).pid).toBe('');
+  });
+
   it('已有库中资产 ID 重复时拒绝批量误删或误改', async () => {
     const { AssetStore } = await loadStore();
     const store = new AssetStore();

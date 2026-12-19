@@ -68,6 +68,8 @@ export const store = reactive({
   aiSessions: {},
   /** 分屏布局树（主窗口与独立窗口共用同一模型）：split 节点带方向比例，叶子区域持有一组页签 */
   layout: null,
+  /** 布局根与各区域格的实测视口矩形：标题栏把各区域页签条对齐到各自的列 */
+  paneLayout: null,
 });
 
 /**
@@ -395,6 +397,20 @@ export function refreshSessionTab(id) {
 }
 
 /**
+ * 激活页签并切到它所在的分屏区域：顶栏点击与快捷键共用，只切视图不重建连接。
+ */
+export function activateTab(tabId) {
+  const tab = findTab(tabId);
+  if (!tab) return;
+  store.activeTab = tabId;
+  tab.activity = false;
+  if (store.layout) {
+    const g = regionOfTab(store.layout, tabId);
+    if (g) g.active = tabId;
+  }
+}
+
+/**
  * 再次连接命中已有页签时复用而不是新开：激活它，断开或失败的连接靠重建视图重新握手，
  * 与页签右键「刷新」走同一条路径。连接中或已连上只激活，不打断正在跑的会话。
  */
@@ -402,13 +418,7 @@ export function focusSessionTab(tabId) {
   const tab = findTab(tabId);
   if (!tab) return;
   store.workspaceMode = 'traditional';
-  tab.activity = false;
-  store.activeTab = tabId;
-  // 分屏窗口里让页签所在区域切到它，否则视图停在别的页签上看不见。
-  if (store.layout) {
-    const g = regionOfTab(store.layout, tabId);
-    if (g) g.active = tabId;
-  }
+  activateTab(tabId);
   if (tab.connState === 'connecting' || tab.connState === 'ready') return;
   refreshSessionTab(tabId);
 }
@@ -854,7 +864,7 @@ function placeTabAfterAnchor(tabId, anchorId) {
   layoutMoveTab(tabId, g.id, g.tabs[g.tabs.indexOf(anchorId) + 1] || null);
 }
 
-/** 区域平铺顺序同步给主进程（仅独立窗口）：下一次搬入的 beforeTabId 落位才不跑偏。 */
+/** 每个区域持有的页签数组按区域栏内顺序；独立窗口同步给主进程，下一次搬入的 beforeTabId 落位才不跑偏。 */
 export function reportRegionOrder() {
   if (!hostedGroupId || !api.sessionGroupOrder) return;
   const ids = [];

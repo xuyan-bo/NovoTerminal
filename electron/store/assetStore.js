@@ -793,6 +793,25 @@ class AssetStore {
     return g;
   }
 
+  /** 同级分组不能重名：忽略首尾空白与大小写，excludeId 用于编辑或移动时排除自身。 */
+  assertUniqueGroupName(groups, name, pid, excludeId = null) {
+    const target = String(name || '').trim().toLowerCase();
+    if (!target) return;
+    const parent = pid || '';
+    const dup = (groups || []).some(
+      (g) =>
+        g.id !== excludeId &&
+        (g.pid || '') === parent &&
+        String(g.name || '').trim().toLowerCase() === target
+    );
+    if (dup) {
+      throw Object.assign(
+        new Error(this.L('同级分组下已存在同名分组', 'A sibling group with this name already exists')),
+        { code: 'GROUP_NAME_DUPLICATE' }
+      );
+    }
+  }
+
   logEvent(level, message, meta) {
     if (this.log) this.log[level]('assets', message, meta);
   }
@@ -811,10 +830,12 @@ class AssetStore {
     const input = payload || {};
     const pid = input.pid || '';
     if (pid) this.requireGroup(pid);
+    const name = (input.name || '').trim() || this.L('未命名分组', 'Unnamed group');
+    this.assertUniqueGroupName(this.data.groups, name, pid);
     const g = {
       id: newId('g'),
       pid,
-      name: (input.name || '').trim() || this.L('未命名分组', 'Unnamed group'),
+      name,
       color: input.color || '#409EFF',
       open: true,
       nodes: [],
@@ -853,6 +874,10 @@ class AssetStore {
     if (input.name) g.name = input.name;
     if (input.color) g.color = input.color;
     if (typeof input.open === 'boolean') g.open = input.open;
+    // 已有数据可能存着历史同名兄弟：只改颜色等字段不拦，避免老数据连编辑都做不了
+    if (g.name !== current.name || (g.pid || '') !== (current.pid || '')) {
+      this.assertUniqueGroupName(groups, g.name, g.pid || '', g.id);
+    }
     await this.replaceData({ ...this.data, groups });
     if (g.pid !== current.pid) this.logEvent('info', 'group moved', { gid: g.id, pid: g.pid, name: g.name });
     return this.snapshot();
@@ -880,6 +905,8 @@ class AssetStore {
     if (before && (before.pid || '') !== toGid) {
       throw new Error(this.L('参考分组不在同一层级', 'The reference group is not a sibling'));
     }
+    // 同一父级内只是排序，不产生新的同级关系；跨父级搬移才需要查重
+    if (toGid !== (current.pid || '')) this.assertUniqueGroupName(groups, g.name, toGid, g.id);
     g.pid = toGid;
     if (before) {
       groups.splice(groups.indexOf(g), 1);

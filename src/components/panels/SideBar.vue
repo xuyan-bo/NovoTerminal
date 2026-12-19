@@ -186,6 +186,8 @@ export default {
     // persistOpen 是先改本地再异步写主进程，期间的 refresh() 快照仍带旧 open 值，
     // 这里记录尚未被快照确认的本地值，防止刚点的展开/收起被旧快照翻回去
     this._pendingOpen = new Map();
+    // 首帧就带上当前展开集合，避免挂载后才由 watcher 展开造成整树闪一下
+    this.expandedKeys.push(...this.buildExpandedKeys());
   },
   mounted() {
     this.syncExpansion();
@@ -221,14 +223,24 @@ export default {
     },
     shortProto: protocolLabel,
 
+    /** 当前应当展开的分组 key：以持久化的 folder.open 为准，搜索时命中分支全部展开 */
+    buildExpandedKeys() {
+      const open = this.groups.filter((g) => g.open !== false).map((g) => 'f:' + g.id);
+      return this.appliedFilter.trim() ? Array.from(new Set(open.concat(folderKeys(this.treeData)))) : open;
+    },
+
     /**
      * 展开状态以持久化的 folder.open 为唯一来源：搜索时命中分支强制展开，但写回仍只在用户操作时发生。
      */
     syncExpansion() {
       this.reconcilePendingOpen();
-      const open = this.groups.filter((g) => g.open !== false).map((g) => 'f:' + g.id);
-      const keys = this.appliedFilter.trim() ? Array.from(new Set(open.concat(folderKeys(this.treeData)))) : open;
-      this.expandedKeys = keys;
+      const keys = this.buildExpandedKeys();
+      // 原地更新同一条数组：换新引用会触发 el-tree 的 defaultExpandedKeys watcher 在旧节点上重新展开，
+      // 整树重建前先弹开一次再收回。重建后的新节点直接读这份数组初始化展开态，最终态由下面兜底。
+      const current = this.expandedKeys;
+      if (current.length !== keys.length || current.some((key, i) => key !== keys[i])) {
+        current.splice(0, current.length, ...keys);
+      }
       // el-tree 的 defaultExpandedKeys watcher 会以 autoExpandParent=true 展开命中节点的整条祖先链，
       // 重建时 setCurrentNodeKey 也会展开 currentKey 的父链；两者都会把按 folder.open 收起的分组
       // （包括与被操作资产无关的其他顶级分组）闪一下展开，随后又被下面的循环收回。
