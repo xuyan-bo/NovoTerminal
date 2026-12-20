@@ -16,7 +16,7 @@ function isCopyRequestId(value) {
 module.exports = function registerSessionIpc(ctx) {
   const {
     handle, logger, store, sessions, sshSessions, telnetSessions, vncSessions, rdpSessions,
-    sshMonitor, sshPrompts, authRequests, sshRequestContext, resolveAuthForWindow, ownSsh,
+    sshMonitor, sshPrompts, authRequests, sshRequestContext, resolveAuthForWindow, ownSsh, aiAssistant,
     isMainWindow, liveState, recordRecent, sendToHost, sendGroup, sendHostTabState, groupSnapshot, groupOf,
     sessionHostWindow, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort, restoreDockTargets, canQueryGlobalCursor,
     overBar, hostWindows, mainWinSize, sizedTo, mapRdpDisplay, resolveAdvanced, protocolKey,
@@ -319,8 +319,11 @@ module.exports = function registerSessionIpc(ctx) {
     sender.send('ssh:data:' + sid, { replayId: req.replayId, chunks: tail.chunks, ready: tail.ready });
     const cols = Number(req.cols), rows = Number(req.rows);
     mgr.resize(sid, cols, rows);
-    logger.info('ssh', 'terminal session re-hosted', { sessionId: sid, tabId, detached: groupOf(tabId) !== null, tailChunks: tail.chunks.length });
-    return { ok: true, sessionId: sid };
+    const ai = mgr === sshSessions ? aiAssistant?.handoffState(sid) : null;
+    logger.info('ssh', 'terminal session re-hosted', {
+      sessionId: sid, tabId, detached: groupOf(tabId) !== null, tailChunks: tail.chunks.length, aiPending: !!ai?.pending,
+    });
+    return { ok: true, sessionId: sid, ...(ai ? { ai } : {}) };
   }, true);
 
   // ---- VNC terminal (noVNC via WebSocket proxy) ----

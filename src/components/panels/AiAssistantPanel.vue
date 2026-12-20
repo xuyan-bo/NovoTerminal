@@ -1202,7 +1202,7 @@ export default {
       return mapped;
     },
     errorNeedsSettings() {
-      return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL', 'AI_VISION'].includes(this.error && this.error.code);
+      return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL', 'AI_REDIRECT', 'AI_VISION'].includes(this.error && this.error.code);
     },
     /** 进度条刻度：每条用户提问一个锚点；只读行身份与提问文字，不碰流式正文，避免每拍跟着重算。 */
     railAnchors() {
@@ -1299,6 +1299,8 @@ export default {
     // 正在发给主进程、还没被接手的提问：切走再切回时用它补视图，主进程落盘后作废
     // 按会话身份存放：并行会话可能同时卡在建连间隙里，单槽会让先发的那条提问再也补不回来
     this._pendingSends = {};
+    this._historyLoad = null;
+    this._historyFloor = null;
     // 被用户手动停止过的会话：排队消息暂停自动续发，避免「刚停下又自己开一轮」
     this._holdQueues = {};
     this._queueSeq = 0;
@@ -1405,16 +1407,12 @@ export default {
           this.degradedAiSessions = [...this.degradedAiSessions.filter((id) => !checked.has(id)), ...(ev.degraded || [])];
           return;
         }
-        // 主进程已经接手这一轮（任何事件都意味着槽位与记录就绪）：本地「在途提问」兜底可以撤了
-        const eventKey = ev.convKey || '';
-        if (this._pendingSends[eventKey]?.dispatched && (ev.type === 'record' || (ev.type === 'state' && ev.running))) {
-          delete this._pendingSends[eventKey];
-        }
         // 审批/反问的出现与解除要让侧栏图标跟着在「转圈」和「铃铛」之间切换：
         // 列表接口不会主动推送，靠下一个事件顺手刷一把，否则会一直停在旧图标上
-        if (['approval', 'approval-resolved', 'ask', 'ask-resolved', 'input-answered'].includes(ev.type)) this.refreshHistory(true);
+        if (['approval', 'approval-resolved', 'ask', 'ask-resolved'].includes(ev.type)) this.refreshHistory(true);
         // 工作台并行会话：其他会话（后台跑着的）事件不能灌进当前视图，只同步侧栏
         if (this.workspace && ev.convKey && ev.convKey !== this.convKey) {
+          this.noteDispatched(ev);
           if (ev.type === 'record' || ev.type === 'title') {
             if (ev.type === 'record') this.markConvRunning(ev.convKey, ev.recordId);
             this.refreshHistory(true);
@@ -1434,7 +1432,7 @@ export default {
           }
           return;
         }
-        this.onEvent(ev);
+        this.receiveConversationEvent(ev);
       });
       // AI 后台通道与终端会话共用 ssh:state 广播：按 sessionId 回填 chips 的状态点
       if (api.onSshState && !this._offAiState) {
@@ -1472,9 +1470,17 @@ export default {
     /** 会话断开或换成另一条会话：旧对话不属于当前主机，直接清空，连上后再拉历史。 */
     clearConversation() {
       this._terminalRevision += 1;
+      this._histSeq = (this._histSeq || 0) + 1;
+      this._historyLoad = null;
+      this._historyFloor = null;
+      this.running = false;
+      this.compacting = false;
+      this.stopping = false;
+      this.sessionLoading = false;
       if (!this.workspace) {
         this._pendingSends = {};
         this._lastSent = {};
+        this._holdQueues = {};
       }
       this.items = [];
       this.queued = [];
@@ -1493,25 +1499,48 @@ export default {
       // 换会话/断开重连：范围键跟着换新，避免旧对话的限定范围泄进新对话。
       // 工作台例外：live 槽位身份（convKey）必须保持稳定，否则后台并行会话的句柄会丢
       this.pickDefaultModel();
-      if (!this.available) {
-        this.running = false;
-        return;
-      }
+      if (!this.available) return;
       if (!this.workspace) this.loadHistory();
+    },
+
+    noteDispatched(ev) {
+      const key = ev.convKey || '';
+      if (this._pendingSends[key]?.dispatched && (ev.type === 'record' || (ev.type === 'state' && ev.running))) {
+        delete this._pendingSends[key];
+      }
+    },
+
+    receiveConversationEvent(ev, replay = false) {
+      const load = this._historyLoad;
+      const floor = this._historyFloor;
+      if (Number.isSafeInteger(ev.eventSeq)) {
+        if (!replay && load?.sessionId === ev.sessionId && load.convId === (ev.convKey || '') && load.seq === this._histSeq) {
+          load.events.push(ev);
+          return;
+        }
+        this.noteDispatched(ev);
+        if (floor?.sessionId === ev.sessionId && floor.convId === (ev.convKey || '') && ev.eventSeq <= floor.eventSeq) return;
+      } else this.noteDispatched(ev);
+      this.onEvent(ev);
     },
 
     async loadHistory(open = false) {
       if (!this.available || !api.aiHistory) return;
       // 回包前先记住会话身份：等回包期间用户切走的话，这份历史不能灌进切过去的那场会话
       const ck = this.convKey;
+      const sessionId = this.sessionId;
       // 快速来回切同一场会话会并发两个回包：只认最后一次，否则先发后到的旧快照
       // 会盖掉新数据，表现为中间几段内容凭空消失
       const seq = (this._histSeq = (this._histSeq || 0) + 1);
+      const previous = this._historyLoad;
+      const events = previous?.sessionId === sessionId && previous.convId === ck ? previous.events : [];
+      const load = { sessionId, convId: ck, seq, events };
+      this._historyLoad = load;
       this.sessionLoading = true;
       try {
         // 这里不传 modelRef：下拉此时还停在设置默认模型上，主进程按会话覆盖值回退才是这条会话真正的窗口
-        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: ck, open }));
-        if (this._disposed || !r || ck !== this.convKey || seq !== this._histSeq) return;
+        const r = unwrap(await api.aiHistory({ sessionId, convId: ck, open }));
+        if (this._disposed || !r || this.sessionId !== sessionId || ck !== this.convKey || seq !== this._histSeq) return;
         this.sessionPermission = r.permissionOverride || '';
         // 没有覆盖也要显式回落到默认：否则模型下拉会停留在上一条会话选过的模型上
         this.sessionModel = r.modelOverride || null;
@@ -1559,14 +1588,21 @@ export default {
         if (this.workspace) this.queued = this.queuedByConv[this.convKey] || [];
         // 提问还没交给主进程时，这条会话在主进程里什么都没有：只按它重建会得到一张空白页
         this.restorePendingSend(ck);
-        // 切回来时上一轮可能已经结束（state 事件在后台被丢弃过）：空闲就地续发排队消息，不能永远挂着
-        if (!this.running) this.flushQueue();
+        this._historyFloor = { sessionId, convId: ck, eventSeq: r.eventSeq };
         this.follow = true;
         this.scrollToEnd();
       } catch (e) {
-        if (open && !this._disposed && ck === this.convKey && seq === this._histSeq) this.reportHistoryActionError(e);
+        if (open && !this._disposed && this.sessionId === sessionId && ck === this.convKey && seq === this._histSeq) this.reportHistoryActionError(e);
       } finally {
-        if (!this._disposed && seq === this._histSeq) this.sessionLoading = false;
+        if (this._historyLoad === load) {
+          const active = !this._disposed && this.sessionId === sessionId && ck === this.convKey && seq === this._histSeq;
+          if (active) {
+            for (const event of events) this.receiveConversationEvent(event, true);
+            this.sessionLoading = false;
+          }
+          this._historyLoad = null;
+          if (active && !this.running) this.flushQueue();
+        }
       }
     },
 
@@ -1639,6 +1675,7 @@ export default {
      * 否则输入框被 running 锁死，用户只能点停止。
      */
     hydratePending(turn, list) {
+      let restored;
       for (const p of list || []) {
         if (!p || !p.requestId || this.findNode((n) => n.requestId === p.requestId)) continue;
         const askedAt = Number(p.askedAt) || Date.now();
@@ -1654,7 +1691,11 @@ export default {
             save: Array.isArray(p.save) ? p.save : null, open: false,
           });
         }
+        if (!restored) restored = turn.nodes.at(-1);
         turn.live = '';
+      }
+      if (restored && !this.workspace && !this.open) {
+        this.needInput(restored.nk === 'choice' ? this.$t('ai.needChoice') : this.pinTitle(restored));
       }
     },
 
@@ -2053,8 +2094,12 @@ export default {
       }
       if (ev.type === 'approval-resolved') {
         const node = this.findNode((n) => n.nk === 'ask' && n.requestId === ev.requestId);
-        if (node && !node.decided) {
-          node.decided = ev.decision === 'allow' ? 'allow' : ev.reason === 'canceled' ? 'canceled' : 'ended';
+        if (node) {
+          node.settled = true;
+          node.decided = ev.reason ? (ev.reason === 'canceled' ? 'canceled' : 'ended') : ev.decision;
+          if (ev.command) node.command = ev.command;
+          node.editing = false;
+          node.editCommand = '';
         }
         return;
       }
@@ -2073,8 +2118,11 @@ export default {
       }
       if (ev.type === 'ask-resolved') {
         const node = this.findNode((n) => n.nk === 'choice' && n.requestId === ev.requestId);
-        // 用户已经答过就不会有这条广播；晚到的广播不能把「你的选择」擦成「未做选择」
-        if (node && node.state === 'waiting') node.state = 'skipped';
+        if (node) {
+          node.settled = true;
+          node.picked = ev.choice || '';
+          node.state = ev.choice ? 'picked' : 'skipped';
+        }
         return;
       }
       if (ev.type === 'screen-request') {
@@ -2868,6 +2916,8 @@ export default {
     flushQueue() {
       // 用户刚点过停止：排队消息先留着，等他手动再发时恢复自动续发
       if (this._holdQueues[this.convKey]) return;
+      const load = this._historyLoad;
+      if (load && load.seq === this._histSeq && load.sessionId === this.sessionId && load.convId === this.convKey) return;
       if (this.running || this.compacting || !this.queued.length || !this.available) return;
       const q = this.queued.shift();
       this.sendText(q.text, q.attachmentIds, q.attachments, q.msgId);
@@ -3108,6 +3158,10 @@ export default {
       this.stopping = true;
       // 停止意味着「这一轮到此为止」：排队消息不再自动接着发，避免停完又自己开一轮
       const convId = this.convKey;
+      const sessionId = this.sessionId;
+      const revision = this._terminalRevision;
+      const active = () => !this._disposed && this.sessionId === sessionId
+        && this.convKey === convId && this._terminalRevision === revision;
       this._holdQueues[convId] = true;
       if (this._pendingSends[convId] && !this._pendingSends[convId].dispatched) {
         delete this._pendingSends[convId];
@@ -3117,11 +3171,11 @@ export default {
         return;
       }
       try {
-        const r = unwrap(await api.aiCancel({ sessionId: this.sessionId, convId }));
+        const r = unwrap(await api.aiCancel({ sessionId, convId }));
         // 主进程说这一轮已经不在跑（done 事件丢了或断连过）：就地收尾，别让按钮和计时一直挂着
-        if (this.convKey === convId && r?.running === false) this.settleStopped();
+        if (active() && r?.running === false) this.settleStopped();
       } catch (_) {
-        if (this.convKey === convId) this.stopping = false;
+        if (active()) this.stopping = false;
       }
     },
 
@@ -3735,10 +3789,14 @@ export default {
         : '';
       node.decided = decision;
       if (!api.aiApprove) return;
+      const sessionId = this.sessionId;
+      const convId = this.convKey;
+      const selection = this._loadSeq;
       try {
-        const payload = { sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, decision };
+        const payload = { sessionId, convId, requestId: node.requestId, decision };
         if (edited && edited !== node.command) payload.command = edited;
         const r = unwrap(await api.aiApprove(payload));
+        if (node.settled) return;
         // stale 说明主进程早已把这条审批结掉（整轮被停止或会话结束）。把卡片恢复成可点只会永远点不动，
         // 所以按「未执行」收场，命令本身确定没有跑过。
         if (r && r.ok === false) node.decided = 'canceled';
@@ -3748,8 +3806,11 @@ export default {
         node.editing = false;
         node.editCommand = '';
       } catch (e) {
+        if (node.settled) return;
         node.decided = '';
-        this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        if (!this._disposed && this.sessionId === sessionId && this.convKey === convId && this._loadSeq === selection) {
+          this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        }
       }
     },
 
@@ -3880,13 +3941,20 @@ export default {
       node.picked = option;
       node.state = 'picked';
       if (!api.aiApprove) return;
+      const sessionId = this.sessionId;
+      const convId = this.convKey;
+      const selection = this._loadSeq;
       try {
-        const r = unwrap(await api.aiApprove({ sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, choice: option, freeform: !!freeform }));
+        const r = unwrap(await api.aiApprove({ sessionId, convId, requestId: node.requestId, choice: option, freeform: !!freeform }));
+        if (node.settled) return;
         if (r && r.ok === false) { node.picked = ''; node.state = 'skipped'; }
       } catch (e) {
+        if (node.settled) return;
         node.picked = '';
         node.state = 'waiting';
-        this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        if (!this._disposed && this.sessionId === sessionId && this.convKey === convId && this._loadSeq === selection) {
+          this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        }
       }
     },
 

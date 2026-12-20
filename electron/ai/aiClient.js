@@ -3,6 +3,7 @@ const { normalizeApiType, modelForPi } = require('@/electron/ai/aiSettings');
 
 const REQUEST_TIMEOUT_MS = 90000;
 const TEST_TIMEOUT_MS = 12000;
+const REDIRECT_ERROR = 'AI endpoint redirected outside its configured origin';
 const providerModules = {
   'openai-completions': () => import('@earendil-works/pi-ai/api/openai-completions'),
   'anthropic-messages': () => import('@earendil-works/pi-ai/api/anthropic-messages'),
@@ -12,11 +13,12 @@ function aiError(code, message, status) {
   return Object.assign(new Error(message), { code, status });
 }
 
-function requestError(error, status, signal) {
+function requestError(error, status, signal, hasImages = false) {
   if (signal?.aborted || error?.name === 'AbortError') return aiError('AI_CANCELED', 'request aborted');
   const message = String(error?.message || error || 'unknown error').slice(0, 300);
+  if (message.includes(REDIRECT_ERROR)) return aiError('AI_REDIRECT', REDIRECT_ERROR);
   if (status === 401 || status === 403) return aiError('AI_AUTH', message, status);
-  if ([400, 415, 422].includes(status) && /image|vision|multimodal|media type/i.test(message)) {
+  if (hasImages && [400, 415, 422].includes(status) && /image|vision|multimodal|media type/i.test(message)) {
     return aiError('AI_VISION', message, status);
   }
   if ([400, 404, 422].includes(status)) return aiError('AI_MODEL', message, status);
@@ -25,6 +27,28 @@ function requestError(error, status, signal) {
   if (/timed? ?out|timeout/i.test(message)) return aiError('AI_TIMEOUT', message);
   if (/connection|fetch failed|network/i.test(message)) return aiError('AI_NETWORK', message);
   return aiError('AI_REQUEST', message, status || undefined);
+}
+
+async function fetchModelEndpoint(input, init) {
+  let url = new URL(input instanceof Request ? input.url : input);
+  for (let step = 0; ; step += 1) {
+    const response = await appFetch(input, { ...init, redirect: 'manual' });
+    const location = response.headers.get('location');
+    if (!location || ![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const target = new URL(location, url);
+    await response.body?.cancel();
+    if (target.origin !== url.origin || target.username || target.password) throw new Error(REDIRECT_ERROR);
+    if (step >= 20) throw new Error('Too many AI endpoint redirects');
+    const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    if ((response.status === 303 && method !== 'GET' && method !== 'HEAD')
+      || ([301, 302].includes(response.status) && method === 'POST')) {
+      const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+      for (const header of ['content-encoding', 'content-language', 'content-length', 'content-location', 'content-type']) headers.delete(header);
+      init = { ...init, method: 'GET', headers, body: undefined };
+    }
+    url = target;
+    input = target.toString();
+  }
 }
 
 function textBlock(text) {
@@ -53,6 +77,7 @@ function normalizeOpenAiStream(response) {
   if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
   const encoder = new TextEncoder();
   const indexes = new Map();
+  const idsByIndex = new Map();
   const usedIndexes = new Set();
   let pending = '';
   const transformLine = (line) => {
@@ -78,7 +103,15 @@ function normalizeOpenAiStream(response) {
       }
       if (call.index != null) {
         usedIndexes.add(call.index);
-        if (call.id) indexes.set(call.id, call.index);
+        if (call.id) {
+          const existingIndex = indexes.get(call.id);
+          const existingId = idsByIndex.get(call.index);
+          if ((existingIndex !== undefined && existingIndex !== call.index) || (existingId && existingId !== call.id)) {
+            throw new Error('Conflicting tool call IDs or indexes in OpenAI stream');
+          }
+          indexes.set(call.id, call.index);
+          idsByIndex.set(call.index, call.id);
+        }
       }
     }
     return changed ? 'data: ' + JSON.stringify(event) : line;
@@ -98,7 +131,7 @@ function normalizeOpenAiStream(response) {
 }
 
 async function fetchOpenAi(input, init, compatible = false) {
-  let response = await appFetch(input, init);
+  let response = await fetchModelEndpoint(input, init);
   while (compatible && [400, 405, 415, 422, 501].includes(response.status) && !init.signal?.aborted) {
     const message = await response.clone().text().catch(() => '');
     if (!/unsupported|not support|not implemented|not allowed|unrecognized|unknown|use max_completion_tokens|only the default/i.test(message)) break;
@@ -118,7 +151,7 @@ async function fetchOpenAi(input, init, compatible = false) {
     }
     await response.body?.cancel();
     init = { ...init, body: JSON.stringify(payload) };
-    response = await appFetch(input, init);
+    response = await fetchModelEndpoint(input, init);
   }
   if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
     return normalizeOpenAiStream(response);
@@ -211,14 +244,19 @@ async function streamChat(opts) {
   }
   const startStream = explicit && model.reasoning ? streamSimple : stream;
   const context = normalizeContext(contextFor(opts, model));
+  const hasImages = model.input.includes('image') && context.messages.some((message) =>
+    message.role === 'user' && Array.isArray(message.content) && message.content.some((part) => part.type === 'image'));
+  const timeoutMs = opts.timeoutMs || REQUEST_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
   for (let step = 0; ; step += 1) {
     let status;
     let reportedCall = false;
     const events = startStream(model, context, {
       apiKey: opts.apiKey,
-      signal: opts.signal,
-      fetch: api === 'openai-completions' ? (input, init) => fetchOpenAi(input, init, opts.single) : appFetch,
-      timeoutMs: opts.timeoutMs || REQUEST_TIMEOUT_MS,
+      signal,
+      fetch: api === 'openai-completions' ? (input, init) => fetchOpenAi(input, init, opts.single) : fetchModelEndpoint,
+      timeoutMs,
       maxRetries: 0,
       maxTokens: opts.maxTokens,
       temperature: opts.temperature,
@@ -252,13 +290,17 @@ async function streamChat(opts) {
     }
     const result = await events.result();
     if (result.stopReason === 'error' || result.stopReason === 'aborted') {
+      if (opts.signal?.aborted) throw aiError('AI_CANCELED', 'request aborted');
+      if (deadline.aborted) throw aiError('AI_TIMEOUT', 'model request timed out');
       if (result.stopReason === 'aborted') throw aiError('AI_CANCELED', 'request aborted');
       if (isContextOverflow(result)) throw aiError('AI_CONTEXT_LIMIT', result.errorMessage, status);
+      const error = requestError(result.errorMessage, status, opts.signal, hasImages);
+      if (error.code === 'AI_VISION') throw error;
       if (api === 'openai-completions' && !opts.single && !opts.signal?.aborted && [400, 422].includes(status) && step < 2) {
         opts.log?.warn('ai', 'ai request rejected, retrying with fewer optional fields', { model: model.id, status, step });
         continue;
       }
-      throw requestError(result.errorMessage, status, opts.signal);
+      throw error;
     }
     const text = [];
     const toolCalls = [];
@@ -296,7 +338,7 @@ async function compactionStream(opts) {
   return (model, context, options) => stream(model, context, {
     ...options,
     apiKey: opts.apiKey,
-    fetch: api === 'openai-completions' ? (input, init) => fetchOpenAi(input, init, true) : appFetch,
+    fetch: api === 'openai-completions' ? (input, init) => fetchOpenAi(input, init, true) : fetchModelEndpoint,
     timeoutMs: REQUEST_TIMEOUT_MS,
     maxRetries: 0,
   });
@@ -318,7 +360,7 @@ async function listModels(opts, firstPage = false) {
     const seenCursors = new Set();
     const models = new Set();
     do {
-      const response = await appFetch(url.toString(), { headers, signal });
+      const response = await fetchModelEndpoint(url.toString(), { headers, signal });
       status = response.status;
       const body = await response.json();
       if (!response.ok) throw new Error(body?.error?.message || 'HTTP ' + status);
@@ -347,11 +389,11 @@ async function testConnection(opts) {
       await listModels(opts, true);
       return { ok: true, ms: Date.now() - started, via: 'models' };
     } catch (error) {
-      if (!opts.model || error.code === 'AI_AUTH' || error.code === 'AI_CANCELED') throw error;
+      if (!opts.model || ['AI_AUTH', 'AI_CANCELED', 'AI_REDIRECT'].includes(error.code)) throw error;
     }
   }
   await completeOnce({ ...opts, timeoutMs: TEST_TIMEOUT_MS, maxTokens: 1, messages: [{ role: 'user', content: 'ping' }] });
   return { ok: true, ms: Date.now() - started, via: 'completion' };
 }
 
-module.exports = { streamChat, completeOnce, compactionStream, contextFor, testConnection, listModels };
+module.exports = { REQUEST_TIMEOUT_MS, streamChat, completeOnce, compactionStream, contextFor, testConnection, listModels };

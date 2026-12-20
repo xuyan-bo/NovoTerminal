@@ -14,7 +14,7 @@ const mockToolDefinitions = (...names) => names.map((name) => ({
 }));
 const { AiManager } = require('@/electron/ai/aiManager');
 const { AiSessionStore } = require('@/electron/ai/sessionStore');
-const { stageTexts } = require('@/electron/ai/aiAttachments');
+const { stageImages, stageTexts } = require('@/electron/ai/aiAttachments');
 const { AiContext, compactionSettings } = require('@/electron/ai/aiContext');
 const { normalize } = require('@/electron/ai/aiSettings');
 
@@ -214,6 +214,63 @@ it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行�
 });
 
 describe('Pi 会话上下文', () => {
+  it('一个网关学到的输出上限不会传给同名的另一个模型服务或改过配置的模型', () => {
+    const manager = new AiManager({});
+    const conv = manager._conversation('ai-workspace');
+    const first = { serviceId: 'first', baseUrl: 'http://127.0.0.1:1/v1', model: 'shared', outputTokens: 8192 };
+    expect(manager._stepDown(conv, first, { status: 400, message: 'max_tokens exceeds the maximum' }, 8192)).toBe(4096);
+    expect(manager._outputCap(conv, first)).toBe(4096);
+    expect(manager._outputCap(conv, { ...first, serviceId: 'second' })).toBe(8192);
+    expect(manager._outputCap(conv, { ...first, outputTokens: 12000 })).toBe(12000);
+  });
+
+  it('历史图片被网关拒收时，保留当轮和历史文字，并且仍能继续对话', async () => {
+    const filename = require.resolve('@/electron/ai/aiManager');
+    const localRequire = createRequire(filename);
+    const mod = { exports: {} };
+    const streamChat = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('image input unsupported'), { code: 'AI_VISION' }))
+      .mockResolvedValue({ text: 'Reply', toolCalls: [], finishReason: 'stop' });
+    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+      (id) => id === '@/electron/ai/aiClient' ? { streamChat } : localRequire(id), mod,
+    );
+    const service = { id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture', models: [{ id: 'm' }] };
+    const store = { dataDir: () => process.cwd(), getSettings: () => ({ ai: { services: [service] } }) };
+    const manager = new mod.exports.AiManager({ store, ssh: { execTarget: () => null } });
+    const sessionId = 'ai-workspace';
+    const conv = manager._meta(sessionId);
+    conv.legacyContext = [{ role: 'user', content: [
+      { type: 'text', text: 'Keep historical text' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,Zml4dHVyZQ==' } },
+    ] }];
+    await expect(manager.turn({ sessionId, title: 'Fixture', text: 'Keep current text' })).resolves.toMatchObject({ code: 'AI_VISION' });
+    await expect(manager.turn({ sessionId, title: 'Fixture', text: 'Continue' })).resolves.toEqual({ ok: true });
+    const [before, after] = streamChat.mock.calls.map(([request]) => JSON.stringify(request.piMessages));
+    expect(before).toContain('"type":"image"');
+    expect(after).not.toContain('"type":"image"');
+    expect(after).toContain('Keep historical text');
+    expect(after).toContain('Keep current text');
+  });
+
+  it('配置为文字模型时，排队期间切换过来的纯图片提问直接报错', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-pi-picture-'));
+    try {
+      const { files } = stageImages([{ name: 'pixel.png',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lWQAAAAASUVORK5CYII=' }], dir);
+      expect(files).toHaveLength(1);
+      const store = { dataDir: () => dir, getSettings: () => ({ ai: {
+        services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture', models: [{ id: 'm', supportImages: false }] }],
+      } }) };
+      const manager = new AiManager({ store, ssh: { execTarget: () => null } });
+      const sessionId = 'ai-workspace';
+      await expect(manager.turn({ sessionId, attachmentIds: [files[0].id], screen: 'screen fixture' }))
+        .rejects.toMatchObject({ code: 'AI_VISION' });
+      expect(manager.history({ sessionId })).toMatchObject({ running: false, record: [] });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('按所选窗口把两个百分比转换为 Pi 的 token 配置', () => {
     expect(compactionSettings(100000, { enabled: false, reservePercent: 20, recentPercent: 30 }))
       .toEqual({ enabled: false, reserveTokens: 20000, keepRecentTokens: 30000 });
@@ -277,6 +334,29 @@ describe('Pi 会话上下文', () => {
     expect(request.maxTokens).toBeGreaterThanOrEqual(512);
     expect(request.piMessages.at(-1).content).toBe(text);
     expect(manager._meta(sessionId).outputCaps).toEqual({});
+  });
+
+  it('已经向面板发出正文后遇到上下文超限，不会重新生成并拼接另一份回答', async () => {
+    const filename = require.resolve('@/electron/ai/aiManager');
+    const localRequire = createRequire(filename);
+    const mod = { exports: {} };
+    const streamChat = vi.fn(async ({ onText }) => {
+      onText('Partial reply');
+      throw Object.assign(new Error('gateway reported context overflow mid-stream'), { code: 'AI_CONTEXT_LIMIT' });
+    });
+    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+      (id) => id === '@/electron/ai/aiClient' ? { streamChat } : localRequire(id), mod,
+    );
+    const store = { dataDir: () => process.cwd(), getSettings: () => ({ ai: {
+      services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture', models: [{ id: 'm' }] }],
+    } }) };
+    const manager = new mod.exports.AiManager({ store, ssh: { execTarget: () => null } });
+    const compress = vi.spyOn(manager, '_compressContext');
+    const sessionId = 'ai-workspace';
+    await expect(manager.turn({ sessionId, title: 'Fixture', text: 'Current question' }))
+      .resolves.toMatchObject({ ok: false, code: 'AI_CONTEXT_LIMIT' });
+    expect(streamChat).toHaveBeenCalledOnce();
+    expect(compress).not.toHaveBeenCalled();
   });
 
   it.each(['auto', 'overflow', 'manual', 'cancel'])('真实 Pi 检查点、聊天记录和重开后的消息窗口（%s）', async (mode) => {
@@ -396,7 +476,7 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
     definitions: mockToolDefinitions('upload_file'),
     async invoke(call, start) {
       start();
-      ctx.reportProgress({ callId: call.id, done: 1, total: 1 });
+      ctx.reportProgress({ callId: call.eventId, done: 1, total: 1 });
       if (call.id === 'slow') await slow.promise;
       return { channel: 'file', exitCode: 0, text: call.id + ' uploaded' };
     },
@@ -411,16 +491,16 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
       ai: { enabled: true, services: [{ id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1', models: [{ id: 'm' }] }] },
     }) },
     send: (_, event) => {
-      if (event.type === 'tool' && event.state === 'done') finished.push(event.callId);
+      if (event.type === 'tool' && event.state === 'done') finished.push(event.output);
     },
   });
   const turn = manager.turn({ sessionId, text: 'Upload both files', title: 'Fixture' });
   try {
-    await vi.waitFor(() => expect(finished).toEqual(['fast']), { timeout: 500 });
+    await vi.waitFor(() => expect(finished).toEqual(['fast uploaded']), { timeout: 500 });
     const snapshot = manager.history({ sessionId });
     expect(snapshot.liveNodes.filter(({ nk }) => nk === 'cmd')).toMatchObject([
-      { callId: 'slow', state: 'running', progress: { done: 1 } },
-      { callId: 'fast', state: 'done', output: 'fast uploaded' },
+      { state: 'running', progress: { done: 1 } },
+      { state: 'done', output: 'fast uploaded' },
     ]);
     expect(requests).toHaveLength(1);
   } finally {
@@ -493,10 +573,58 @@ it.each(['success', 'failed', 'denied', 'stopped', 'steer'])('混合批次等待
   if (state === 'steer') expect(streamChat.mock.calls[1][0].piMessages.at(-1)).toMatchObject({ role: 'user', content: 'Use read-only verification' });
 });
 
+it.each([false, true])('接续插话分别保留气泡身份，启动前停止也能恢复空闲（停止 %s）', async (cancel) => {
+  const filename = require.resolve('@/electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const entered = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  const response = { text: 'Reply', toolCalls: [], finishReason: 'stop' };
+  const streamChat = vi.fn().mockImplementationOnce(() => {
+    entered.resolve();
+    return reply.promise;
+  }).mockResolvedValue(response);
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : localRequire(id), mod,
+  );
+  const store = { dataDir: () => process.cwd(), getSettings: () => ({ ai: {
+    services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture', models: [{ id: 'm' }] }],
+  } }) };
+  const sessionId = 'ai-workspace';
+  let injected = false;
+  const manager = new mod.exports.AiManager({
+    store, ssh: { execTarget: () => null },
+    send: (_, event) => {
+      if (event.type === 'steer' && event.state === 'injected') injected = true;
+      if (cancel && injected && event.type === 'state' && event.running) manager.cancel(sessionId);
+    },
+  });
+  const first = manager.turn({ sessionId, text: 'First question', title: 'Fixture' });
+  await entered.promise;
+  const prompts = ['First follow-up', 'Second follow-up'];
+  const queued = prompts.map((text) => manager.steer({ sessionId, text }));
+  expect(queued.every((item) => item.ok)).toBe(true);
+  reply.resolve(response);
+  await first;
+  await vi.waitFor(() => expect(manager.history({ sessionId }).running).toBe(false));
+  if (!cancel) {
+    expect(streamChat).toHaveBeenCalledTimes(2);
+    const history = manager.history({ sessionId });
+    expect(history.record.filter((item) => item.steer).map(({ id, text }) => ({ id, text })))
+      .toEqual(queued.map(({ id }, index) => ({ id, text: prompts[index] })));
+    await expect(manager.rewrite({ sessionId, id: queued[1].id })).resolves.toEqual({ ok: true });
+    expect(manager.history({ sessionId }).record.filter((item) => item.steer).map((item) => item.id)).toEqual([queued[0].id]);
+    return;
+  }
+  expect(streamChat).toHaveBeenCalledOnce();
+  injected = false;
+  await expect(manager.turn({ sessionId, text: 'New question', title: 'Fixture' })).resolves.toEqual({ ok: true });
+});
+
 it('切换完全访问时放行默认规则等待中的文件读取', async () => {
   const sessionId = 'ssh-read-approval';
   const events = [];
-  const manager = new AiManager({ ssh: { execTarget: () => null }, send: (_, event) => events.push(event) });
+  const manager = new AiManager({ ssh: { execTarget: () => ({ ownerId: 1 }) }, send: (_, event) => events.push(event) });
   const conv = manager._conversation(sessionId);
   const ctx = { action: 'read', resource: '/opt/app/.env', readOnly: true };
   const { evaluate } = require('@/electron/ai/aiPermission');
@@ -511,6 +639,140 @@ it('切换完全访问时放行默认规则等待中的文件读取', async () =
   await expect(asked).resolves.toEqual({ effect: 'allow' });
   expect(conv.approvals.size).toBe(0);
   expect(events).toContainEqual(expect.objectContaining({ type: 'approval-resolved', decision: 'allow' }));
+});
+
+it.each(['canceled', 'deny'])('并行批第一张审批被结束后，后续等待的审批不会重新弹出（%s）', async (decision) => {
+  const events = [];
+  const manager = new AiManager({ ssh: { execTarget: () => null }, send: (_, event) => events.push(event) });
+  const sessionId = 'ai-workspace';
+  const convId = 'ws-live-approval';
+  const conv = manager._conversation(sessionId, convId);
+  conv.running = true;
+  conv.abort = new AbortController();
+  const batch = { halted: false };
+  const first = manager._requestApproval(conv, { name: 'read_file', command: 'first fixture', batch });
+  const second = manager._requestApproval(conv, { name: 'read_file', command: 'second fixture', batch });
+  await vi.waitFor(() => expect(conv.approvals.size).toBe(1));
+  const requestId = [...conv.approvals.keys()][0];
+  if (decision === 'canceled') manager.cancel(sessionId, convId);
+  else {
+    expect(manager.approve({ sessionId, convId: 'ws-live-other', requestId, decision })).toMatchObject({ reason: 'stale' });
+    expect(manager.approve({ sessionId, convId, requestId, decision })).toMatchObject({ ok: true });
+  }
+  await expect(first).resolves.toEqual({ effect: decision });
+  await new Promise((resolve) => setImmediate(resolve));
+  try {
+    expect(conv.approvals.size).toBe(0);
+    expect(events.filter((event) => event.type === 'approval')).toHaveLength(1);
+    await expect(second).resolves.toEqual({ effect: 'canceled' });
+    if (decision === 'canceled') await expect(manager._requestChoice(conv, { question: 'late choice' })).resolves.toBe('');
+  } finally {
+    manager.cancel(sessionId, convId);
+  }
+});
+
+it('SSH 宿主切换后审批和回包仅发送给新宿主，旧实例的迟到事件不进入新会话', async () => {
+  let owner = 1;
+  const send = vi.fn();
+  const sessionId = 'ssh-handoff-fixture';
+  const manager = new AiManager({ ssh: { execTarget: () => owner ? { ownerId: owner } : null }, send });
+  const old = manager._conversation(sessionId);
+  old.running = true;
+  old.abort = new AbortController();
+  const approval = manager._requestApproval(old, { name: 'read_file', command: 'fixture' });
+  await vi.waitFor(() => expect(old.approvals.size).toBe(1));
+  const [requestId] = old.approvals.keys();
+  owner = 2;
+  manager.stopOwner(1);
+  expect(manager.approve({ sessionId, requestId, decision: 'allow' })).toMatchObject({ ok: true });
+  await expect(approval).resolves.toEqual({ effect: 'allow' });
+  expect(send).toHaveBeenLastCalledWith('ai:event', expect.objectContaining({ type: 'approval-resolved', requestId }), 2);
+  manager.stopSession(sessionId, 'disconnected');
+  const current = manager._conversation(sessionId);
+  send.mockClear();
+  manager.emitTurn(old, { type: 'done' });
+  owner = null;
+  manager.emitTurn(current, { type: 'tool' });
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('断开时仍在收尾的会话，不能提前打开同一条记录覆盖迟到的工具结果', async () => {
+  const filename = require.resolve('@/electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const client = { streamChat: async () => ({
+    text: '', toolCalls: [{ id: 'read', name: 'list_assets', args: {} }], finishReason: 'tool_calls',
+  }) };
+  const tools = { ...localRequire('@/electron/ai/aiTools'), createTools: () => ({
+    definitions: mockToolDefinitions('list_assets'),
+    async invoke() {
+      entered.resolve();
+      await release.promise;
+      return { text: 'Final tool result', exitCode: 0 };
+    },
+  }) };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === '@/electron/ai/aiClient' ? client : id === '@/electron/ai/aiTools' ? tools : localRequire(id), mod,
+  );
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-ai-retiring-'));
+  const store = { dataDir: () => dir, getSettings: () => ({ ai: {
+    services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture', models: [{ id: 'm' }] }],
+  } }) };
+  const sessions = new AiSessionStore({ store });
+  const manager = new mod.exports.AiManager({ store, sessions, ssh: { execTarget: () => null } });
+  const sessionId = 'ai-workspace';
+  const turn = manager.turn({ sessionId, text: 'Question', title: 'Fixture' });
+  try {
+    await entered.promise;
+    const id = manager.history({ sessionId }).recordId;
+    manager.stopSession(sessionId, 'session-ended');
+    const request = { sessionId, convId: 'ws:' + id, id };
+    expect(() => manager.openSession(request)).toThrow(expect.objectContaining({ code: 'AI_BUSY' }));
+    release.resolve();
+    await turn;
+    expect(manager.openSession(request).session.messages).toContainEqual(expect.objectContaining({
+      role: 'step', output: 'Final tool result',
+    }));
+  } finally {
+    release.resolve();
+    await turn.catch(() => {});
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('连续工具回合复用服务端 ID 时仍有独立的进度和展示节点', async () => {
+  const filename = require.resolve('@/electron/ai/aiManager');
+  const localRequire = createRequire(filename);
+  const mod = { exports: {} };
+  const streamChat = vi.fn()
+    .mockResolvedValueOnce({ text: '', toolCalls: [{ id: 'call-0', name: 'list_assets', args: { label: 'one' } }] })
+    .mockResolvedValueOnce({ text: '', toolCalls: [{ id: 'call-0', name: 'list_assets', args: { label: 'two' } }] })
+    .mockResolvedValue({ text: 'Done', toolCalls: [], finishReason: 'stop' });
+  const tools = { ...localRequire('@/electron/ai/aiTools'), createTools: (ctx) => ({
+    definitions: mockToolDefinitions('list_assets'),
+    async invoke(call, start) {
+      start();
+      ctx.reportProgress({ callId: call.eventId, done: 1 });
+      return { text: call.args.label, exitCode: 0 };
+    },
+  }) };
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/aiTools' ? tools : localRequire(id), mod,
+  );
+  const store = { dataDir: () => process.cwd(), getSettings: () => ({ ai: {
+    services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture', models: [{ id: 'm' }] }],
+  } }) };
+  const events = [];
+  const manager = new mod.exports.AiManager({ store, ssh: { execTarget: () => null }, send: (_, event) => events.push(event) });
+  await expect(manager.turn({ sessionId: 'ai-workspace', title: 'Fixture', text: 'List assets' })).resolves.toEqual({ ok: true });
+  const results = events.filter((event) => event.type === 'tool' && event.state === 'done');
+  expect(new Set(results.map((event) => event.callId)).size).toBe(2);
+  expect(events.filter((event) => event.type === 'toolProgress').map((event) => event.callId))
+    .toEqual(results.map((event) => event.callId));
+  expect(streamChat.mock.calls[2][0].piMessages.filter((message) => message.role === 'toolResult').map((message) => message.toolCallId))
+    .toEqual(['call-0', 'call-0']);
 });
 
 it('工作台用唯一记录 ID 保存各自偏好和草稿，重启后可独立恢复与删除', async () => {
@@ -722,6 +984,17 @@ describe('进行中轮次的现场快照（切回会话不重播/不空白）', 
     const h = mgr.history({ sessionId: 'ai-workspace', convId: 'ws-live:test' });
     expect(h.turnId).toBe('t7');
     expect(h.liveNodes).toEqual([{ nk: 'say', text: '进行中正文', closed: false }]);
+  });
+
+  it('切回时，已入记录的正文和压缩检查点不会再出现在现场快照', () => {
+    const { mgr, conv } = mgrWithConv();
+    mgr.emitTurn(conv, { type: 'delta', text: 'Complete answer' });
+    mgr._record(conv, { role: 'ai', text: 'Complete answer' });
+    mgr._record(conv, { role: 'compress', moved: 2, from: 100, to: 20 });
+    mgr.emitTurn(conv, { type: 'compress', moved: 2, from: 100, to: 20 });
+    const history = mgr.history({ sessionId: 'ai-workspace', convId: 'ws-live:test' });
+    expect(history.liveNodes).toEqual([]);
+    expect(history.record.map((entry) => entry.role)).toEqual(['ai', 'compress']);
   });
 });
 

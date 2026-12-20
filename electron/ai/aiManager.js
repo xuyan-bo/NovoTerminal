@@ -83,6 +83,10 @@ function stepState(outcome, exitCode) {
 
 const FILE_WRITE_TOOLS = new Set(['write_file', 'edit_file']);
 
+function outputCapKey(model) {
+  return JSON.stringify([model.serviceId, model.apiType, model.baseUrl, model.model, model.outputTokens]);
+}
+
 function contextToolCall(call) {
   const args = { ...call.args };
   if (call.name === 'run_workflow') delete args.steps;
@@ -325,6 +329,8 @@ class AiManager {
     this.overrides = new Map(); // sessionId -> { permission?, modelRef? }
     this.deletedWorkspaceIds = new Set();
     this.pendingScreens = new Map(); // requestId -> { sessionId, resolve, timer }
+    this.eventSeq = 0;
+    this.retiring = new Set();
     /** 选区翻译/释义这类一次性请求：不建会话、不落盘，发完即从表里移除。 */
     this.oneShots = new Map(); // requestId -> { abort, ownerId }
   }
@@ -507,6 +513,10 @@ class AiManager {
 
   _record(conv, entry) {
     conv.record.push(entry);
+    const liveKind = entry.role === 'ai' ? 'say' : entry.role === 'think' ? 'think' : '';
+    if (liveKind && conv.liveNodes.some((node) => node.nk === liveKind)) {
+      conv.liveNodes = conv.liveNodes.filter((node) => node.nk !== liveKind);
+    }
   }
 
   /** 老记录没有消息 id/时间：回放时补齐，面板才能对每条提问显示时间与提供编辑入口。 */
@@ -521,14 +531,15 @@ class AiManager {
 
   emit(sessionId, payload) {
     const target = this.ssh.execTarget(sessionId);
+    if (sessionId !== WORKSPACE_ID && !Number.isInteger(target?.ownerId)) return;
     this.send('ai:event', { ...payload, sessionId }, target ? target.ownerId : undefined);
   }
 
   /** 节点类事件都带当前回合 id 与会话身份（convKey），渲染端据此把事件路由到正确的会话视图。 */
   emitTurn(conv, payload) {
-    if (!this.isCurrentLibrary(conv)) return;
-    this.emit(conv.sessionId, { turnId: conv.turnId || '', convKey: conv.convKey || '', ...payload });
+    if (!this.isCurrentLibrary(conv) || this.conversations.get(this._convSlot(conv.sessionId, conv.convKey)) !== conv) return;
     this._accumulateLive(conv, payload);
+    this.emit(conv.sessionId, { turnId: conv.turnId || '', convKey: conv.convKey || '', eventSeq: ++this.eventSeq, ...payload });
   }
 
   /**
@@ -551,7 +562,6 @@ class AiManager {
     } else if (p.type === 'todo') {
       const say = nodes.filter((x) => x.nk === 'say').pop();
       if (say) say.closed = true;
-      nodes.push({ nk: 'todo', todos: Array.isArray(p.todos) ? p.todos : [] });
     } else if (p.type === 'agent') {
       const say = nodes.filter((x) => x.nk === 'say').pop();
       if (say) say.closed = true;
@@ -646,8 +656,6 @@ class AiManager {
           exitCode: p.exitCode, output: textOf(p.output), hosts: p.hosts || null, rows: p.rows };
         if (node) Object.assign(node, next, { progress: next.state === 'running' ? node.progress : undefined });
         else nodes.push(next);
-      } else if (p.type === 'compress') {
-        nodes.push({ nk: 'zip', moved: p.moved, from: p.from, to: p.to });
       }
     }
   }
@@ -660,6 +668,11 @@ class AiManager {
     this._rejectApprovals(conv, 'canceled');
     this._dropSteering(conv, 'canceled');
     return { ok: true, running: true };
+  }
+
+  handoffState(sessionId) {
+    const conv = this.conversations.get(sessionId);
+    return conv?.running && this.isCurrentLibrary(conv) ? { pending: conv.approvals.size > 0 } : null;
   }
 
   /**
@@ -684,6 +697,7 @@ class AiManager {
     }
     if (!text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
     const conv = this._meta(sessionId, req.convId);
+    if (conv.restoring) throw aiError('AI_RESTORE_IN_PROGRESS', 'AI conversation is being restored');
     if (conv.compacting) throw aiError('AI_BUSY', 'the current conversation is compacting');
     const meta = attachments.map(attachmentMeta);
     const item = { id: 'st-' + crypto.randomUUID(), text, attachments };
@@ -957,6 +971,10 @@ class AiManager {
     }
     const conv = this._meta(req && req.sessionId, req && req.convId);
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
+    if ([...this.retiring].some((closing) => this.isCurrentLibrary(closing) && closing.recordId === req.id
+      && closing.meta?.assetId === conv.meta?.assetId && closing.meta?.protocol === conv.meta?.protocol)) {
+      throw aiError('AI_BUSY', 'the previous turn is still being saved');
+    }
     // 只归档还没落过盘的进行中对话（_archive 内部对空记录自会跳过）。
     // 已落盘的记录每轮结束都会写盘，这里不能再归一次：write 会把 updatedAt
     // 刷成 now，被切走的会话凭空跳到列表最前，把刚选中的会话顶到下面。
@@ -1064,10 +1082,11 @@ class AiManager {
     const value = req && req.permission;
     if (!PERMISSIONS.includes(value)) throw aiError('AI_REQUEST', 'invalid permission');
     if (sessionId === WORKSPACE_ID) this._workspaceSession(req, true);
+    const conv = this.conversations.get(this._convSlot(sessionId, req && req.convId));
+    if (conv?.restoring) throw aiError('AI_RESTORE_IN_PROGRESS', 'AI conversation is being restored');
     const ov = this._override(sessionId, req && req.convId);
     this._persistOverride(sessionId, req && req.convId, { permission: value });
     ov.permission = value;
-    const conv = this.conversations.get(this._convSlot(sessionId, req && req.convId));
     if (conv?.turnSettings) conv.turnSettings.permission = value;
     if (value === 'full' && conv && !conv.abort?.signal.aborted) {
       for (const [requestId, pending] of conv.approvals) {
@@ -1172,9 +1191,12 @@ class AiManager {
         await this._openContext(conv);
       } finally {
         conv.running = false;
+        this.retiring.delete(conv);
       }
     }
-    if (!this.isCurrentLibrary(conv)) throw aiError('AI_CANCELED', 'Data library changed');
+    if (!this.isCurrentLibrary(conv) || this.conversations.get(this._convSlot(conv.sessionId, conv.convKey)) !== conv) {
+      throw aiError('AI_CANCELED', 'Conversation changed');
+    }
     conv.record.length = at;
     if (!conv.piContext?.rewind(userId)) {
       conv.piContext = conv.savedContext = null;
@@ -1211,6 +1233,7 @@ class AiManager {
       ? this.sessions.read(conv.meta.assetId, conv.meta.protocol, conv.recordId) : null;
     return {
       ok: true,
+      eventSeq: this.eventSeq,
       running: !!(conv && conv.running),
       compacting: !!conv?.compacting,
       turnId: conv ? (conv.turnId || '') : '',
@@ -1243,9 +1266,12 @@ class AiManager {
   approve(payload) {
     const conv = this.conversations.get(this._convSlot(payload && payload.sessionId, payload && payload.convId));
     const pending = conv && conv.approvals.get(payload.requestId);
-    if (!pending) return { ok: false, reason: 'stale' };
+    if (!pending || conv.abort?.signal.aborted || !this.isCurrentLibrary(conv)) return { ok: false, reason: 'stale' };
+    if (conv.restoring) throw aiError('AI_RESTORE_IN_PROGRESS', 'AI conversation is being restored');
+    if (pending.kind === 'approval' && !['allow', 'always', 'deny'].includes(payload.decision)) {
+      throw aiError('AI_REQUEST', 'invalid approval decision');
+    }
     conv.approvals.delete(payload.requestId);
-    this.emitTurn(conv, { type: 'input-answered' });
     const host = conv.meta ? conv.meta.host : '';
     if (pending.kind === 'choice') {
       const wanted = typeof payload.choice === 'string' ? payload.choice.trim().slice(0, 200) : '';
@@ -1253,6 +1279,7 @@ class AiManager {
       // 因为它本来就是用户自己组织的回答，会话执行期间下面的输入框是锁着的。
       const choice = ((pending.info.options || []).includes(wanted) || payload.freeform === true) ? wanted : '';
       pending.resolve(choice);
+      this.emitTurn(conv, { type: 'ask-resolved', requestId: payload.requestId, choice });
       this.log && this.log.info('ai', 'ai choice answered', { sessionId: conv.sessionId, host, choice: choice || '(none)' });
       return { ok: true, choice };
     }
@@ -1268,6 +1295,10 @@ class AiManager {
     // 记录侧要知道这是「始终允许」：工具只认 allow/deny，历史记录靠这个标记还原文案
     pending.remember = wanted === 'always';
     pending.resolve({ effect: allow ? 'allow' : 'deny', ...(corrected ? { command: corrected } : {}) });
+    this.emitTurn(conv, {
+      type: 'approval-resolved', requestId: payload.requestId, decision: pending.remember ? 'always' : allow ? 'allow' : 'deny',
+      ...(corrected ? { command: redactToolOutput(corrected) } : {}),
+    });
     // 「始终允许」：本次照常放行，再把工具建议的模式沉淀成规则；规则写不进去不影响本次执行
     if (wanted === 'always') this._rememberRules(pending.info && pending.info.save, conv);
     return { ok: true, decision: allow ? 'allow' : 'deny' };
@@ -1327,10 +1358,15 @@ class AiManager {
   async _requestApproval(conv, info) {
     // batch 是同一批工具调用的共享标记：前一张卡被拒绝后，后面排队的调用直接按未执行收场
     const { batch, recheck, ...payload } = info;
+    const signal = conv.abort?.signal;
     const run = () => {
-      if ((batch && batch.halted) || !conv.running) return Promise.resolve({ effect: 'canceled' });
+      if (batch?.halted || !conv.running || signal?.aborted || !this.isCurrentLibrary(conv)) {
+        return Promise.resolve({ effect: 'canceled' });
+      }
+      if (conv.restoring) return Promise.resolve({ effect: 'ended' });
       const current = recheck?.().effect;
       if (current === 'allow' || current === 'deny') {
+        if (current === 'deny' && batch) batch.halted = true;
         return Promise.resolve({ effect: current === 'allow' ? 'allow' : 'rule-deny' });
       }
       const requestId = 'ap-' + crypto.randomUUID();
@@ -1345,6 +1381,7 @@ class AiManager {
         this.emitTurn(conv, { type: 'approval', requestId, askedAt, ...payload });
       }).then((answer) => {
         const effect = answer && answer.effect ? answer.effect : 'deny';
+        if (effect !== 'allow' && batch) batch.halted = true;
         const corrected = answer && typeof answer.command === 'string' ? answer.command.trim().slice(0, 4000) : '';
         const edited = !!corrected && corrected !== payload.command;
         this._record(conv, {
@@ -1377,6 +1414,7 @@ class AiManager {
    * 只有整轮被停止或会话结束时才按「用户没选」收场，不能像审批那样当成拒绝。
    */
   async _requestChoice(conv, info) {
+    if (!conv.running || conv.abort?.signal.aborted || conv.restoring || !this.isCurrentLibrary(conv)) return '';
     const requestId = 'ch-' + crypto.randomUUID();
     const askedAt = Date.now();
     const picked = await new Promise((resolve) => {
@@ -1851,7 +1889,7 @@ class AiManager {
    * 两者都没有才按窗口推一个。显式值用户自己负责，不再代做 8192 封顶。
    */
   _outputCap(conv, model) {
-    const learned = conv.outputCaps[model.model];
+    const learned = conv.outputCaps[outputCapKey(model)];
     if (Number.isFinite(learned) && learned > 0) return learned;
     if (Number.isFinite(model.outputTokens) && model.outputTokens > 0) return model.outputTokens;
     return Math.max(OUTPUT_MIN, Math.min(OUTPUT_MAX, Math.round(model.contextTokens * OUTPUT_RATIO)));
@@ -1866,7 +1904,7 @@ class AiManager {
     if ((INPUT_OVERFLOW.test(message) || CONTEXT_TOTAL_OVERFLOW.test(message)) && !/max[_ ]?tokens|output/i.test(message)) return 0;
     if (cap <= OUTPUT_FLOOR) return 0;
     const next = Math.max(OUTPUT_FLOOR, Math.floor(cap / 2));
-    conv.outputCaps[model.model] = next;
+    conv.outputCaps[outputCapKey(model)] = next;
     return next;
   }
 
@@ -1954,6 +1992,7 @@ class AiManager {
       conv.running = false;
       conv.compacting = false;
       conv.abort = null;
+      this.retiring.delete(conv);
       if (this.conversations.get(slot) === conv) this.emitTurn(conv, { type: 'state', running: false, compacting: false });
     }
   }
@@ -2015,8 +2054,9 @@ class AiManager {
     if (hosts.length > 1) {
       this.log && this.log.info('ai', 'ai multi-target turn', { sessionId, host: hostLabel, targets: hosts.map((h) => h.host) });
     }
+    const carry = req[INTERNAL_TURN];
     const text = typeof req.text === 'string' ? req.text.trim().slice(0, 8000) : '';
-    const attachmentIds = Array.isArray(req.attachmentIds) ? req.attachmentIds.slice(0, 6) : [];
+    const attachmentIds = !carry && Array.isArray(req.attachmentIds) ? req.attachmentIds.slice(0, 6) : [];
     let attachments = [];
     if (attachmentIds.length) {
       try {
@@ -2026,9 +2066,10 @@ class AiManager {
         throw error;
       }
     }
-    if (!text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
+    if (!carry && !text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
 
     const conv = this._meta(sessionId, req.convId);
+    if (conv.restoring) throw aiError('AI_RESTORE_IN_PROGRESS', 'AI conversation is being restored');
     // 目标范围落盘用资产维度（页签 id 重启后会变）：优先用渲染端随提问带来的清单（断线目标也计在内），
     // 没带就退回按本轮已就绪的 hosts 推导；主主机资产与重复项剔除，归档时写进会话记录。
     const ownAssetId = target ? target.assetId : '';
@@ -2060,6 +2101,12 @@ class AiManager {
       throw aiError('AI_NO_MODEL', '会话使用的模型已不可用');
     }
     const model = resolveModel((this.store.getSettings() || {}).ai, override.modelRef || settings.defaultRef);
+    const inputs = carry || [{ text, attachments, id: USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID() }];
+    if (model.supportImages === false && inputs.every((item) =>
+      !item.text && item.attachments.every((attachment) => attachment.kind === 'image'))) {
+      this.log?.info('ai', 'image-only question rejected by model configuration', { sessionId, model: model.model });
+      throw aiError('AI_VISION', 'the selected model does not support image input');
+    }
     const screen = settings.readScreen ? String(req.screen || '').split(/\r?\n/).slice(-120).join('\n').slice(0, 8000) : '';
     const lang = this.store.getSettings().lang;
     // 插话接成的新一轮会预置 abort 交给这一轮复用，填住 setImmediate 前那一段停止盲区
@@ -2077,28 +2124,31 @@ class AiManager {
       envLines.push((lang === 'en' ? '--- terminal screen (most recent lines) ---\n' : '——— 用户终端当前屏幕（最近若干行）———\n') + screen);
     }
     const envText = envLines.length ? '<env>\n' + envLines.join('\n') + '\n</env>' : '';
-    const userMessage = { role: 'user', content: userContent(text, attachments, model.supportImages, envText) };
-
-    // 插话沿用它自己的气泡 id 落盘，面板编辑这条时才能按 id 找回同一行记录
-    const userId = USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID();
     let context;
     try {
       context = await this._openContext(conv, model);
-      context.append(userMessage, model, userId);
+      for (const [index, item] of inputs.entries()) {
+        const env = index === inputs.length - 1 ? envText : '';
+        context.append({ role: 'user', content: userContent(item.text, item.attachments, model.supportImages, env) }, model, item.id);
+      }
     } catch (error) {
       conv.running = false;
       conv.turnSettings = null;
       conv.abort = null;
+      this.retiring.delete(conv);
       this.log?.error('ai', 'pi context restore failed', { sessionId, code: error.code, message: error.message });
       this.emitTurn(conv, { type: 'state', running: false });
       throw error;
     }
-    this._record(conv, {
-      role: 'user', text, steer: !!req.steer, attachments: attachments.map(attachmentMeta),
-      id: userId, at: req.steer ? 0 : Date.now(),
-    });
-    if (attachmentIds.length) {
-      this.log && this.log.info('ai', 'ai attachments included', { sessionId, host: hostLabel, count: attachmentIds.length });
+    for (const item of inputs) {
+      this._record(conv, {
+        role: 'user', text: item.text, steer: !!req.steer, attachments: item.attachments.map(attachmentMeta),
+        id: item.id, at: req.steer ? 0 : Date.now(),
+      });
+    }
+    const attachmentCount = inputs.reduce((count, item) => count + item.attachments.length, 0);
+    if (attachmentCount) {
+      this.log && this.log.info('ai', 'ai attachments included', { sessionId, host: hostLabel, count: attachmentCount });
     }
     // 面板可能已经给这条对话改过名，先接住再落盘，否则首次写文件会退回自动标题
     const named = typeof req.title === 'string' ? req.title.trim().slice(0, TITLE_CHARS * 3) : '';
@@ -2206,6 +2256,7 @@ class AiManager {
     let roundOut = 0;
     /** 最后一次真正发出去的输出上限，只用于截断日志。 */
     let lastCap = 0;
+    let requestedImages = [];
     let tokenIn = 0;
     let tokenOut = 0;
     /** 本轮最后一个生效的预算范围，收尾时用它重算一次水位给圆环。 */
@@ -2244,11 +2295,12 @@ class AiManager {
         let state = await this._requestContext(conv, scope);
         if (abort.signal.aborted) return null;
         if (state.overflow) throw aiError('AI_CONTEXT_LIMIT', 'input exceeds the configured context window');
-        let thinkStart = 0;
-        let thinkEnd = 0;
-        let reasonBuf = '';
+        let thinkStart;
+        let thinkEnd;
+        let reasonBuf;
         let reasonOpen = false;
         let bodyStarted = false;
+        let callStarted = false;
         const ask = (cap) => streamChat({
           ...model,
           systemPrompt: system,
@@ -2280,19 +2332,26 @@ class AiManager {
               this.emitTurn(conv, { type: 'think', state: 'delta', text: reasonBuf });
             }
           },
-          onCall: (name) => this.emitTurn(conv, { type: 'call', name }),
+          onCall: (name) => {
+            callStarted = true;
+            this.emitTurn(conv, { type: 'call', name });
+          },
         });
         // 猜高的输出上限只会换来一次 400：被拒就降档重问，学到的高度按模型钉在这一场会话上
         let cap = scope.maxTokens;
         let result;
         roundOut = 0;
         for (;;) {
+          requestedImages = state.imageEntries;
+          thinkStart = 0;
+          thinkEnd = 0;
+          reasonBuf = '';
           try {
             result = await ask(cap);
             lastCap = cap;
             break;
           } catch (error) {
-            if (abort.signal.aborted) throw error;
+            if (abort.signal.aborted || bodyStarted || reasonOpen || callStarted) throw error;
             if (error.code === 'AI_CONTEXT_LIMIT' && settings.compaction.enabled && conv.compressTurn !== conv.turnSeq) {
               const retry = await this._requestContext(conv, scope, true);
               if (abort.signal.aborted) return null;
@@ -2361,6 +2420,7 @@ class AiManager {
         // 仅并行执行独立读取或不同落点的单文件传输。混合批次按返回顺序推进。
         const batch = { halted: false };
         const executeCall = async (call, rejection) => {
+          const eventId = crypto.randomUUID();
           // 过程行的展示文本：命令用 command，文件工具用路径（回放与老记录重建都靠它）
           const isFileTool = call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file';
           const isXferTool = call.name === 'list_dir' || call.name === 'upload_file'
@@ -2382,7 +2442,7 @@ class AiManager {
           if (abort.signal.aborted || batch.halted) {
             const output = abort.signal.aborted ? '未执行：用户已停止本轮。' : '未执行：同批前置操作未成功完成。';
             const step = { name: call.name, command: displayCommand, state: 'stopped', exitCode: null, ms: 0, output };
-            if (!quiet) this.emitTurn(conv, { type: 'tool', ...step, callId: call.id });
+            if (!quiet) this.emitTurn(conv, { type: 'tool', ...step, callId: eventId });
             return { call, outcome: { text: output, canceled: true }, steps: quiet ? [] : [{ role: 'step', ...step }] };
           }
           // 「执行中」必须在审批通过、命令真的要跑时才报，否则面板里执行行会排在审批行前面，
@@ -2398,7 +2458,7 @@ class AiManager {
               began = Date.now();
             }
             this.emitTurn(conv, {
-              type: 'tool', callId: call.id, name: call.name, command: displayCommand,
+              type: 'tool', callId: eventId, name: call.name, command: displayCommand,
               // 只有「完全访问」才是真的没问就动手；自动审批下的只读命令不值得打标
               auto: settings.permission === 'full',
               state: phase,
@@ -2420,7 +2480,7 @@ class AiManager {
             outcome = rejection ? {
               channel: 'error', failed: true, code: rejection.code,
               text: redactToolOutput(rejection.text),
-            } : await tools.invoke(call, markRunning, batch);
+            } : await tools.invoke({ ...call, eventId }, markRunning, batch);
           } catch (error) {
             outcome = { channel: 'error', text: '工具执行失败：' + redactToolOutput(error.message || error) };
             this.log && this.log.error('ai', 'ai tool call failed', { sessionId, name: call.name, code: error.code, message: error.message });
@@ -2446,7 +2506,7 @@ class AiManager {
                 const rowOut = String(h.text != null ? h.text : outcome.text || '').slice(0, 4000);
                 const rowHosts = [{ sessionId: h.sessionId, host: h.host, assetName: h.assetName || '', exitCode: rowExit, state: rowState }];
                 this.emitTurn(conv, {
-                  type: 'tool', callId: call.id, name: call.name, command: displayCommand, channel: outcome.channel,
+                  type: 'tool', callId: eventId, name: call.name, command: displayCommand, channel: outcome.channel,
                   exitCode: rowExit, state: rowState, ms,
                   hostKey: h.sessionId || h.host,
                   hosts: rowHosts,
@@ -2460,7 +2520,7 @@ class AiManager {
               }
             } else {
               this.emitTurn(conv, {
-                type: 'tool', callId: call.id, name: call.name, command: resultCommand, channel: outcome.channel,
+                type: 'tool', callId: eventId, name: call.name, command: resultCommand, channel: outcome.channel,
                 exitCode, state, ms,
                 hosts: hostStates,
                 output,
@@ -2502,6 +2562,7 @@ class AiManager {
               for (const step of steps) this._record(conv, step);
               messages.push({ role: 'tool', tool_call_id: call.id, content: redactToolOutput(text), isError: failed });
             }
+            conv.liveNodes = conv.liveNodes.filter((node) => node.nk !== 'cmd');
             context.appendToolBatch(messages, archiveToolMessages(messages), model);
           },
         };
@@ -2538,9 +2599,10 @@ class AiManager {
       const code = canceled ? 'AI_CANCELED' : error.code || 'AI_REQUEST';
       const message = canceled ? 'stopped by user' : error.message;
       if (code === 'AI_VISION') {
-        // 这条消息没被模型消费过，留在上下文里会让后续每轮都带着同样的图片继续报错
-        context.removeUser(userId);
-        this.log && this.log.error('ai', 'ai vision unsupported', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
+        context.omitImages(requestedImages);
+        this.log?.warn('ai', 'ai gateway rejected images in context', {
+          sessionId, host: hostLabel, model: model.model, code, imageMessages: requestedImages.length,
+        });
       }
       if (!canceled) this.log && this.log.error('ai', 'ai turn failed', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
       else this.log && this.log.info('ai', 'ai turn canceled', { sessionId, host: hostLabel, ms: Date.now() - started });
@@ -2560,6 +2622,7 @@ class AiManager {
       // 收尾这轮又追加了正文与工具回包，圆环要显示的是真正留下来的量
       if (scope) this.emitContext(conv, context.window(scope, true));
       this._archive(conv, conv.title);
+      this.retiring.delete(conv);
       // 正常答完一轮说明当前模型可用：标题还是兜底名就让这个模型顺手起一个，
       // 异步进行不阻塞收尾；失败/被改名/切会话都静默放弃。
       if (finished) setImmediate(() => { this._aiTitle(conv, model).catch(() => {}); });
@@ -2582,12 +2645,21 @@ class AiManager {
         this.log && this.log.info('ai', 'ai steer carried to next turn', { sessionId, host: hostLabel, count: leftover.length });
         const nextAbort = new AbortController();
         conv.abort = nextAbort;
-        const carriedIds = leftover.flatMap((item) => (item.attachments || []).map((a) => a.id));
-        const nextReq = { ...req, text: leftover.map((item) => item.text).join('\n'), attachmentIds: carriedIds, steer: true, id: '', abort: nextAbort };
-        nextReq[INTERNAL_TURN] = true;
+        const nextReq = { ...req, steer: true, abort: nextAbort, [INTERNAL_TURN]: leftover };
         setImmediate(() => {
-          if (this.conversations.get(slotKey) !== conv || nextAbort.signal.aborted) return;
+          if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) {
+            this.retiring.delete(conv);
+            return;
+          }
+          if (nextAbort.signal.aborted) {
+            conv.running = false;
+            conv.abort = null;
+            this.retiring.delete(conv);
+            this.emitTurn(conv, { type: 'state', running: false });
+            return;
+          }
           this.turn(nextReq).catch((error) => {
+            this.retiring.delete(conv);
             if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) return;
             conv.running = false;
             conv.abort = null;
@@ -2701,6 +2773,7 @@ class AiManager {
     // 这只是一次兜底重写、内容与磁盘上那份一致，必须 touch=false：否则退出应用或断开连接
     // 会把内存里所有会话的 updatedAt 一起刷成那一刻，侧栏整列时间变成关机时间、排序也跟着乱。
     if (!conv.running) this._archive(conv, conv.title, false);
+    else if (conv.recordId) this.retiring.add(conv);
     this.conversations.delete(sessionId);
   }
 

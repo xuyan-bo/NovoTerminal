@@ -1,5 +1,5 @@
 const { modelForPi } = require('@/electron/ai/aiSettings');
-const { compactionStream, contextFor } = require('@/electron/ai/aiClient');
+const { REQUEST_TIMEOUT_MS, compactionStream, contextFor } = require('@/electron/ai/aiClient');
 
 const LEGACY_SUMMARY = '[前情摘要]';
 const SUMMARY_FOCUS = 'Retain terminal environment facts, verified results, user constraints and approval decisions, unfinished work, and failures. Use the conversation language.';
@@ -70,9 +70,11 @@ class AiContext {
     return true;
   }
 
-  removeUser(userId) {
-    const entry = this.session.getBranch().find((item) => item.type === 'message' && item.message.novoUserId === userId);
-    if (entry) this.session.appendContextEdit(entry.id, null);
+  omitImages(imageEntries) {
+    for (const { id, content } of imageEntries) {
+      const text = content.filter((part) => part.type !== 'image');
+      this.session.appendContextEdit(id, text.length ? { content: text } : null);
+    }
   }
 
   projection() {
@@ -93,7 +95,9 @@ class AiContext {
     const overhead = fixed.system + fixed.tools;
     const compaction = compactionSettings(window, settings.compaction);
     const projected = this.projection().flatMap(({ sourceEntry, messages }) => messages.map((message) => ({
-      entry: sourceEntry.type === 'compaction' ? sourceEntry : { type: 'message', message }, message,
+      sourceId: sourceEntry.type === 'message' ? sourceEntry.id : null,
+      entry: sourceEntry.type === 'compaction' ? sourceEntry : { type: 'message', message },
+      message,
     })));
     const room = window - maxTokens - overhead;
     let current = projected;
@@ -117,9 +121,12 @@ class AiContext {
     }
     const parts = { ...fixed, messages: this.tokens(messages) };
     const used = overhead + parts.messages;
+    const imageEntries = model.supportImages === false ? [] : current.filter(({ sourceId, message }) =>
+      sourceId && message.role === 'user' && Array.isArray(message.content) && message.content.some((part) => part.type === 'image'))
+      .map(({ sourceId, message }) => ({ id: sourceId, content: message.content }));
     return {
       window, used, pct: Math.min(100, Math.round(used / window * 100)), parts, reserve: maxTokens,
-      messages: this.pi.convertToLlm(messages), shouldCompact, overflow: used + maxTokens > window,
+      messages: this.pi.convertToLlm(messages), imageEntries, shouldCompact, overflow: used + maxTokens > window,
       omitted: projected.length - current.length,
     };
   }
@@ -146,20 +153,24 @@ class AiContext {
     const { session } = await createAgentSession({
       model: native, thinkingLevel: 'off', modelRuntime, resourceLoader, sessionManager, settingsManager, noTools: 'all',
     });
+    const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const requestSignal = AbortSignal.any([signal, deadline]);
     const summaries = [];
     session.agent.streamFunction = (_requestModel, context, options) => {
       const events = stream(native, context, {
-        ...options, headers: undefined, signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+        ...options, headers: undefined, signal: options?.signal ? AbortSignal.any([requestSignal, options.signal]) : requestSignal,
       });
-      summaries.push(events.result().then((message) => message.content.some((part) => part.type === 'text' && part.text.trim()), () => false));
+      summaries.push(events.result().then((message) => message.stopReason === 'stop'
+        && message.content.some((part) => part.type === 'text' && part.text.trim()), () => false));
       return events;
     };
     const cancel = () => session.abortCompaction();
-    signal.addEventListener('abort', cancel, { once: true });
+    requestSignal.addEventListener('abort', cancel, { once: true });
     try {
       if (signal.aborted) return null;
       const before = this.session.buildSessionProjection();
       const result = await session.compact(SUMMARY_FOCUS);
+      if (deadline.aborted) throw deadline.reason;
       if (signal.aborted || !result.summary.trim() || (await Promise.all(summaries)).includes(false)) return null;
       const after = sessionManager.buildSessionProjection();
       const lastUser = before.entries.findLast((entry) => entry.messages.some((message) => message.role === 'user'));
@@ -171,10 +182,12 @@ class AiContext {
         from: result.tokensBefore, to: result.estimatedTokensAfter,
       };
     } catch (error) {
-      if (signal.aborted || ['Already compacted', 'Nothing to compact (session too small)'].includes(error.message)) return null;
+      if (signal.aborted) return null;
+      if (deadline.aborted) throw Object.assign(new Error('context compaction timed out'), { code: 'AI_TIMEOUT' });
+      if (['Already compacted', 'Nothing to compact (session too small)'].includes(error.message)) return null;
       throw error;
     } finally {
-      signal.removeEventListener('abort', cancel);
+      requestSignal.removeEventListener('abort', cancel);
       session.dispose();
     }
   }

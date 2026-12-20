@@ -100,6 +100,8 @@ describe('备份包加解密封装', () => {
     const result = success ? expect(importing).resolves.toMatchObject({ aiSessions: 1 })
       : expect(importing).rejects.toThrow('failed settings restore');
     await entered.promise;
+    await expect(manager.turn({ ...req, text: 'Question during restore' })).rejects.toMatchObject({ code: 'AI_RESTORE_IN_PROGRESS' });
+    expect(() => manager.steer({ ...req, text: 'Steering during restore' })).toThrow(expect.objectContaining({ code: 'AI_RESTORE_IN_PROGRESS' }));
     conv.record.push({ role: 'ai', text: 'Late turn' });
     expect(manager._archive(conv)).toBeNull();
     expect(() => sessions.rename(...scope, 'Blocked rename')).toThrow(expect.objectContaining({ code: 'AI_RESTORE_IN_PROGRESS' }));

@@ -851,6 +851,7 @@ export default {
   'err.AI_AUTH': 'Authentication failed: the API key is invalid or lacks access to this model.',
   'err.AI_MODEL': 'Model unavailable: check the model name and service address.',
   'err.AI_VISION': 'This model does not support image input. Switch to a vision-capable model, or send text only.',
+  'err.AI_REDIRECT': 'The model service redirected to another origin. Enter the final service URL in AI settings.',
   'err.AI_RATE': 'Rate limited by the service. Try again shortly.',
   'err.AI_NETWORK': 'Cannot reach the model service: check the address and network.',
   'err.AI_TIMEOUT': 'The model service did not respond in time.',

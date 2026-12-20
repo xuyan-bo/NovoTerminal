@@ -2889,7 +2889,7 @@ function createTools(ctx) {
    * AsyncLocalStorage 上，clip() 才能把各自的完整输出存成不同文件。
    */
   function invoke(call, onStart, batch) {
-    const callId = String(call && call.id ? call.id : '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || crypto.randomUUID();
+    const callId = String(call?.eventId || call?.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || crypto.randomUUID();
     const name = String(call && call.name ? call.name : 'tool');
     const scope = {
       callId,
@@ -3110,7 +3110,7 @@ function createTools(ctx) {
     const args = call.args || {};
     const onProgress = (info) => {
       if (typeof ctx.reportProgress !== 'function') return;
-      ctx.reportProgress({ callId: call.id, name: call.name, ...info });
+      ctx.reportProgress({ ...info, callId: call.eventId || call.id, name: call.name });
     };
     if (call.name === 'verify' || call.name === 'run_checks') return checkBatch(args, call.name === 'verify', onStart);
     if (call.name === 'job_list') {

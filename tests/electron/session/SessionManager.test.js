@@ -278,6 +278,7 @@ it.each([
     detachedGroups: groups, tabGroup: membership, detachedTabs, tabbarRects: new Map(),
     groupOf, sessionHostWindow: (id) => groupOf(id)?.window,
     sshSessions: kind === 'ssh' ? manager : undefined, telnetSessions: kind === 'telnet' ? manager : undefined,
+    aiAssistant: { handoffState: () => ({ pending: true }) },
     mainWinSize: () => ({}), sizedTo: () => ({ width: 800, height: 600 }),
     bindWindowChrome: vi.fn(), loadIndexWithRetry: () => opening.promise, sendGroup: vi.fn(), restoreDockTargets: vi.fn(),
   });
@@ -304,6 +305,9 @@ it.each([
   expect(source.isDestroyed()).toBe(true);
   expect(manager.owns(tab.liveSessionId, target.id)).toBe(true);
   expect(source.webContents.send).toHaveBeenCalledWith('session:handover', { tabId: tab.id });
-  expect(handlers.get('ssh:attach')(target, { tabId: tab.id, sessionId: tab.liveSessionId }).ok).toBe(true);
+  const attached = handlers.get('ssh:attach')(target, { tabId: tab.id, sessionId: tab.liveSessionId });
+  expect(attached).toEqual({
+    ok: true, sessionId: tab.liveSessionId, ...(kind === 'ssh' ? { ai: { pending: true } } : {}),
+  });
   expect(target.send).toHaveBeenCalledWith('ssh:data:ssh-fixture', expect.objectContaining({ chunks: ['original output'] }));
 });

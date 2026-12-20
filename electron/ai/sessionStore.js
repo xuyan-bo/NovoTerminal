@@ -558,7 +558,11 @@ class AiSessionStore {
     delete parsed.modelRef;
     if (ov.permission) parsed.permission = ov.permission;
     if (ov.modelRef) parsed.modelRef = ov.modelRef;
-    parsed.context = skipContext ? null : normalizeContext(parsed.context);
+    const context = skipContext ? null : normalizeContext(parsed.context);
+    if (!skipContext && Array.isArray(parsed.context?.pi) && !context?.pi) {
+      this.log?.warn('ai', 'invalid pi conversation branch ignored', { recordId: parsed.id });
+    }
+    parsed.context = context;
     return parsed;
   }
 }
@@ -764,19 +768,31 @@ function normalizeContextMessage(m) {
   return out;
 }
 
-/**
- * 上下文段整备：开头不允许是孤儿 tool（它的 assistant 已经不在），
- * 回包找不到对应调用 id 的 tool 也一并剔掉，否则恢复出来的序列会被服务端拒。
- */
+function isPiBranch(entries) {
+  if (!Array.isArray(entries) || entries[0]?.type !== 'session' || typeof entries[0].id !== 'string') return false;
+  const ids = new Set();
+  let parentId = null;
+  for (let index = 1; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (typeof entry?.id !== 'string' || !entry.id || ids.has(entry.id) || entry.parentId !== parentId) return false;
+    if (entry.type === 'message' && typeof entry.message?.role !== 'string') return false;
+    if (entry.type === 'compaction' && (!ids.has(entry.firstKeptEntryId) || typeof entry.summary !== 'string')) return false;
+    if (entry.type === 'context_edit' && !ids.has(entry.targetId)) return false;
+    ids.add(entry.id);
+    parentId = entry.id;
+  }
+  return true;
+}
+
 function normalizeContext(ctx) {
   if (!ctx || typeof ctx !== 'object') return null;
   const stats = {
     window: Number.isFinite(ctx.window) ? ctx.window : 0,
     used: Number.isFinite(ctx.used) ? ctx.used : 0,
   };
-  if (Array.isArray(ctx.pi) && ctx.pi[0]?.type === 'session') return { ...stats, pi: ctx.pi };
+  if (isPiBranch(ctx.pi)) return { ...stats, pi: ctx.pi };
   if (!Array.isArray(ctx.messages)) return null;
-  const messages = (ctx.messages || []).map(normalizeContextMessage).filter(Boolean);
+  const messages = ctx.messages.map(normalizeContextMessage).filter(Boolean);
   while (messages.length && messages[0].role === 'tool') messages.shift();
   const called = new Set();
   for (const m of messages) for (const c of m.tool_calls || []) called.add(c.id);

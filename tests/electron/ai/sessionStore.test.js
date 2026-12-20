@@ -29,6 +29,21 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
     title: '子代理回归', messages,
   });
 
+  it('损坏的 Pi 分支不影响读取聊天记录', () => {
+    const s = store();
+    write([{ role: 'user', text: 'recover this history' }], s);
+    const file = s.fileOf('a-1', 'ssh', 'ais-test');
+    const damaged = JSON.parse(fs.readFileSync(file, 'utf8'));
+    damaged.context = { window: 64000, used: 200, pi: [
+      { type: 'session', id: 'fixture', version: 3 },
+      { type: 'message', id: 'u1', parentId: 'missing', message: { role: 'user', content: 'broken context' } },
+    ] };
+    fs.writeFileSync(file, JSON.stringify(damaged));
+    expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
+      context: null, messages: [{ role: 'user', text: 'recover this history' }],
+    });
+  });
+
   it('结构化证据、流程检查点与后台任务一起恢复，且证据会脱敏', () => {
     const row = { label: 'contains /etc/app.conf', target: 'web-1', state: 'failed', detail: 'masterauth fixture-secret' };
     const step = { role: 'step', channel: 'ops', name: 'verify', rows: [row], state: 'failed' };

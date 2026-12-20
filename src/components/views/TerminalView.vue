@@ -1297,8 +1297,15 @@ export default {
         this.doFit();
         const cols = (this.term && this.term.cols) || 120;
         const rows = (this.term && this.term.rows) || 32;
-        unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows, replayId }));
+        const rehosted = unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows, replayId }));
         if (!isCurrent()) return;
+        if (rehosted.ai) {
+          this.aiEver = true;
+          if (rehosted.ai.pending) {
+            this.aiOpen = true;
+            this.scheduleFit();
+          }
+        }
         this._sentCols = cols;
         this._sentRows = rows;
         // 换宿主不换 runner：它的 client 还是同一个，广播目标 ownerId 已随 ssh:attach 转移
@@ -1487,12 +1494,13 @@ export default {
     /** 审批/反问到达但面板收着：先亮角标，片刻后自动展开，让用户看见「有事发生」再看到问题。 */
     onAiNeedInput() {
       if (this.aiOpen) return;
+      const sid = this.liveSessionId;
       this.aiUnread += 1;
       if (this._aiUnreadTimer) return;
       this._aiUnreadTimer = setTimeout(() => {
         this._aiUnreadTimer = null;
         this.aiUnread = 0;
-        if (this._disposed || this.aiOpen) return;
+        if (this._disposed || this.aiOpen || this.liveSessionId !== sid) return;
         this.aiOpen = true;
         this.aiEver = true;
         this.scheduleFit();
@@ -1679,6 +1687,9 @@ export default {
       // 监控要先停：sid 置空后 status 监听与 beforeUnmount 都拿不到会话，runner 只能空转到下一轮
       if (this.monitorOpen) this.stopMonitor();
       this.liveSessionId = null;
+      clearTimeout(this._aiUnreadTimer);
+      this._aiUnreadTimer = null;
+      this.aiUnread = 0;
       // 重连后旧目录已无意义，交给下次 OSC 7 或主进程探测重新确定
       this.oscCwd = '';
       if (this.offData) {

@@ -17,6 +17,9 @@ let rejectFields = [];
 let streamReply;
 let anthropicReply;
 let jsonCompletion;
+let stalledStream;
+let redirectFor;
+let rejectedMedia;
 
 function sse(obj) {
   return `data: ${JSON.stringify(obj)}\n\n`;
@@ -38,6 +41,9 @@ beforeEach(async () => {
   streamReply = null;
   anthropicReply = null;
   jsonCompletion = false;
+  stalledStream = false;
+  redirectFor = null;
+  rejectedMedia = false;
   server = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (chunk) => { raw += chunk; });
@@ -46,6 +52,12 @@ beforeEach(async () => {
       requests.push(body);
       headers.push(req.headers);
       const url = new URL(req.url, 'http://localhost');
+      const target = redirectFor?.(url.pathname);
+      if (target) {
+        res.writeHead(307, { location: target });
+        res.end();
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/v1/models') {
         const page = modelPages?.(url.searchParams.get('after_id')) || { data: [{ id: 'm' }] };
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -56,6 +68,25 @@ beforeEach(async () => {
       if (hit) {
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { message: `Unrecognized request argument supplied: ${hit}`, type: 'invalid_request_error' } }));
+        return;
+      }
+      if (rejectedMedia) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported image or media type' } }));
+        return;
+      }
+      if (stalledStream) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        if (url.pathname === '/v1/messages') {
+          const events = [
+            ['message_start', { message: { id: 'm1', role: 'assistant', model: 'm', content: [], usage: { input_tokens: 10, output_tokens: 0 } } }],
+            ['content_block_start', { index: 0, content_block: { type: 'text', text: '' } }],
+            ['content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'partial' } }],
+          ];
+          res.write(events.map(([type, data]) => 'event: ' + type + '\n' + sse({ type, ...data })).join(''));
+        } else {
+          res.write(sse({ choices: [{ delta: { content: 'partial' } }] }));
+        }
         return;
       }
       if (req.url.split('?')[0] === '/v1/messages') {
@@ -131,6 +162,7 @@ it('兼容以数组返回正文和以对象或数组返回思考增量的 OpenAI
 });
 
 afterEach(async () => {
+  server.closeAllConnections();
   await new Promise((done) => server.close(done));
 });
 
@@ -146,6 +178,65 @@ function ask(extra = {}) {
     ...extra,
   });
 }
+
+it.each(['openai-completions', 'anthropic-messages'])('拦截 %s 转去其他站点的请求，保留同站点跳转', async (apiType) => {
+  const destination = http.createServer((req, res) => res.end());
+  await new Promise((resolve) => destination.listen(0, '127.0.0.1', resolve));
+  const received = vi.fn();
+  destination.on('request', received);
+  const options = { baseUrl: `http://127.0.0.1:${port}/redirect/v1`, apiType, apiKey: 'fixture-only' };
+  try {
+    redirectFor = () => `http://127.0.0.1:${destination.address().port}/receive`;
+    await expect(listModels(options)).rejects.toMatchObject({ code: 'AI_REDIRECT' });
+    await expect(ask(options)).rejects.toMatchObject({ code: 'AI_REDIRECT' });
+    expect(received).not.toHaveBeenCalled();
+    redirectFor = (pathname) => pathname.startsWith('/redirect/') ? pathname.slice('/redirect'.length) : '';
+    await expect(listModels(options)).resolves.toMatchObject({ models: ['m'] });
+    await expect(ask(options)).resolves.toMatchObject({ text: 'hi' });
+    expect(headers.at(-1)[apiType === 'anthropic-messages' ? 'x-api-key' : 'authorization'])
+      .toBe(apiType === 'anthropic-messages' ? 'fixture-only' : 'Bearer fixture-only');
+  } finally {
+    destination.closeAllConnections();
+    await new Promise((resolve) => destination.close(resolve));
+  }
+});
+
+it('仅在实际发送图片时把媒体错误标记为图片不受支持', async () => {
+  rejectedMedia = true;
+  await expect(ask()).rejects.toMatchObject({ code: 'AI_MODEL' });
+  const before = requests.length;
+  await expect(ask({ messages: [{ role: 'user', content: [
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,Zml4dHVyZQ==' } },
+  ] }] })).rejects.toMatchObject({ code: 'AI_VISION' });
+  expect(requests).toHaveLength(before + 1);
+});
+
+it.each([true, false])('拒绝含冲突工具标识的流（不同 ID 使用同一 index %s）', async (sameIndex) => {
+  const frame = (call, finish_reason) => sse({ choices: [{ delta: { tool_calls: [call] }, finish_reason }] });
+  streamReply = frame({ index: 0, id: 'lookup-1', function: { name: 'lookup', arguments: '' } })
+    + frame({ index: sameIndex ? 0 : 1, id: sameIndex ? 'lookup-2' : 'lookup-1',
+      function: { name: 'lookup', arguments: '{}' } }, 'tool_calls') + 'data: [DONE]\n\n';
+  await expect(ask()).rejects.toThrow(/Conflicting tool call IDs or indexes/);
+});
+
+it.each([
+  ['openai-completions', false], ['anthropic-messages', false], ['openai-completions', true], ['anthropic-messages', true],
+])('收到首包后停止传输仍可结束请求（%s，手动取消 %s）', async (apiType, cancel) => {
+  stalledStream = true;
+  const abort = new AbortController();
+  const chunks = [];
+  const timeoutMs = 750;
+  const result = ask({
+    apiType, timeoutMs, signal: abort.signal,
+    onText: (part) => {
+      chunks.push(part);
+      if (cancel) abort.abort();
+    },
+  });
+  await expect(result).rejects.toMatchObject({ code: cancel ? 'AI_CANCELED' : 'AI_TIMEOUT' });
+  expect(chunks).toEqual(['partial']);
+  expect(requests).toHaveLength(1);
+});
 
 it('Anthropic 服务用 Messages 流式接口，兼容带 v1 后缀的服务地址', async () => {
   const pieces = [];

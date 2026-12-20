@@ -851,6 +851,7 @@ export default {
   'err.AI_AUTH': '鉴权失败：API Key 无效或没有该模型权限。',
   'err.AI_MODEL': '模型不可用：请检查模型名或服务地址。',
   'err.AI_VISION': '当前模型不支持图片输入，请换用支持视觉的模型，或去掉图片只发文字。',
+  'err.AI_REDIRECT': '模型服务重定向到了其他站点。请在 AI 设置中填写最终的服务地址。',
   'err.AI_RATE': '请求被限流，稍后再试。',
   'err.AI_NETWORK': '无法连接模型服务：检查地址与网络。',
   'err.AI_TIMEOUT': '模型服务响应超时。',
