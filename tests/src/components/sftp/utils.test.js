@@ -4,7 +4,6 @@ import {
   formatSize,
   joinRemote,
   parentRemote,
-  normalizeRemotePath,
   isAbsLocalPath,
   joinLocal,
   localPathOf,
@@ -41,10 +40,11 @@ describe('joinRemote', () => {
     expect(joinRemote('/home', 'report\\')).toBe('/home/report\\');
   });
 
-  it('根目录不为盘符补前导斜杠', () => {
+  it('只在 Windows 会话中将根目录的盘符单独拼接', () => {
     expect(joinRemote('/', 'file.txt')).toBe('/file.txt');
     expect(joinRemote('', 'file.txt')).toBe('/file.txt');
-    expect(joinRemote('/', 'C:')).toBe('C:');
+    expect(joinRemote('/', 'C:')).toBe('/C:');
+    expect(joinRemote('/', 'C:', true)).toBe('C:');
     expect(joinRemote('/', 'C:\\')).toBe('/C:\\');
   });
 
@@ -64,21 +64,6 @@ describe('parentRemote', () => {
 
   it('盘符路径回报盘符自身', () => {
     expect(parentRemote('C:/Users')).toBe('C:');
-  });
-});
-
-describe('normalizeRemotePath', () => {
-  it('去掉 Windows 盘符前的根斜杠', () => {
-    expect(normalizeRemotePath('/C:/Users')).toBe('C:/Users');
-    expect(normalizeRemotePath('/C:')).toBe('C:');
-    expect(normalizeRemotePath('/c:/')).toBe('c:/');
-  });
-
-  it('普通路径和非字符串原样返回', () => {
-    expect(normalizeRemotePath('/home/user')).toBe('/home/user');
-    expect(normalizeRemotePath('/C:\\')).toBe('/C:\\');
-    expect(normalizeRemotePath('C:/Users')).toBe('C:/Users');
-    expect(normalizeRemotePath(null)).toBe(null);
   });
 });
 

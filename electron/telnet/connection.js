@@ -89,14 +89,19 @@ function neg(command, option) {
   return Buffer.from([IAC, command, option]);
 }
 
-/** 子协商载荷：IAC SB <opt> <payload…> IAC SE。载荷里的 IAC 需双写转义。 */
-function subnegotiation(option, payload) {
+function escapeIac(payload) {
+  if (!payload.includes(IAC)) return payload;
   const body = [];
   for (const byte of payload) {
     body.push(byte);
     if (byte === IAC) body.push(IAC);
   }
-  return Buffer.from([IAC, SB, option, ...body, IAC, SE]);
+  return Buffer.from(body);
+}
+
+/** 子协商载荷：IAC SB <opt> <payload…> IAC SE。载荷里的 IAC 需双写转义。 */
+function subnegotiation(option, payload) {
+  return Buffer.concat([Buffer.from([IAC, SB, option]), escapeIac(Buffer.from(payload)), Buffer.from([IAC, SE])]);
 }
 
 /**
@@ -257,7 +262,7 @@ function createTelnetConnection({ host, port = 23, advanced, cols = 120, rows = 
     resolveReady({
       write(bytes) {
         if (closed || socket.destroyed) return false;
-        socket.write(bytes);
+        socket.write(escapeIac(bytes));
         return true;
       },
       resize(nextCols, nextRows) {

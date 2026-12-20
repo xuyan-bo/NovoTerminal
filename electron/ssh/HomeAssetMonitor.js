@@ -14,6 +14,13 @@ const MAX_FAILURE_COUNT = 3;
 const MAX_AUTO_RETRY = 3;
 const RETRY_BACKOFF_MS = 30000;
 const DEFAULT_INTERVAL_MS = 4000;
+/**
+ * 视图卸载只是撤销订阅，不是停止监控：页签重建、窗口搬运会在几十毫秒内再订阅回来。
+ * 留一段宽限期让连接被复用，避免每次重建都重新认证一次 SSH 登录。
+ */
+const UNSUBSCRIBE_GRACE_MS = 3000;
+/** 连接稳定采满这么久才算真正恢复，才回补自动重连额度；抖动连接不能靠一帧数据把额度刷回来 */
+const RETRY_RESET_STABLE_MS = 60000;
 
 /** 监控连接是看板自己的后台轮询，不是用户会话：日志统一打这个标记，首页会话审计据此排除。 */
 const LOG_ORIGIN = 'home-monitor';
@@ -55,6 +62,7 @@ class HomeAssetMonitor {
     this.log = tagLog(log);
     this.verifyHostKey = verifyHostKey;
     this.runners = new Map();
+    this.pendingStops = new Map();
     this.intervalMs = DEFAULT_INTERVAL_MS;
   }
 
@@ -69,10 +77,10 @@ class HomeAssetMonitor {
     }
     for (const [id, runner] of [...this.runners]) {
       if (wanted.has(id)) continue;
-      this.stopRunner(runner);
-      this.runners.delete(id);
+      this.scheduleStop(runner);
     }
     for (const item of wanted.values()) {
+      this.cancelStop(item.assetId);
       const existing = this.runners.get(item.assetId);
       const connection = {
         host: item.host,
@@ -113,6 +121,7 @@ class HomeAssetMonitor {
         busy: false,
         failures: 0,
         autoRetries: 0,
+        stableSince: 0,
         stopRequested: false,
         aiSamples: sameConnection ? existing.aiSamples : undefined,
       };
@@ -126,6 +135,7 @@ class HomeAssetMonitor {
   retry(assetId) {
     const runner = this.runners.get(String(assetId || ''));
     if (!runner || runner.status === 'connecting' || runner.status === 'ok') return this.states();
+    this.cancelStop(assetId);
     this.teardownTransport(runner);
     runner.stopRequested = false;
     runner.failures = 0;
@@ -136,14 +146,41 @@ class HomeAssetMonitor {
   }
 
   states() {
-    return [...this.runners.values()].map((r) => ({
-      assetId: r.assetId,
-      name: r.name,
-      host: r.host,
-      port: r.port,
-      status: r.status,
-      error: r.error,
-    }));
+    return [...this.runners.values()]
+      .filter((r) => !this.pendingStops.has(r.assetId))
+      .map((r) => ({
+        assetId: r.assetId,
+        name: r.name,
+        host: r.host,
+        port: r.port,
+        status: r.status,
+        error: r.error,
+      }));
+  }
+
+  /** 撤销订阅：连接留在池里等可能的重建，宽限期到了才真正停。 */
+  scheduleStop(runner) {
+    if (this.pendingStops.has(runner.assetId)) return;
+    const timer = setTimeout(() => {
+      if (this.pendingStops.get(runner.assetId) !== timer) return;
+      this.pendingStops.delete(runner.assetId);
+      if (this.runners.get(runner.assetId) !== runner) return;
+      this.stopRunner(runner);
+      this.runners.delete(runner.assetId);
+    }, UNSUBSCRIBE_GRACE_MS);
+    this.pendingStops.set(runner.assetId, timer);
+    this.log && this.log.info('ssh', 'home monitor unsubscribed, connection retained', {
+      assetId: runner.assetId, host: runner.host, graceMs: UNSUBSCRIBE_GRACE_MS,
+    });
+  }
+
+  /** 重新订阅命中宽限期内的连接：取消销毁并复用现有采样。 */
+  cancelStop(assetId) {
+    const timer = this.pendingStops.get(assetId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.pendingStops.delete(assetId);
+    this.log && this.log.info('ssh', 'home monitor resubscribed, connection reused', { assetId });
   }
 
   emitState(runner, resetSamples = false) {
@@ -334,8 +371,10 @@ class HomeAssetMonitor {
   applySnapshot(runner, snapshot) {
     if (!snapshot) return null;
     runner.failures = 0;
-    // 真的采到数据才算这条路恢复健康，自动重连的次数额度随之重置
-    runner.autoRetries = 0;
+    // 一次成功采样不足以证明连接稳定：短命连接连上采一帧就断会把额度反复刷回零、永远重连。
+    // 稳定采满一段时间才回补额度，偶尔抖动仍可自动恢复，反复抖动则耗尽额度后停下等人处理。
+    if (!runner.stableSince) runner.stableSince = Date.now();
+    else if (Date.now() - runner.stableSince >= RETRY_RESET_STABLE_MS) runner.autoRetries = 0;
     this.emitSnapshot(runner, snapshot);
     return snapshot;
   }
@@ -416,6 +455,7 @@ class HomeAssetMonitor {
     runner.client = null;
     runner.busy = false;
     runner.state = null;
+    runner.stableSince = 0;
     if (conn) {
       try {
         conn.close();
@@ -434,6 +474,8 @@ class HomeAssetMonitor {
   }
 
   destroyAll() {
+    for (const timer of this.pendingStops.values()) clearTimeout(timer);
+    this.pendingStops.clear();
     for (const runner of this.runners.values()) this.stopRunner(runner);
     this.runners.clear();
   }

@@ -101,7 +101,7 @@ export default {
       this.checkingUpdate = true;
       try {
         const r = await checkForUpdates();
-        if (r.hasUpdate) return;
+        if (!r || r.hasUpdate) return;
         if (r.reason === 'no_release') this.$message.info(t('update.noRelease'));
         else this.$message.success(t('update.latest', { version: r.current }));
       } catch (e) {

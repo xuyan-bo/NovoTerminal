@@ -36,6 +36,48 @@ afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
+it.each([3, 4, 'EACCES'])('新建文件查询失败时保留原文件并停止打开 (%s)', async (code) => {
+  conn.sftp.stat = vi.fn((name, cb) => cb(Object.assign(new Error('stat failed'), { code })));
+  conn.sftp.open.mockImplementation((name, flags, cb) => {
+    fs.writeFileSync(localPath, '');
+    cb(null, Buffer.from('handle'));
+  });
+  await expect(manager.createFile(conn.connId, '/source.txt')).rejects.toMatchObject({ code: 'SFTP_CREATE' });
+  expect(conn.sftp.open).not.toHaveBeenCalled();
+  expect(fs.readFileSync(localPath, 'utf8')).toBe('new content');
+});
+
+it('查询后目标文件出现时排他创建失败，原内容保持不变', async () => {
+  conn.sftp.stat = (_, cb) => cb(Object.assign(new Error('missing'), { code: 2 }));
+  conn.sftp.open.mockImplementation((name, flags, cb) => {
+    try {
+      const fd = fs.openSync(localPath, flags);
+      fs.closeSync(fd);
+      cb(null, Buffer.from('handle'));
+    } catch (error) {
+      cb(error);
+    }
+  });
+  await expect(manager.createFile(conn.connId, '/source.txt')).rejects.toMatchObject({ code: 'SFTP_CREATE' });
+  expect(conn.sftp.open).toHaveBeenCalledWith('/source.txt', 'wx', expect.any(Function));
+  expect(fs.readFileSync(localPath, 'utf8')).toBe('new content');
+});
+
+it.each([false, true])('新建远端文件等关闭成功才返回成功，关闭失败=%s', async (closeFailed) => {
+  conn.sftp.stat = (_, cb) => cb(Object.assign(new Error('missing'), { code: 2 }));
+  conn.sftp.open.mockImplementation((name, flags, cb) => cb(null, Buffer.from('handle')));
+  conn.sftp.close.mockImplementation((handle, cb) => cb(closeFailed ? new Error('close failed') : null));
+  manager.log = { info: vi.fn(), error: vi.fn() };
+  const creating = manager.createFile(conn.connId, '/new.txt');
+  if (closeFailed) {
+    await expect(creating).rejects.toMatchObject({ code: 'SFTP_CREATE' });
+    expect(manager.log.info).not.toHaveBeenCalled();
+  } else {
+    await expect(creating).resolves.toEqual({ ok: true });
+    expect(manager.log.info).toHaveBeenCalledOnce();
+  }
+});
+
 it('本地目录已存在时告知调用方，并允许文件夹下载复用', () => {
   expect(manager.localMkdir(root, 'folder').created).toBe(true);
   expect(manager.localMkdir(root, 'folder').created).toBe(false);
@@ -90,6 +132,31 @@ it('恢复下载时等待空位，在途短读也不能越过队列', async () =
   expect(reads[2].handle).toBe('a');
   reads[2].cb(null, 1);
   for (const id of [a.taskId, b.taskId]) expect(manager.tasks.get(id).status).toBe('done');
+});
+
+it.each([false, true])('本地复制遇到同名文件保留原内容，目录=%s', async (folder) => {
+  const target = path.join(root, 'target');
+  fs.mkdirSync(target);
+  const source = folder ? path.join(root, 'folder') : localPath;
+  const parent = folder ? path.join(target, 'folder') : target;
+  if (folder) {
+    fs.mkdirSync(source);
+    fs.mkdirSync(parent);
+    fs.writeFileSync(path.join(source, 'source.txt'), 'incoming');
+  }
+  const existing = path.join(parent, 'source.txt');
+  fs.writeFileSync(existing, 'existing');
+  const logger = { info: vi.fn(), warn: vi.fn() };
+  const copy = sftpHandlers(undefined, { logger }).get('sftp:local-copy');
+  await expect(copy({}, source, target)).rejects.toMatchObject({ code: 'LOCAL_EXISTS' });
+  expect(fs.readFileSync(existing, 'utf8')).toBe('existing');
+  expect(logger.info).not.toHaveBeenCalled();
+  const freshTarget = path.join(root, 'fresh-target');
+  fs.mkdirSync(freshTarget);
+  const result = await copy({}, source, freshTarget);
+  expect(result.ok).toBe(true);
+  expect(fs.readFileSync(folder ? path.join(result.path, 'source.txt') : result.path, 'utf8'))
+    .toBe(folder ? 'incoming' : 'new content');
 });
 
 function sftpHandlers(clipboard, context = {}) {
@@ -156,12 +223,46 @@ it('建目录冲突时只接受实际存在的目录，失败路径不会进入�
 });
 
 it.each([
-  ['relative/output', ['relative', 'relative/output']],
-  ['/C:/output', ['C:', 'C:/output']],
-])('创建远端目录时保留路径的起点 (%s)', async (dir, expected) => {
+  ['relative/output', false, ['relative', 'relative/output']],
+  ['/C:/output', false, ['/C:', '/C:/output']],
+  ['/C:/output', true, ['C:', 'C:/output']],
+])('创建远端目录时保留路径的起点 (%s, Windows=%s)', async (dir, windowsPaths, expected) => {
+  conn.windowsPaths = windowsPaths;
   conn.sftp.mkdir = vi.fn((_dir, cb) => cb());
   await manager.mkdirp(conn.connId, dir);
   expect(conn.sftp.mkdir.mock.calls.map(([name]) => name)).toEqual(expected);
+});
+
+it.each(['panel', 'external'])('同一会话可以重建已缓存但被删除的空目录 (%s)', async (removedBy) => {
+  const dirs = new Set();
+  const missing = Object.assign(new Error('missing'), { code: 2 });
+  conn.sftp.mkdir = vi.fn((dir, cb) => { dirs.add(dir); cb(); });
+  const stat = (dir, cb) => dirs.has(dir) ? cb(null, { isDirectory: () => true }) : cb(missing);
+  conn.sftp.stat = stat;
+  conn.sftp.lstat = stat;
+  conn.sftp.readdir = (dir, cb) => dirs.has(dir) ? cb(null, []) : cb(missing);
+  conn.sftp.rmdir = (dir, cb) => { dirs.delete(dir); cb(); };
+  await manager.mkdirp(conn.connId, '/empty');
+  if (removedBy === 'panel') await manager.unlink(conn.connId, '/empty', true);
+  else dirs.delete('/empty');
+  await expect(manager.mkdirp(conn.connId, '/empty')).resolves.toEqual({ ok: true });
+  await expect(manager.list(conn.connId, '/empty')).resolves.toEqual({ path: '/empty', items: [] });
+  expect(conn.sftp.mkdir).toHaveBeenCalledTimes(2);
+});
+
+it('由远端解析包含 .. 的路径，使用实际路径列目录并返回给面板', async () => {
+  conn.sftp.realpath = vi.fn((_, cb) => cb(null, '/physical'));
+  conn.sftp.readdir = vi.fn((_, cb) => cb(null, []));
+  await expect(manager.list(conn.connId, '/work/link/..')).resolves.toEqual({ path: '/physical', items: [] });
+  expect(conn.sftp.realpath).toHaveBeenCalledExactlyOnceWith('/work/link/..', expect.any(Function));
+  expect(conn.sftp.readdir).toHaveBeenCalledExactlyOnceWith('/physical', expect.any(Function));
+});
+
+it.each([[false, '/d:/reports'], [true, 'd:/reports']])('列出冒号目录时按会话路径风格处理 (Windows=%s)', async (windowsPaths, target) => {
+  conn.windowsPaths = windowsPaths;
+  conn.sftp.readdir = vi.fn((_, cb) => cb(null, []));
+  await expect(manager.list(conn.connId, '/d:/reports')).resolves.toMatchObject({ path: target });
+  expect(conn.sftp.readdir).toHaveBeenCalledExactlyOnceWith(target, expect.any(Function));
 });
 
 it('会话的公共关闭路径先停止外部编辑，再释放连接且只停止一次', async () => {

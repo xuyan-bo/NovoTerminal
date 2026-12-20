@@ -83,6 +83,15 @@ export default {
   },
   async submitFolderFile(s, root, state, row, direction) {
     const connId = s.connId;
+    const active = () => !state.canceled && s.alive && !row.dropped && s.connId === connId;
+    const deferPaused = () => {
+      if (row.status !== 'paused') return false;
+      row.resumeSubmission = () => {
+        if (active()) return this.submitFolderFile(s, root, state, row, direction);
+      };
+      return true;
+    };
+    if (!active() || deferPaused()) return;
     let taskId;
     try {
       const overwrite = await this.allowFolderTarget(s, root, row, direction);
@@ -90,7 +99,7 @@ export default {
       while (state.paused && !state.canceled && s.alive && !row.dropped && s.connId === connId) {
         await this.waitForResume(state);
       }
-      if (state.canceled || !s.alive || row.dropped || s.connId !== connId) return;
+      if (!active() || deferPaused()) return;
       taskId = 't-ui-' + crypto.randomUUID();
       // 先绑定 ID，删除操作可在上传或下载的提交回包到来前取消同一条任务。
       this.bindTransfer(s, row, taskId);
@@ -102,7 +111,7 @@ export default {
       };
       unwrap(await (upload ? api.sftpUpload(request) : api.sftpDownload(request)));
     } catch (error) {
-      if (state.canceled || !s.alive || row.dropped || s.connId !== connId || this.isTaskFinished(row)) return;
+      if (!active() || this.isTaskFinished(row)) return;
       if (taskId) s.rowByXferId.delete(taskId);
       row.xferId = null;
       row.status = 'error';
@@ -176,6 +185,7 @@ export default {
       return;
     }
     if (!s || !s.connId) return;
+    if (s.directoryReady === false) return this.$message.warning(t('err.SFTP_LIST'));
     if (this._pasting) return;
     const { connId, remotePath } = s;
     this._pasting = true;
@@ -199,7 +209,7 @@ export default {
   async transferFolderUpload(s, localDir, remoteDir) {
     if (!s || !s.connId) return;
     const folderName = localBaseName(localDir) || 'folder';
-    const remoteRoot = joinRemote(remoteDir, folderName);
+    const remoteRoot = joinRemote(remoteDir, folderName, s.windowsPaths);
     const root = this.makeTaskRow(s, {
       taskId: `folder-${s.id}-${Date.now().toString(36)}-${(folderSeq += 1).toString(36)}`,
       name: folderName,
@@ -255,6 +265,7 @@ export default {
         const listing = unwrap(await api.sftpLocalList(cur.source));
         entries = (listing.items || []).filter((x) => x.name !== '.' && x.name !== '..');
       } catch (e) {
+        if (!active()) return;
         cur.row.status = 'error';
         cur.row.error = e.message || String(e);
         cur.row.errorCode = e.code || '';
@@ -266,7 +277,7 @@ export default {
       if (!active()) return;
       const rows = this.addDiscoveredChildren(s, root, cur.row, entries, 'upload', (x) => ({
         sourcePath: joinLocal(cur.source, x.name),
-        targetPath: joinRemote(cur.target, x.name),
+        targetPath: joinRemote(cur.target, x.name, s.windowsPaths),
         size: Number(x.size) || 0,
       }));
       this.markDirScanned(s, root.taskId, cur.row);
@@ -281,6 +292,7 @@ export default {
           try {
             unwrap(await api.sftpMkdirp(connId, row.targetPath));
           } catch (e) {
+            if (!active()) return;
             row.status = 'error';
             row.error = e.message || String(e);
             row.errorCode = e.code || '';
@@ -341,6 +353,7 @@ export default {
           (x) => !x.isParent && x.name !== '.' && x.name !== '..'
         );
       } catch (e) {
+        if (!active()) return;
         cur.row.status = 'error';
         cur.row.error = e.message || String(e);
         cur.row.errorCode = e.code || '';
@@ -351,7 +364,7 @@ export default {
       // The task may have been removed while the listing was in flight.
       if (!active()) return;
       const rows = this.addDiscoveredChildren(s, root, cur.row, entries, 'download', (x) => ({
-        sourcePath: joinRemote(cur.source, x.name),
+        sourcePath: joinRemote(cur.source, x.name, s.windowsPaths),
         targetPath: joinLocal(cur.target, x.name),
         size: Number(x.size) || 0,
       }));
@@ -367,6 +380,7 @@ export default {
           try {
             unwrap(await api.sftpLocalMkdir(cur.target, entries[i].name));
           } catch (e) {
+            if (!active()) return;
             row.status = 'error';
             row.error = e.message || String(e);
             row.errorCode = e.code || '';
@@ -449,7 +463,7 @@ export default {
       if (s.connId !== connId) return;
       const name = localBaseName(p);
       try {
-        await this.startUpload(s, p, joinRemote(dir, name));
+        await this.startUpload(s, p, joinRemote(dir, name, s.windowsPaths));
       } catch (e) {
         this.$message.error(`${name}: ${connectionErrorMessage(e)}`);
       }

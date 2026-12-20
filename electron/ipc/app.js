@@ -18,6 +18,7 @@ module.exports = function registerAppIpc(ctx) {
     isNewerVersion, RELEASES_PAGE,
   } = ctx;
   let uploadingBackground = false;
+  let updateCheckSequence = 0;
   // preload 首帧前同步读取，只回主题，不带任何输入
   ipcMain.on('app:initial-theme', (event) => {
     event.returnValue = resolveInitialTheme();
@@ -109,6 +110,7 @@ module.exports = function registerAppIpc(ctx) {
     }
   }, true);
   handle('update:check', async () => {
+    const sequence = ++updateCheckSequence;
     const current = app.getVersion();
     const cur = parseVersion(current);
     const probed = await probeReleases();
@@ -128,7 +130,7 @@ module.exports = function registerAppIpc(ctx) {
     // hasUpdate 只看版本是否更新；是否因忽略而不打扰用户交给渲染端按启动/手动区分
     const hasUpdate = !!(cur && best && isNewerVersion(best.version, cur));
     const version = hasUpdate ? best.version.join('.') : '';
-    updater.selectVersion(version);
+    if (sequence === updateCheckSequence) updater.selectVersion(version);
     logger.info('update', 'update checked', {
       current,
       latest: best ? best.tag : '',
@@ -260,12 +262,13 @@ module.exports = function registerAppIpc(ctx) {
   }, true);
   /** 快捷键：页面放大/缩小/重置。落盘走 settings.zoom，与设置页滑块同一条链路 */
   handle('app:zoom-step', async (_sender, payload) => {
-    const current = clampedZoom(store.getSettings().zoom);
     const request = payload && typeof payload === 'object' ? payload : {};
-    const next = request.reset ? 100 : clampedZoom(current + (Number(request.delta) || 0));
-    await store.updateSettings({ zoom: next });
+    const delta = Number(request.delta) || 0;
+    const settings = await store.updateSettings(({ zoom }) => ({
+      zoom: request.reset ? 100 : clampedZoom(clampedZoom(zoom) + delta),
+    }));
     applyZoom();
-    return { zoom: next };
+    return { zoom: settings.zoom };
   }, true);
   /** 密码长度是主进程边界：渲染端表单校验不构成安全保证。 */
   // ---- Logs ----

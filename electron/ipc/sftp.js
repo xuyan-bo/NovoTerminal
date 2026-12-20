@@ -259,9 +259,20 @@ module.exports = function registerSftpIpc(ctx) {
     const to = sftpLocalPath(destDir);
     const dest = path.join(to, path.basename(from));
     // 整树同步复制会冻住主进程：所有窗口的 IPC、终端输入都要等它跑完
-    const st = await fsp.stat(from);
-    if (st.isDirectory()) await fsp.cp(from, dest, { recursive: true, force: true });
-    else await fsp.copyFile(from, dest);
+    try {
+      const st = await fsp.stat(from);
+      if (st.isDirectory()) {
+        await fsp.cp(from, dest, { recursive: true, force: false, errorOnExist: true });
+      } else {
+        await fsp.copyFile(from, dest, fs.constants.COPYFILE_EXCL);
+      }
+    } catch (error) {
+      logger.warn('sftp', 'local copy failed', { code: error.code });
+      if (error.code === 'EEXIST' || error.code === 'ERR_FS_CP_EEXIST') {
+        throw Object.assign(new Error('Target already exists'), { code: 'LOCAL_EXISTS' });
+      }
+      throw error;
+    }
     logger.info('sftp', 'local copy finished', { source: from, target: dest });
     return { ok: true, path: dest };
   }, true);

@@ -87,6 +87,19 @@ describe('失败步骤判定', () => {
 });
 
 describe('落盘记录回放', () => {
+  it('插话后请求失败且无新输出时，上一处理段仍显示整轮耗时和用量', () => {
+    const history = rowsFromRecord([
+      { role: 'user', text: '巡检' },
+      { role: 'ai', text: '已找到主机' },
+      { role: 'user', steer: true, text: '增加磁盘检查' },
+      { role: 'turn', ms: 2200, promptTokens: 31, completionTokens: 5, error: 'NETWORK' },
+      { role: 'user', steer: true, text: '另一轮插话' },
+      { role: 'turn', ms: 100, promptTokens: 1, error: 'NETWORK' },
+    ]);
+    expect(history.map(({ kind }) => kind)).toEqual(['user', 'turn', 'steer', 'steer']);
+    expect(history[1]).toMatchObject({ ms: 2200, usage: { promptTokens: 31, completionTokens: 5 } });
+  });
+
   it('把记录还原为行序列并保留对话结构', () => {
     const rows = rowsFromRecord([
       { role: 'user', text: '查下磁盘', at: 1000 },

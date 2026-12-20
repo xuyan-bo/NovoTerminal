@@ -4,7 +4,7 @@ const API_URL = `https://api.github.com/repos/${SITE.github.owner}/${SITE.github
 const GITEE_API_URL = SITE.gitee.enabled && LINKS.gitee
   ? `https://gitee.com/api/v5/repos/${SITE.gitee.owner}/${SITE.gitee.repo}/releases?page=1&per_page=8`
   : '';
-const CACHE_KEY = 'novoterminal-site-releases';
+const CACHE_KEY = 'novoterminal-site-stable-releases';
 const CACHE_TTL = 10 * 60 * 1000;
 const REQUEST_TIMEOUT = 6000;
 
@@ -74,16 +74,17 @@ function archRank(asset, arch) {
     return 1;
   }
   if (asset.arch === arch) return 4;
+  if (asset.platform === 'win' && arch === 'x86') return 0;
   if (asset.arch === 'universal') return 3;
   if (asset.arch === 'any') return 2;
-  return 1;
+  return 0;
 }
 
 function scoreAsset(asset, platform, arch) {
   if (asset.platform !== platform) return -1;
   const base = (PLATFORM_SCORE[platform] || {})[asset.ext] || 0;
-  if (!base) return -1;
-  return archRank(asset, arch) * 100 + base;
+  const rank = archRank(asset, arch);
+  return rank && base ? rank * 100 + base : -1;
 }
 
 export function recommendedAsset(assets, platform, arch) {
@@ -151,10 +152,12 @@ function normalizeRelease(raw) {
   };
 }
 
-function normalize(list) {
-  const releases = list.map(normalizeRelease);
-  const latest = releases.find((release) => release.assets.length) || releases[0] || null;
+function normalize(list, provider) {
+  const published = list.filter((release) => !release.draft);
+  const releases = published.map(normalizeRelease);
+  const latest = releases[published.findIndex((release) => !release.prerelease)];
   return {
+    provider,
     version: latest ? latest.version : '',
     tag: latest ? latest.tag : '',
     assets: latest ? latest.assets : [],
@@ -200,22 +203,27 @@ async function requestJson(url) {
   }
 }
 
-async function fetchReleaseList() {
+async function fetchReleaseData() {
+  let mirror;
   if (GITEE_API_URL) {
     try {
-      return { provider: 'gitee', list: await requestJson(GITEE_API_URL) };
-    } catch (error) {
-      // Gitee 不可达或尚未同步时回落 GitHub，两边资产文件名一致
-    }
+      mirror = normalize(await requestJson(GITEE_API_URL), 'gitee');
+      if (mirror.assets.length) return mirror;
+    } catch (_) {}
   }
-  return { provider: 'github', list: await requestJson(API_URL) };
+  try {
+    const primary = normalize(await requestJson(API_URL), 'github');
+    return primary.assets.length || !mirror ? primary : mirror;
+  } catch (error) {
+    if (mirror) return mirror;
+    throw error;
+  }
 }
 
 export async function loadReleases() {
   const cached = readCache();
   if (cached) return cached;
-  const { provider, list } = await fetchReleaseList();
-  const data = { ...normalize(list), provider };
-  writeCache(data);
+  const data = await fetchReleaseData();
+  if (data.assets.length) writeCache(data);
   return data;
 }

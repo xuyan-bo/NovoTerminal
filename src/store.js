@@ -137,13 +137,13 @@ export function loadDashboard(settings) {
   dashboard.carouselSec = n.carouselSec;
 }
 
-export async function saveDashboard() {
+export async function saveDashboard(config = dashboard) {
   unwrap(await api.updateSettings({
     homeDashboard: {
-      layout: dashboard.layout.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
-      cfg: { monitor: dashboard.cfg.monitor.slice() },
-      monitorIntervalSec: dashboard.monitorIntervalSec,
-      carouselSec: dashboard.carouselSec,
+      layout: config.layout.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
+      cfg: { monitor: config.cfg.monitor.slice() },
+      monitorIntervalSec: config.monitorIntervalSec,
+      carouselSec: config.carouselSec,
     },
   }));
 }
@@ -246,10 +246,20 @@ export async function refresh() {
   store.localeTick++;
 }
 
+let updateCheckSequence = 0;
+
 /** 有新版本才落状态并开弹窗；无更新与失败都交给调用方决定要不要提示用户。
  *  silent 用于启动时的自动检查：用户忽略过的版本不再打扰，手动检查仍照常弹窗。 */
 export async function checkForUpdates(silent = false) {
-  const r = unwrap(await api.checkUpdate());
+  const sequence = ++updateCheckSequence;
+  let r;
+  try {
+    r = unwrap(await api.checkUpdate());
+  } catch (error) {
+    if (sequence !== updateCheckSequence) return null;
+    throw error;
+  }
+  if (sequence !== updateCheckSequence) return null;
   if (r.hasUpdate && !(silent && r.ignored)) {
     if (store.updateJob.version !== r.version) store.updateJob = updateJob(r.version);
     store.update = r;
@@ -364,10 +374,11 @@ export function isLiveTab(tab) {
   return tab.connState === 'connecting' || tab.connState === 'ready';
 }
 
-export function closeTab(id) {
+export function closeTab(id, expectedTab) {
   const i = store.tabs.findIndex((t) => t.id === id);
   if (i < 0 || !store.tabs[i].closable) return;
   const tab = store.tabs[i];
+  if (expectedTab && (tab !== expectedTab || tab.detached)) return;
   // 宿主页签关闭：它的 AI 多机目标范围一并撤销，引用归零的后台通道断开。
   if (store.aiTargets[id]) releaseAiTargets(id);
   // Close ends the session now, in the same click; waiting for the view to be destroyed would keep
@@ -479,11 +490,12 @@ export function clearPendingRegionDrop(tabId) {
   if (pendingRegionDrop && pendingRegionDrop.tabId === tabId) pendingRegionDrop = null;
 }
 
-/**
- * 独立窗口"复制会话"的锚点：页签 id 由主窗口代分，请求前只记源页签，快照回来若恰好
- * 新增一枚就把复制页签落进源页签所在区域、紧跟其后（与主窗口的复制行为一致）。
- */
-let pendingCopyAnchor = null;
+const pendingCopies = new Map();
+
+function clearPendingCopy(requestId) {
+  clearTimeout(pendingCopies.get(requestId)?.timer);
+  pendingCopies.delete(requestId);
+}
 
 /**
  * Apply the authoritative detached state broadcast by the main process. A detached session leaves
@@ -521,7 +533,7 @@ let hostedGroupId = '';
 
 export function setHostedGroup(gid) {
   hostedGroupId = String(gid || '');
-  pendingCopyAnchor = null;
+  for (const requestId of pendingCopies.keys()) clearPendingCopy(requestId);
   store.layout = null;
   if (!hostedGroupId) return;
   // 组快照到达前，本地那份（含主窗口的首页）必须先清空，否则独立窗口会先闪出一条"首页"页签。
@@ -555,7 +567,7 @@ export function applyGroupTabs(tabs) {
   const previous = new Map(store.tabs.map((tab) => [tab.id, tab]));
   const list = (Array.isArray(tabs) ? tabs : []).map((tab) => {
     const held = previous.get(tab.id);
-    return {
+    return Object.assign(held || {}, {
       ...tab,
       closable: true,
       detached: false,
@@ -563,30 +575,27 @@ export function applyGroupTabs(tabs) {
       connState: held ? held.connState : tab.connState || 'idle',
       activity: held ? !!held.activity : false,
       liveSessionId: held ? held.liveSessionId || null : tab.liveSessionId || null,
-    };
+    });
   });
   store.tabs = list;
   const added = list.filter((tab) => !previous.has(tab.id));
   if (added.length === 1 && previous.has(store.activeTab)) store.activeTab = added[0].id;
   else if (!list.some((tab) => tab.id === store.activeTab)) store.activeTab = '';
-  // 一次消费：快照到达时若记着拖放落点，把新页签从主栏挪进瞄准的区域与位置；
-  // 记着复制锚点且恰好新增一枚时，把复制页签落进源页签所在区域紧跟其后。
   const drop = pendingRegionDrop;
-  const anchor = pendingCopyAnchor;
   reconcileLayout();
   if (!store.activeTab) store.activeTab = layoutMainRegion()?.active || '';
   if (drop && list.some((tab) => tab.id === drop.tabId) && store.layout) {
     pendingRegionDrop = null;
     placeDroppedTab(drop);
-  } else if (anchor && added.length === 1 && list.some((tab) => tab.id === anchor.tabId)) {
-    const id = added[0].id;
+  }
+  for (const { id, copyRequestId } of added) {
+    const anchor = pendingCopies.get(copyRequestId);
+    if (!anchor) continue;
+    clearPendingCopy(copyRequestId);
     const region = layoutRegionOfTab(anchor.tabId);
-    if (anchor.zone && region) layoutSplitTab(id, region, anchor.zone);
+    if (!region) continue;
+    if (anchor.zone) layoutSplitTab(id, region, anchor.zone);
     else placeTabAfterAnchor(id, anchor.tabId);
-    pendingCopyAnchor = null;
-  } else if (anchor && (added.length > 1 || !list.some((tab) => tab.id === anchor.tabId))) {
-    // 锚点已消失或一次来了多枚新页签，无法确定复制对象：放弃锚定，避免滞留影响以后的快照。
-    pendingCopyAnchor = null;
   }
 }
 
@@ -610,11 +619,13 @@ export function reportActiveTab(tabId) {
 
 /** 独立窗口里的"复制会话"：本窗口只提请求，页签由主窗口代建后再交回来；源页签记为落位锚点。 */
 export async function copySessionToGroup(tabId, zone) {
-  pendingCopyAnchor = { tabId, zone };
+  const requestId = crypto.randomUUID();
+  const timer = setTimeout(() => clearPendingCopy(requestId), 30000);
+  pendingCopies.set(requestId, { tabId, zone, timer });
   try {
-    unwrap(await api.sessionTabCopy({ tabId }));
+    unwrap(await api.sessionTabCopy({ tabId, requestId }));
   } catch (e) {
-    pendingCopyAnchor = null;
+    clearPendingCopy(requestId);
     throw e;
   }
 }
@@ -624,7 +635,7 @@ export async function copySessionToGroup(tabId, zone) {
  * 但连接必须交给最终宿主发起：建好就立刻标成停放，本窗口既不显示它也不挂载视图，
  * 那个窗口拿到的是一条「连接中」的新页签，与在主窗口里点复制的动作完全一致。
  */
-export async function openCopyForGroup(source, groupId) {
+export async function openCopyForGroup(source, groupId, copyRequestId) {
   const gid = String(groupId || '');
   if (!gid) return;
   const hit = findAsset(source && source.assetId);
@@ -637,7 +648,7 @@ export async function openCopyForGroup(source, groupId) {
   tab.detached = true;
   store.tabs.push(tab);
   try {
-    const result = unwrap(await api.sessionDetach({ tab: tabPayload(tab), fromDrag: false, groupId: gid }));
+    const result = unwrap(await api.sessionDetach({ tab: tabPayload(tab), fromDrag: false, groupId: gid, copyRequestId }));
     if (!result?.ok || result.cancelled) throw new Error('Session copy was not handed off');
   } catch (e) {
     // 交不出去就当场撤销这条代建页签：它没连过任何东西，留着只会是一条谁都看不见的记录。

@@ -17,11 +17,11 @@ export function formatSize(n) {
   return `${(num / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-export function joinRemote(dir, name) {
+export function joinRemote(dir, name, windowsPaths = false) {
   const clean = String(name != null ? name : '').replace(/\/+$/, '');
   // Windows OpenSSH lists drives (C:, D:) under the POSIX root '/' without a
   // leading slash, e.g. C:/Users. A drive-letter root must not get '/' prepended.
-  if (!dir || dir === '/') return /^[A-Za-z]:$/.test(clean) ? clean : '/' + clean;
+  if (!dir || dir === '/') return windowsPaths && /^[A-Za-z]:$/.test(clean) ? clean : '/' + clean;
   return String(dir).replace(/\/+$/, '') + '/' + clean;
 }
 export function parentRemote(p) {
@@ -29,12 +29,6 @@ export function parentRemote(p) {
   const s = String(p).replace(/\/+$/, '');
   const i = s.lastIndexOf('/');
   return i <= 0 ? '/' : s.slice(0, i) || '/';
-}
-
-/** Normalize a Windows drive path the server reports (e.g. /C:/Users -> C:/Users). */
-export function normalizeRemotePath(p) {
-  if (typeof p !== 'string') return p;
-  return /^\/[A-Za-z]:(?=\/|$)/.test(p) ? p.slice(1) : p;
 }
 
 /** Local separator: drive letters and backslash paths are Windows, everything else is POSIX. */

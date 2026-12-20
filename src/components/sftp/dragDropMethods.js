@@ -17,7 +17,7 @@ export default {
   rowPath(side, name) {
     const hit = (this.itemsOf(side) || []).find((x) => x.name === name);
     if (!hit) return '';
-    return side === 'local' ? localPathOf(this.localPath, hit) : joinRemote(this.remotePath, hit.name);
+    return side === 'local' ? localPathOf(this.localPath, hit) : joinRemote(this.remotePath, hit.name, this.s?.windowsPaths);
   },
   /** 落在目录行上就进那个目录，否则落在面板当前目录。 */
   dropRowPath(side, rowEl) {
@@ -35,7 +35,7 @@ export default {
     const pathOf = (x) => ({
       name: x.name,
       isDir: !!x.isDir,
-      path: side === 'local' ? localPathOf(this.localPath, x) : joinRemote(this.remotePath, x.name),
+      path: side === 'local' ? localPathOf(this.localPath, x) : joinRemote(this.remotePath, x.name, this.s?.windowsPaths),
     });
     // Dragging a row that is part of a multi-selection moves the whole selection.
     const sel = side === 'local' ? this.localSel : this.remoteSel;
@@ -300,7 +300,7 @@ export default {
           if (isDir) {
             await this.transferFolderUpload(s, item.path, dest);
           } else {
-            await this.startUpload(s, item.path, joinRemote(dest, item.name));
+            await this.startUpload(s, item.path, joinRemote(dest, item.name, s.windowsPaths));
           }
         } catch (err) {
           this.$message.error(`${item.name}: ${connectionErrorMessage(err)}`);

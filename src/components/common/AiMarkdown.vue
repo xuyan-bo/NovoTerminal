@@ -142,9 +142,19 @@ export default {
     },
     async copyCode(text, key) {
       if (!api.clipboardWriteText) return;
+      let copied;
       try {
-        await api.clipboardWriteText(text);
-      } catch (err) {
+        copied = await api.clipboardWriteText(text);
+      } catch (_) {
+        copied = false;
+      }
+      if (copied !== true) {
+        if (this.copiedKey === key) {
+          clearTimeout(this.copyTimer);
+          this.copiedKey = null;
+          this.copyTimer = null;
+        }
+        this.$message?.error(t('ai.copyFailed'));
         return;
       }
       this.copiedKey = key;

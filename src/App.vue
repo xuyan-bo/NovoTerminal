@@ -242,7 +242,7 @@ export default {
       this._offTabCopy =
         api.onSessionTabCopyRequest &&
         api.onSessionTabCopyRequest((payload) => {
-          if (payload && payload.tab) openCopyForGroup(payload.tab, payload.groupId);
+          if (payload && payload.tab) openCopyForGroup(payload.tab, payload.groupId, payload.requestId);
         });
       this._offStore =
         api.onStoreChanged &&

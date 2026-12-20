@@ -90,7 +90,7 @@ export default {
       release: null,
       failed: false,
       current: detectPlatform(),
-      arch: '',
+      arch: null,
     };
   },
   computed: {
@@ -107,12 +107,16 @@ export default {
       return this.release && this.release.provider === 'github' ? 'github' : 'gitee';
     },
     releaseUrl() {
+      if (this.release) return this.source === 'github' ? LINKS.githubReleases : LINKS.giteeReleases;
       return this.giteeEnabled ? LINKS.giteeReleases : LINKS.githubReleases;
     },
     cards() {
       return this.platforms.map((platform) => {
         const assets = this.assetsFor(platform.id);
-        const recommended = recommendedAsset(assets, platform.id, this.arch);
+        const currentPlatform = platform.id === this.current;
+        const recommended = currentPlatform && this.arch === null
+          ? null
+          : recommendedAsset(assets, platform.id, currentPlatform ? this.arch : '');
         return {
           id: platform.id,
           icon: platform.icon,

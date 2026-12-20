@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import Module from 'node:module';
+import net from 'node:net';
 
 const require = Module.createRequire(import.meta.url);
 const platform = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -124,6 +125,44 @@ beforeEach(() => {
 });
 
 afterEach(() => Object.defineProperty(process, 'platform', platform));
+
+it.each([
+  { charset: 'ISO-8859-1', text: 'AÿB', binary: false, hex: '41ffff42' },
+  { charset: 'UTF-8', text: 'AÿB', binary: false, hex: '41c3bf42' },
+  { charset: 'UTF-8', text: 'AÿÿB', binary: true, hex: '41ffffffff42' },
+])('Telnet 编码后只转义数据 IAC，并保留协商帧 ($charset, $binary)', async ({ charset, text, binary, hex }) => {
+  const { TelnetSessionManager } = require('@/electron/telnet/TelnetSessionManager');
+  const expected = Buffer.from(hex + 'fffa1f00ffff0020fff0', 'hex');
+  const received = Promise.withResolvers();
+  const sockets = new Set();
+  let data = Buffer.alloc(0);
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('data', (chunk) => {
+      data = Buffer.concat([data, chunk]);
+      if (data.length >= expected.length) received.resolve(data);
+    });
+  });
+  const manager = new TelnetSessionManager({});
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const { sessionId } = await manager.connect({
+      asset: { host: '127.0.0.1' },
+      method: { port: server.address().port, advanced: { charset } },
+    });
+    expect(manager.write(sessionId, text, binary)).toBe(true);
+    manager.resize(sessionId, 255, 32);
+    expect(await received.promise).toEqual(expected);
+    expect(data).toEqual(expected);
+  } finally {
+    for (const id of manager.sessions.keys()) manager.disconnect(id);
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 
 it('同主机的并发 mstsc 会话提示输入凭证，避免覆盖或删除其他会话的临时凭证', async () => {
   const manager = new SessionManager({ store: { findAsset: () => null } });

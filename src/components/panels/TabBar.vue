@@ -492,7 +492,7 @@ export default {
           t('tab.closeConfirmTitle'),
           { confirmButtonText: t('msg.confirm'), cancelButtonText: t('msg.cancel'), type: 'warning' }
         ).then(() => {
-          closeTab(id);
+          closeTab(id, tab);
         }).catch(() => {});
       } else {
         closeTab(id);
@@ -569,7 +569,7 @@ export default {
       const closable = targets.filter((tb) => tb.closable);
       if (!closable.length) return;
       const connected = closable.filter(isLiveTab).length;
-      const run = () => closable.forEach((tb) => closeTab(tb.id));
+      const run = () => closable.forEach((tb) => closeTab(tb.id, tb));
       if (!connected) {
         run();
         return;

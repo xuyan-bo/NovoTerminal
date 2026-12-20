@@ -362,7 +362,7 @@ async function closeActiveTab(force) {
       return true;
     }
   }
-  closeTab(tab.id);
+  closeTab(tab.id, tab);
   return true;
 }
 

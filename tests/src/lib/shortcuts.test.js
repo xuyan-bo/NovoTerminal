@@ -52,6 +52,33 @@ it('关闭中间页签后快捷键只关闭当前可见的下一枚', () => {
   expect(api.sshDisconnect.mock.calls).toEqual([['b'], ['c']]);
 });
 
+it('旧关闭确认不能关闭复用相同 ID 的新会话', async () => {
+  const confirm = Promise.withResolvers();
+  ElMessageBox.confirm.mockReturnValueOnce(confirm.promise);
+  openTab({ ...ssh('same-tab'), liveSessionId: 'old-session' });
+  press('KeyW');
+  closeTab('same-tab');
+  openTab({ ...ssh('same-tab'), liveSessionId: 'new-session' });
+  confirm.resolve();
+  await confirm.promise;
+  expect(api.sshDisconnect.mock.calls).toEqual([['old-session']]);
+  expect(store.tabs.at(-1).liveSessionId).toBe('new-session');
+});
+
+it('独立窗口快照刷新后，关闭确认仍能关闭原会话', async () => {
+  setHostedGroup('group');
+  const source = ssh('source');
+  applyGroupTabs([source]);
+  const confirm = Promise.withResolvers();
+  ElMessageBox.confirm.mockReturnValueOnce(confirm.promise);
+  press('KeyW');
+  applyGroupTabs([{ ...source }, ssh('incoming')]);
+  confirm.resolve();
+  await confirm.promise;
+  expect(api.sshDisconnect.mock.calls).toEqual([['source']]);
+  expect(store.tabs.map((tab) => tab.id)).toEqual(['incoming']);
+});
+
 it('移除独立分屏后焦点回到可见页签，跳过已拆出的副本', () => {
   for (const id of ['a', 'b', 'c']) openTab(ssh(id));
   applyDetached('b', true);
@@ -79,12 +106,33 @@ it.each([false, true])('独立窗口等主进程分配复制页签，再按需�
   applyGroupTabs([source]);
   press(split ? 'KeyR' : 'KeyD', true, split);
   await Promise.resolve();
-  expect(api.sessionTabCopy).toHaveBeenCalledExactlyOnceWith({ tabId: source.id });
+  expect(api.sessionTabCopy).toHaveBeenCalledExactlyOnceWith({ tabId: source.id, requestId: expect.any(String) });
   expect(store.tabs).toHaveLength(1);
-  const copy = ssh('ssh-demo-ssh-3');
-  applyGroupTabs([source, copy]);
-  applyGroupTabs([source, copy]);
+  const [{ requestId }] = api.sessionTabCopy.mock.calls[0];
+  const unrelated = ssh('dropped');
+  const copy = { ...ssh('ssh-demo-ssh-3'), copyRequestId: requestId };
+  applyGroupTabs([source, unrelated]);
+  expect(layoutRegionOfTab(unrelated.id)).toBe(layoutRegionOfTab(source.id));
+  applyGroupTabs([source, unrelated, copy]);
+  applyGroupTabs([source, unrelated, copy]);
   expect(store.activeTab).toBe(copy.id);
   expect(layoutRegionOfTab(source.id) !== layoutRegionOfTab(copy.id)).toBe(split);
-  expect(store.tabs.map((tab) => tab.id)).toEqual([source.id, copy.id]);
+  expect(layoutRegionOfTab(unrelated.id)).toBe(layoutRegionOfTab(source.id));
+  expect(store.tabs.map((tab) => tab.id)).toEqual([source.id, unrelated.id, copy.id]);
+});
+
+it('并发复制按各自请求落位，即使两份结果一起到达', async () => {
+  setHostedGroup('group');
+  const source = ssh('ssh-demo-ssh');
+  applyGroupTabs([source]);
+  press('KeyR', true, true);
+  press('KeyD', true);
+  await Promise.resolve();
+  const [[split], [duplicate]] = api.sessionTabCopy.mock.calls;
+  const inline = { ...ssh('ssh-demo-ssh-2'), copyRequestId: duplicate.requestId };
+  const side = { ...ssh('ssh-demo-ssh-3'), copyRequestId: split.requestId };
+  applyGroupTabs([source, inline, side]);
+  expect(store.layout.dir).toBe('row');
+  expect(layoutRegionOfTab(inline.id)).toBe(layoutRegionOfTab(source.id));
+  expect(layoutRegionOfTab(side.id)).not.toBe(layoutRegionOfTab(source.id));
 });

@@ -120,6 +120,7 @@ export default {
     const state = s.folderStates.get(rootId);
     if (!state) return;
     state.canceled = true;
+    s.recalcPending.delete(state.root);
     state.dirs.forEach((entry) => {
       if (!entry.done) {
         entry.done = true;
@@ -128,6 +129,7 @@ export default {
     });
     state.dirs.clear();
     const drop = (row) => {
+      row.resumeSubmission = null;
       const key = this.childKey(row);
       if (s.rowByKey.get(key) === row) s.rowByKey.delete(key);
       if (row.xferId) s.rowByXferId.delete(row.xferId);
@@ -239,6 +241,7 @@ export default {
     let hasRun = false;
     let anyErr = !!parent.error;
     let anyPause = false;
+    let anyQueued = false;
     let anyCancel = false;
     let doneCount = 0;
     let fileCount = 0;
@@ -255,6 +258,7 @@ export default {
         if (agg.hasRun) hasRun = true;
         if (agg.anyErr) anyErr = true;
         if (agg.anyPause) anyPause = true;
+        if (agg.anyQueued) anyQueued = true;
         if (agg.anyCancel) anyCancel = true;
         if (!agg.settled) settledChildren = false;
       } else {
@@ -264,6 +268,7 @@ export default {
           childSpeed += Number(c.speed) || 0;
         } else if (c.status === 'error') anyErr = true;
         else if (c.status === 'paused') anyPause = true;
+        else if (c.status === 'queued') anyQueued = true;
         else if (c.status === 'canceled') anyCancel = true;
         if (c.status === 'done') doneCount += 1;
         if (!(c.status === 'done' || c.status === 'error' || c.status === 'canceled')) settledChildren = false;
@@ -292,25 +297,23 @@ export default {
     parent.percent = size > 0 ? Math.min(100, Math.round((transferred / size) * 100)) : complete && !anyErr ? 100 : 0;
     parent.sizeText = formatSize(size);
     parent.speedText = speed > 0 ? `${formatSize(speed)}/s` : '—';
-    parent._agg = { speed, hasRun, anyErr, anyPause, anyCancel, settled };
+    parent._agg = { speed, hasRun, anyErr, anyPause, anyQueued, anyCancel, settled };
     // 全部取消不能伪装成完成，否则会触发「原地刷新」并显示成 100%
     if (complete) parent.status = anyErr ? 'error' : anyCancel ? 'canceled' : 'done';
-    else if ((anyPause || paused) && !hasRun) parent.status = 'paused';
+    else if (paused || (scanDone && anyPause && !hasRun && !anyQueued)) parent.status = 'paused';
     else parent.status = 'running';
     return parent;
   },
   /** Recalculate every folder node of a task tree, deepest first. */
   recalcTree(s, root) {
     const state = this.folderState(s, root && root.taskId);
-    if (state && state.canceled) return root;
-    const scanDone = state ? state.done : true;
-    const paused = !!(state && state.paused);
+    if (!state || state.canceled) return root;
+    const { done: scanDone, paused, dirs } = state;
     const visit = (row, isRoot) => {
       (row.children || []).forEach((c) => {
         if (c && (c.isDir || c.isFolder)) visit(c, false);
       });
       if (row.isFolder || row.isDir) {
-        const dirs = state?.dirs;
         const scanned = isRoot ? scanDone : !dirs || !!row.error || dirs.get(row.taskId)?.done === true;
         this.recalcFolder(row, scanned, isRoot && paused);
       }
@@ -346,6 +349,7 @@ export default {
   dropChildRow(s, row) {
     if (!s || !row) return;
     row.dropped = true;
+    row.resumeSubmission = null;
     const state = this.folderState(s, row.rootId);
     if (!state) return;
     const remove = (r) => {
@@ -476,8 +480,8 @@ export default {
       if (s === this.s && dir === this.localPath) side = 'local';
     }
     if (!side) return;
-    if (!s.refreshDirs) s.refreshDirs = { remote: false, local: false };
-    s.refreshDirs[side] = true;
+    if (!s.refreshDirs) s.refreshDirs = {};
+    s.refreshDirs[side] = { dir, connId: s.connId };
     if (s.refreshTimer) return;
     s.refreshStartedAt = s.refreshStartedAt || Date.now();
     const tick = () => {
@@ -493,10 +497,14 @@ export default {
       }
       s.refreshStartedAt = 0;
       const want = s.refreshDirs;
-      s.refreshDirs = { remote: false, local: false };
+      s.refreshDirs = null;
       // 用户正在手动导航时跳过这一批后台刷新，避免和双击抢同一个 remoteLoading 闸门
-      if (want.remote && !s.remoteLoading) this.goRemote(s, s.remotePath);
-      if (want.local && !this.localLoading) this.goLocal(this.localPath);
+      if (want.remote && want.remote.connId === s.connId && want.remote.dir === s.remotePath && !s.remoteLoading) {
+        this.goRemote(s, want.remote.dir);
+      }
+      if (want.local && s === this.s && want.local.dir === this.localPath && !this.localLoading) {
+        this.goLocal(want.local.dir);
+      }
     };
     s.refreshTimer = setTimeout(tick, REFRESH_AFTER_DONE_MS);
   },
@@ -580,16 +588,18 @@ export default {
    */
   markTasksCanceled(s) {
     if (!s) return;
-    const rows = s.tasks.slice();
+    this.flushProgress(s);
+    const rows = new Set([...s.tasks, ...s.standaloneById.values()]);
     s.folderStates.forEach((state) => {
       // 先给扫描与重算发收口信号：否则排队中的 recalc 会把刚判成取消的行改回「传输中」
       state.canceled = true;
       state.paused = false;
-      rows.push(state.root);
-      this.folderFiles(state.root).forEach((c) => rows.push(c));
+      rows.add(state.root);
+      this.folderFiles(state.root).forEach((c) => rows.add(c));
     });
     rows.forEach((row) => {
       if (!row || this.isTaskFinished(row)) return;
+      row.resumeSubmission = null;
       row.status = 'canceled';
       row.speedText = '—';
     });
@@ -620,11 +630,14 @@ export default {
       }
       const state = task.rootId ? this.folderState(s, task.rootId) : null;
       if (!task.xferId && state) {
-        // Not submitted yet: the only meaningful pause is the folder's scan gate
-        state.paused = pause;
         task.status = pause ? 'paused' : 'queued';
         this.recalcTree(s, state.root);
-        this.syncTasks(s);
+        if (!pause && task.resumeSubmission) {
+          const resume = task.resumeSubmission;
+          task.resumeSubmission = null;
+          await resume();
+          this.scheduleRecalc(s, state.root);
+        }
         return;
       }
       const r = unwrap(await api.sftpPause(task.xferId || task.taskId, pause));

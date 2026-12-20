@@ -12,8 +12,8 @@
       <span class="sp"></span>
       <el-button class="tb-add" size="small" :icon="Plus" @click="drawer = true">{{ $t('home.dash.add') }}</el-button>
       <span class="tb-sep"></span>
-      <el-button class="tb-cancel" size="small" :icon="Close" @click="cancelEdit">{{ $t('msg.cancel') }}</el-button>
-      <el-button size="small" type="primary" :icon="Check" @click="finishEdit">{{ $t('home.dash.editDone') }}</el-button>
+      <el-button class="tb-cancel" size="small" :icon="Close" :disabled="saving" @click="cancelEdit">{{ $t('msg.cancel') }}</el-button>
+      <el-button size="small" type="primary" :icon="Check" :loading="saving" @click="finishEdit">{{ $t('home.dash.editDone') }}</el-button>
     </div>
 
     <div ref="gridEl" class="hd-grid" :class="{ editing }" :style="gridStyle">
@@ -115,7 +115,7 @@
 <script>
 import { defineAsyncComponent } from 'vue';
 import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
-import { dashboard, monitoredAssets, saveDashboard } from '@/src/store';
+import { api, dashboard, monitoredAssets, saveDashboard } from '@/src/store';
 import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
 import { DASH_WIDGETS, DASH_GROUP_ORDER } from '@/src/lib/dashWidgets.js';
 import {
@@ -154,6 +154,7 @@ export default {
       RING_R,
       RING_CIRCUM,
       editing: false,
+      saving: false,
       /** 编辑期的布局草稿：「完成」才写回 dashboard 并落盘，「取消」直接丢弃 */
       draft: null,
       draftConfig: null,
@@ -292,21 +293,23 @@ export default {
     },
     enterEditing() {
       this.cancelPress();
+      if (this.saving) return;
       this.draft = dashboard.layout.map((w) => ({ ...w }));
       this.editing = true;
     },
     /** 编辑期改动只落在草稿里：完成才写回并落盘，取消直接丢掉草稿 */
     applyLayout(next) {
+      if (this.saving) return;
       if (this.editing) this.draft = next;
       else dashboard.layout = next;
     },
     async finishEdit() {
-      if (this.draft) dashboard.layout = this.draft.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
-      if (this.draftConfig) Object.assign(dashboard, this.draftConfig);
-      this.cancelEdit();
-      await this.persist();
+      if (!this.editing || this.saving) return;
+      const layout = (this.draft || dashboard.layout).map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
+      if (await this.persist({ ...dashboard, ...this.draftConfig, layout })) this.cancelEdit();
     },
     cancelEdit() {
+      if (this.saving) return;
       this.draft = null;
       this.draftConfig = null;
       this.editing = false;
@@ -424,25 +427,28 @@ export default {
       this.cfgVisible = true;
     },
     async onCfgSave({ ids, intervalSec, carouselSec }) {
-      if (!this.cfgSource.cfg[this.cfgWidget]) return;
-      if (this.editing && !this.draftConfig) {
-        this.draftConfig = {
-          cfg: { ...dashboard.cfg },
-          monitorIntervalSec: dashboard.monitorIntervalSec,
-          carouselSec: dashboard.carouselSec,
-        };
-      }
-      const config = this.cfgSource;
-      config.cfg[this.cfgWidget] = ids;
-      if (intervalSec) config.monitorIntervalSec = intervalSec;
-      if (carouselSec) config.carouselSec = carouselSec;
-      if (!this.editing) await this.persist();
+      if (this.saving || !this.cfgSource.cfg[this.cfgWidget]) return;
+      const { cfg, monitorIntervalSec, carouselSec: currentCarouselSec } = this.cfgSource;
+      const config = {
+        cfg: { ...cfg, [this.cfgWidget]: ids },
+        monitorIntervalSec: intervalSec || monitorIntervalSec,
+        carouselSec: carouselSec || currentCarouselSec,
+      };
+      if (this.editing) this.draftConfig = config;
+      else await this.persist({ ...config, layout: dashboard.layout });
     },
-    async persist() {
+    async persist(config) {
+      this.saving = true;
       try {
-        await saveDashboard();
+        await saveDashboard(config);
+        Object.assign(dashboard, config);
+        return true;
       } catch (e) {
         this.$message.error(e.message);
+        api.logWrite?.({ level: 'error', source: 'home', message: 'dashboard save failed', meta: { code: e.code, message: e.message } }).catch(() => {});
+        return false;
+      } finally {
+        this.saving = false;
       }
     },
   },

@@ -14,6 +14,7 @@ Module._load = function (request) {
   if (request === 'electron') {
     return {
       app: { getPath: () => tmp, isPackaged: false },
+      ipcMain: { on() {} },
       safeStorage: {
         isAsyncEncryptionAvailable: async () => encryptionAvailable,
         encryptStringAsync: async (s) => {
@@ -99,6 +100,24 @@ describe('凭证加密落盘', () => {
 
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('连续缩放请求在串行写入时逐次累加缩放比例', async () => {
+    const { AssetStore, clampedZoom } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const registerAppIpc = Module.createRequire(import.meta.url)('@/electron/ipc/app');
+    const handlers = new Map();
+    const applyZoom = vi.fn();
+    registerAppIpc({ handle: (name, fn) => handlers.set(name, fn), store, applyZoom, clampedZoom });
+    const zoom = handlers.get('app:zoom-step');
+    const pending = Promise.withResolvers();
+    beforeEncrypt = () => pending.promise;
+    const sizing = [zoom({}, { delta: 10 }), zoom({}, { delta: 10 })];
+    pending.resolve();
+    await expect(Promise.all(sizing)).resolves.toEqual([{ zoom: 110 }, { zoom: 120 }]);
+    expect(applyZoom).toHaveBeenCalledTimes(2);
+    expect(readStore(store.file).settings.zoom).toBe(120);
   });
 
   it('备份恢复按最终资产和凭证校验主凭证与方式级引用', async () => {

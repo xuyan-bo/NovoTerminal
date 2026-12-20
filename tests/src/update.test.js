@@ -6,6 +6,17 @@ vi.mock('@/src/api', async (load) => ({
   api: { checkUpdate: vi.fn(), downloadUpdate: vi.fn(), installUpdate: vi.fn(), onUpdateEvent: vi.fn(), updateSettings: vi.fn() },
 }));
 
+it('迟到的自动检查不能清除手动检查找到的版本', async () => {
+  const stale = Promise.withResolvers();
+  api.checkUpdate.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ hasUpdate: true, version: '2.0.0' });
+  const automatic = checkForUpdates(true);
+  await checkForUpdates();
+  stale.resolve({ hasUpdate: false });
+  await expect(automatic).resolves.toBeNull();
+  expect(store.updateDialog).toBe(true);
+  expect(store.update.version).toBe('2.0.0');
+});
+
 it('检查到不同版本时重置旧安装状态，并忽略旧下载的晚到事件和回包', async () => {
   const pending = Promise.withResolvers();
   api.onUpdateEvent.mockReturnValue(() => {});

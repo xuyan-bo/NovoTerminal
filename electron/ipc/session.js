@@ -9,6 +9,10 @@ const { createHostKeyVerifier } = require('@/electron/ssh/hostKeys');
 /** 拆分窗分组序号：只在 session 通道里递增，跨窗口搬运时用来生成 gid */
 let detachedGroupSeq = 0;
 
+function isCopyRequestId(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+}
+
 module.exports = function registerSessionIpc(ctx) {
   const {
     handle, logger, store, sessions, sshSessions, telnetSessions, vncSessions, rdpSessions,
@@ -621,6 +625,9 @@ module.exports = function registerSessionIpc(ctx) {
       if (group === ownGroup) return { ok: true, reused: true };
 
       const held = ownGroup ? detachedTabs.get(tab.id) || tab : tab;
+      if (fromWindow === liveState.win && dropInto && isCopyRequestId(req.copyRequestId)) {
+        held.copyRequestId = req.copyRequestId;
+      }
       if (ownGroup || held.liveSessionId) handoverTab(held, fromWindow, group.window);
       const at = req.beforeTabId ? group.tabIds.indexOf(String(req.beforeTabId)) : -1;
       if (at >= 0) group.tabIds.splice(at, 0, tab.id);
@@ -702,7 +709,11 @@ module.exports = function registerSessionIpc(ctx) {
     if (!group || !group.tabIds.includes(tabId) || !source) {
       throw Object.assign(new Error('This window does not host that tab'), { code: 'SSH_OWNER' });
     }
-    sendToHost('session:tab-copy-request', { tab: { ...source }, groupId: group.id });
+    const requestId = req?.requestId;
+    if (!isCopyRequestId(requestId)) {
+      throw Object.assign(new Error('Invalid session copy request ID'), { code: 'SESSION_COPY_REQUEST' });
+    }
+    sendToHost('session:tab-copy-request', { tab: { ...source }, groupId: group.id, requestId });
     logger.info('session', 'session copy requested', { groupId: group.id, tabId, kind: source.kind });
     return { ok: true };
   }, true);

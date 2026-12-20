@@ -4,6 +4,13 @@ const path = require('path');
 const { randomUUID } = require('node:crypto');
 const { createSshConnection } = require('@/electron/ssh/connection');
 
+const DRIVE_PATH = /^[A-Za-z]:(?:\/|$)/;
+const ROOTED_DRIVE_PATH = /^\/[A-Za-z]:(?:\/|$)/;
+
+function remoteServerPath(value, c) {
+  return c.windowsPaths && ROOTED_DRIVE_PATH.test(value) ? value.slice(1) : value;
+}
+
 function formatSize(n) {
   const num = Number(n) || 0;
   if (num < 1024) return `${num} B`;
@@ -332,10 +339,11 @@ class SftpManager {
       ]);
       if (rec.closedError) throw rec.closedError;
       if (!this.pending.has(connId)) throw Object.assign(new Error('SFTP canceled'), { code: 'SFTP_CANCELED' });
+      rec.windowsPaths = DRIVE_PATH.test(home) || (asset.icon === 'win' && ROOTED_DRIVE_PATH.test(home));
       this.pending.delete(connId);
       this.conns.set(connId, rec);
       this.log && this.log.info('sftp', 'sftp connected', { assetId, host: rec.host, port: rec.port, connId });
-      return { connId, host: rec.host, port: rec.port, home };
+      return { connId, host: rec.host, port: rec.port, home, windowsPaths: rec.windowsPaths };
     } catch (error) {
       this.pending.delete(connId);
       connection.close();
@@ -372,7 +380,7 @@ class SftpManager {
       } catch (e) {
         return reject(e);
       }
-      const target = remotePath || '/';
+      const target = remoteServerPath(remotePath || '/', c);
       const meta = { connId, host: c.host, port: c.port, path: target };
       // 远端目录在卡死的挂载点上、或这条通道已经不收包时，readdir 永远不会回调，
       // 面板就一直转圈且没有任何日志可查：到点按失败收尾，把耗时和路径记下来。
@@ -394,8 +402,9 @@ class SftpManager {
           this.log.warn('sftp', 'sftp list timed out', { ...meta, ms: Date.now() - started });
         settle(reject, Object.assign(new Error('Remote directory listing timed out'), { code: 'SFTP_LIST_TIMEOUT' }));
       }, LIST_TIMEOUT_MS);
-      try {
-        c.sftp.readdir(target, (err, list) => {
+      const read = (dir) => {
+        if (settled) return;
+        c.sftp.readdir(dir, (err, list) => {
           if (settled) return;
           if (err) return settle(reject, failed(err));
           const items = (list || [])
@@ -418,8 +427,25 @@ class SftpManager {
             });
           this.log &&
             this.log.info('sftp', 'sftp list done', { ...meta, count: items.length, ms: Date.now() - started });
-          settle(resolve, { path: target, items });
+          settle(resolve, { path: dir, items });
         });
+      };
+      try {
+        // 让服务器处理相对路径和 ..，保留符号链接参与路径解析时的目录语义。
+        const relative = !target.startsWith('/') && !(c.windowsPaths && DRIVE_PATH.test(target));
+        if (relative || /(?:^|\/)\.{1,2}(?:\/|$)/.test(target)) {
+          c.sftp.realpath(target, (err, dir) => {
+            if (settled) return;
+            if (err || !dir) return settle(reject, failed(err));
+            try {
+              read(remoteServerPath(String(dir), c));
+            } catch (error) {
+              settle(reject, failed(error));
+            }
+          });
+        } else {
+          read(target);
+        }
       } catch (error) {
         settle(reject, failed(error));
       }
@@ -495,23 +521,25 @@ class SftpManager {
   /** 新建空文件：同名目标已存在时直接失败，绝不截断已有内容。 */
   createFile(connId, remotePath) {
     const c = this._conn(connId);
+    const meta = { connId, host: c.host, port: c.port, path: remotePath };
     return new Promise((resolve, reject) => {
       c.sftp.stat(remotePath, (err) => {
         if (!err) {
+          this.log?.warn('sftp', 'sftp create file target exists', meta);
           return reject(Object.assign(new Error('target already exists'), { code: 'SFTP_EXISTS' }));
         }
-        c.sftp.open(remotePath, 'w', (openErr, handle) => {
+        if (err.code !== 2 && err.code !== 'ENOENT') {
+          return reject(this._remoteError('CREATE', err, 'sftp create file stat failed', meta));
+        }
+        c.sftp.open(remotePath, 'wx', (openErr, handle) => {
           if (openErr) {
-            return reject(
-              this._remoteError('CREATE', openErr, 'sftp create file failed', {
-                connId,
-                host: c.host,
-                port: c.port,
-                path: remotePath,
-              })
-            );
+            return reject(this._remoteError('CREATE', openErr, 'sftp create file failed', meta));
           }
-          c.sftp.close(handle, () => resolve({ ok: true }));
+          c.sftp.close(handle, (closeErr) => {
+            if (closeErr) return reject(this._remoteError('CREATE', closeErr, 'sftp create file close failed', meta));
+            this.log?.info('sftp', 'sftp file created', meta);
+            resolve({ ok: true });
+          });
         });
       });
     });
@@ -549,21 +577,28 @@ class SftpManager {
     c.dirs.add(dir);
   }
 
-  /** mkdir -p on remote; existing paths are tolerated and known prefixes are never re-walked. */
-  mkdirp(connId, remoteDir) {
+  /** 显式建目录会验证缓存中的目标，文件传输沿用前缀缓存。 */
+  async mkdirp(connId, remoteDir) {
     // 会话没了就如实报错：静默返回 ok:true 会让文件夹上传照常起步，最后只剩一屏逐文件失败，根因看不见
     const c = this._conn(connId);
-    return this._mkdirp(c, remoteDir).then(() => ({ ok: true }));
+    const dir = remoteServerPath(remoteDir, c);
+    if (c.dirs.has(dir)) {
+      const target = await this.stat(connId, dir);
+      if (target.exists && target.isDir) return { ok: true };
+      c.dirs.clear();
+    }
+    await this._mkdirp(c, dir);
+    return { ok: true };
   }
 
   async _mkdirp(c, remoteDir) {
+    remoteDir = remoteServerPath(remoteDir, c);
     if (!remoteDir || remoteDir === '/' || c.dirs.has(remoteDir)) return;
     const parts = String(remoteDir).split('/').filter(Boolean);
     let current = '';
     for (const part of parts) {
-      // Windows OpenSSH exposes drive roots without a leading slash.
       if (current) current = joinRemotePath(current, part);
-      else current = remoteDir.startsWith('/') && !/^[A-Za-z]:$/.test(part) ? '/' + part : part;
+      else current = remoteDir.startsWith('/') ? '/' + part : part;
       if (c.dirs.has(current)) continue;
       const dir = current;
       const meta = { connId: c.connId, host: c.host, port: c.port, path: dir };
@@ -588,7 +623,10 @@ class SftpManager {
     return new Promise((resolve, reject) => {
       c.sftp.rename(oldPath, newPath, (err) => {
         if (err) reject(this._remoteError('RENAME', err, 'sftp rename failed', { connId, host: c.host, port: c.port }));
-        else resolve({ ok: true });
+        else {
+          c.dirs.clear();
+          resolve({ ok: true });
+        }
       });
     });
   }
@@ -630,7 +668,10 @@ class SftpManager {
       const fn = kind === 'rmdir' ? c.sftp.rmdir.bind(c.sftp) : c.sftp.unlink.bind(c.sftp);
       fn(p, (err) => {
         if (err) reject(this._remoteError('UNLINK', err, 'sftp delete entry failed', { host: c.host, port: c.port, path: p }));
-        else resolve();
+        else {
+          if (kind === 'rmdir') c.dirs.clear();
+          resolve();
+        }
       });
     });
   }

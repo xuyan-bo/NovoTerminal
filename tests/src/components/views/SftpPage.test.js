@@ -25,7 +25,7 @@ beforeEach(() => {
     ctx: { side: 'local', item: selected[0] },
     localPath: 'D:\\old',
     closeCtx: vi.fn(), needRemote: () => session, selItems: () => selected,
-    $confirm: async () => {}, $message: { success: vi.fn(), error: vi.fn() },
+    $confirm: async () => {}, $message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
     goLocal: vi.fn(), syncTasks: vi.fn(), downloadPaths: vi.fn(),
   };
 });
@@ -39,6 +39,44 @@ function startDrag() {
   view.onDragStart(event, 'local', selected[0]);
   return event;
 }
+
+it('向上导航使用 SFTP 返回的实际目录', async () => {
+  api.sftpList.mockResolvedValueOnce({ path: '/physical', items: [] });
+  await view.goRemote(session, '/work/link/..');
+  expect(session.remotePath).toBe('/physical');
+  api.sftpList.mockResolvedValueOnce({ path: '/', items: [] });
+  view.remoteUp(session);
+  expect(api.sftpList.mock.calls).toEqual([[session.connId, '/work/link/..'], [session.connId, '/']]);
+});
+
+it('POSIX 根目录下的冒号目录按原名导航，Windows 根目录下的盘符沿用盘符格式', async () => {
+  session.remotePath = '/';
+  api.sftpList.mockResolvedValueOnce({ path: '/d:', items: [] });
+  await view.onRemoteDbl(session, { name: 'd:', isDir: true });
+  expect(session.remotePath).toBe('/d:');
+  expect(api.sftpList).toHaveBeenLastCalledWith(session.connId, '/d:');
+  session.remotePath = '/';
+  session.windowsPaths = true;
+  api.sftpList.mockResolvedValueOnce({ path: 'D:', items: [] });
+  await view.onRemoteDbl(session, { name: 'D:', isDir: true });
+  expect(session.remotePath).toBe('D:');
+  expect(api.sftpList).toHaveBeenLastCalledWith(session.connId, 'D:');
+});
+
+it('目录未就绪时双击和右键上传都不会提交文件', async () => {
+  Object.assign(session, { directoryReady: false, remotePath: '/' });
+  view.s = session;
+  view.needRemote = SftpPage.methods.needRemote;
+  view.uploadPaths = vi.fn();
+  view.onLocalDbl(selected[0]);
+  await view.runCtx({ act: 'upload-file' });
+  expect(view.uploadPaths).not.toHaveBeenCalled();
+  expect(view.$message.warning).toHaveBeenCalledTimes(2);
+  session.directoryReady = true;
+  session.remotePath = '/verified';
+  view.onLocalDbl(selected[0]);
+  expect(view.uploadPaths).toHaveBeenCalledExactlyOnceWith(session, expect.any(Array), '/verified');
+});
 
 it.each(['connecting', 'listing', 'failed', 'closed'])('拖放共用连接并等待首个目录，失败或关闭时不上传 (%s)', async (phase) => {
   vi.useFakeTimers();

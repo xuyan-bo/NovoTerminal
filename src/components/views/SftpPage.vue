@@ -176,7 +176,7 @@ import CtxMenu from '@/src/components/common/CtxMenu.vue';
 import SftpNameDialog from '@/src/components/dialogs/SftpNameDialog.vue';
 import SftpFilePanel from '@/src/components/sftp/SftpFilePanel.vue';
 import SftpTransferQueue from '@/src/components/sftp/SftpTransferQueue.vue';
-import { PARENT_ROW, joinLocal, joinRemote, localPathOf, parentLocal, parentRemote, normalizeRemotePath, sortItems } from '@/src/components/sftp/utils';
+import { PARENT_ROW, joinLocal, joinRemote, localPathOf, parentLocal, parentRemote, sortItems } from '@/src/components/sftp/utils';
 import taskMethods from '@/src/components/sftp/taskMethods';
 import transferMethods from '@/src/components/sftp/transferMethods';
 import dragDropMethods from '@/src/components/sftp/dragDropMethods';
@@ -211,6 +211,7 @@ function createSession(meta, id, seq) {
     remotePath: '/',
     remotePathInput: '/',
     remoteHome: '/',
+    windowsPaths: false,
     // 从 SSH 终端进来时带的当前目录，连上后作为首个目录，用完即清（重试不该再跳回去）
     initialPath: meta.initialPath || '',
     remoteItems: [],
@@ -347,6 +348,7 @@ export default {
         if (!s || !s.alive) return;
         s.connId = null;
         s.opening = null;
+        s.directoryReady = false;
         s.remoteListConnId = null;
         s.remoteLoading = false;
         s.status = 'error';
@@ -549,6 +551,7 @@ export default {
         s.remoteSel = [];
         s.remoteAnchor = '';
         s.remoteHome = r.home || '/';
+        s.windowsPaths = !!r.windowsPaths;
         s.status = 'ready';
         s.reask = false;
         const start = s.initialPath || s.remoteHome;
@@ -909,14 +912,14 @@ export default {
     async goRemote(s, p, fallback) {
       const connId = s?.connId;
       if (!s?.alive || !connId || s.remoteListConnId === connId) return;
-      const target = normalizeRemotePath(p) || '/';
+      const target = p || '/';
       s.remoteListConnId = connId;
       s.remoteLoading = true;
       let failed = null;
       try {
         const r = unwrap(await api.sftpList(connId, target));
         if (!s.alive || s.connId !== connId) return;
-        s.remotePath = normalizeRemotePath(r.path || target);
+        s.remotePath = r.path || target;
         s.remotePathInput = s.remotePath;
         s.directoryReady = true;
         const items = (r.items || []).filter((x) => x.name !== '.' && x.name !== '..');
@@ -968,8 +971,9 @@ export default {
     },
     onRemoteDbl(s, f) {
       if (f.isParent) return this.remoteUp(s);
-      if (f.isDir) return this.goRemote(s, joinRemote(s.remotePath, f.name));
-      this.downloadPaths(s, [joinRemote(s.remotePath, f.name)], this.localDropDir());
+      const remotePath = joinRemote(s.remotePath, f.name, s.windowsPaths);
+      if (f.isDir) return this.goRemote(s, remotePath);
+      this.downloadPaths(s, [remotePath], this.localDropDir());
     },
 
     onBlankCtx(e, side) {
@@ -1046,9 +1050,15 @@ export default {
     /** 远端侧（以及本机→远端的上传）要先有连接；本机侧操作不该依赖有没有页签。 */
     needRemote() {
       const s = this.s;
-      if (s && s.connId) return s;
-      this.$message.warning(t('err.SFTP_NO_CONN'));
-      return null;
+      if (!s?.connId) {
+        this.$message.warning(t('err.SFTP_NO_CONN'));
+        return null;
+      }
+      if (s.directoryReady === false) {
+        this.$message.warning(t('err.SFTP_LIST'));
+        return null;
+      }
+      return s;
     },
     async runCtx(it) {
       const { side, item } = this.ctx;
@@ -1063,7 +1073,7 @@ export default {
       const connId = s?.connId;
       const sameConnection = () => s?.alive && s.connId === connId;
       const localOf = (x) => localPathOf(localPath, x);
-      const remoteOf = (x) => joinRemote(remotePath, x.name);
+      const remoteOf = (x) => joinRemote(remotePath, x.name, s?.windowsPaths);
       const refreshListing = () => {
         if (side === 'local') {
           if (this.localPath === localPath) return this.goLocal(localPath);
@@ -1140,8 +1150,8 @@ export default {
           } else {
             unwrap(
               isDir
-                ? await api.sftpMkdir(connId, joinRemote(remotePath, name))
-                : await api.sftpCreateFile(connId, joinRemote(remotePath, name))
+                ? await api.sftpMkdir(connId, remoteOf({ name }))
+                : await api.sftpCreateFile(connId, remoteOf({ name }))
             );
           }
           await refreshListing();
@@ -1167,7 +1177,7 @@ export default {
           if (side === 'local') {
             unwrap(await api.sftpLocalRename(localOf(item), joinLocal(localPath, neu)));
           } else {
-            unwrap(await api.sftpRename(connId, remoteOf(item), joinRemote(remotePath, neu)));
+            unwrap(await api.sftpRename(connId, remoteOf(item), remoteOf({ name: neu })));
           }
           await refreshListing();
           this.$message.success(t('sftp.renameDone', { name: neu }));

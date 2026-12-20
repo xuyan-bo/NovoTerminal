@@ -57,4 +57,89 @@ it('连接参数改变后停止旧采样，后续刷新只采集新主机', () =
   expect(poll).toHaveBeenCalledExactlyOnceWith(current);
   monitor.setConfig({ assets: [] });
   expect(monitor.states()).toEqual([]);
+  monitor.destroyAll();
+});
+
+it('撤销订阅后重建复用同一连接，不重复建连', () => {
+  vi.useFakeTimers();
+  try {
+    const monitor = new HomeAssetMonitor();
+    const start = vi.spyOn(monitor, 'startRunner').mockImplementation(async (runner) => {
+      runner.status = 'ok';
+    });
+    vi.spyOn(monitor, 'pollOnce').mockResolvedValue(null);
+    const asset = { assetId: 'asset-1', host: 'same.invalid', advanced: { charset: 'UTF-8' } };
+
+    monitor.setConfig({ assets: [asset] });
+    const original = monitor.runners.get(asset.assetId);
+    const close = vi.fn();
+    original.conn = { close };
+
+    monitor.setConfig({ assets: [] });
+    expect(monitor.states()).toEqual([]);
+    expect(monitor.runners.get(asset.assetId)).toBe(original);
+    expect(close).not.toHaveBeenCalled();
+
+    monitor.setConfig({ assets: [asset] });
+    expect(monitor.runners.get(asset.assetId)).toBe(original);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(3000);
+    expect(monitor.runners.get(asset.assetId)).toBe(original);
+    expect(close).not.toHaveBeenCalled();
+
+    monitor.destroyAll();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('抖动连接采到一帧就断开不会刷回自动重连额度', () => {
+  vi.useFakeTimers();
+  try {
+    const monitor = new HomeAssetMonitor();
+    const send = vi.fn();
+    monitor.send = send;
+    vi.spyOn(monitor, 'startRunner').mockImplementation(async (runner) => {
+      runner.status = 'ok';
+    });
+    const asset = { assetId: 'asset-1', host: 'flap.invalid', advanced: { charset: 'UTF-8' } };
+    monitor.setConfig({ assets: [asset] });
+    const runner = monitor.runners.get(asset.assetId);
+    runner.autoRetries = 2;
+
+    monitor.applySnapshot(runner, { cpu: { overall: 10 } });
+    expect(runner.autoRetries).toBe(2);
+
+    vi.advanceTimersByTime(60000);
+    monitor.applySnapshot(runner, { cpu: { overall: 10 } });
+    expect(runner.autoRetries).toBe(0);
+    monitor.destroyAll();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('撤销订阅超过宽限期后真正停止连接', () => {
+  vi.useFakeTimers();
+  try {
+    const monitor = new HomeAssetMonitor();
+    vi.spyOn(monitor, 'startRunner').mockImplementation(async (runner) => {
+      runner.status = 'ok';
+    });
+    const stop = vi.spyOn(monitor, 'stopRunner');
+    const asset = { assetId: 'asset-1', host: 'same.invalid', advanced: { charset: 'UTF-8' } };
+
+    monitor.setConfig({ assets: [asset] });
+    const original = monitor.runners.get(asset.assetId);
+    monitor.setConfig({ assets: [] });
+    vi.advanceTimersByTime(3000);
+
+    expect(stop).toHaveBeenCalledWith(original);
+    expect(monitor.runners.has(asset.assetId)).toBe(false);
+    monitor.destroyAll();
+  } finally {
+    vi.useRealTimers();
+  }
 });

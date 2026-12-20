@@ -36,14 +36,64 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.useFakeTimers();
   session = {
-    connId: 'fixture', alive: true, tasks: [], pendingAdd: [], pendingTransfers: new Set(),
+    connId: 'fixture', alive: true, tasks: [], pendingAdd: [], pendingTransfers: new Set(), progressBuffer: new Map(),
     folderStates: new Map(), recalcPending: new Set(),
     rowByKey: new Map(), rowByXferId: new Map(), standaloneById: new Map(),
   };
-  view = { ...taskMethods, ...transferMethods, ...dragDropMethods, $message: { error: vi.fn() } };
+  view = { ...taskMethods, ...transferMethods, ...dragDropMethods, $message: { error: vi.fn(), warning: vi.fn() } };
 });
 
 afterEach(() => vi.useRealTimers());
+
+it('暂停尚未提交的子任务不占用提交槽，恢复时只提交该文件', async () => {
+  const root = { taskId: 'folder', isFolder: true };
+  const state = { root, paused: false, canceled: false };
+  const files = Array.from({ length: 17 }, (_, i) => ({
+    taskId: String(i), rootId: root.taskId, status: 'queued',
+    sourcePath: 'source/' + i, targetPath: 'target/' + i,
+  }));
+  session.folderStates.set(root.taskId, state);
+  view.sessionOf = () => session;
+  view.recalcTree = vi.fn();
+  view.scheduleRecalc = vi.fn();
+  view.allowFolderTarget = vi.fn().mockResolvedValue(false);
+  api.sftpUpload.mockResolvedValue({});
+  const [first] = files;
+  await view.togglePause(first);
+  expect(state.paused).toBe(false);
+  await view.submitFolderBatch(session, root, files.map((row) => ({
+    row, run: () => view.submitFolderFile(session, root, state, row, 'upload'),
+  })));
+  expect(api.sftpUpload).toHaveBeenCalledTimes(16);
+  expect(first.xferId).toBeFalsy();
+  await view.togglePause(first);
+  expect(api.sftpUpload).toHaveBeenCalledTimes(17);
+  expect(api.sftpUpload).toHaveBeenLastCalledWith(expect.objectContaining({ remotePath: first.targetPath }));
+});
+
+it('断线会取消已入队和仍在批量缓冲区中的任务', async () => {
+  view.mergeTask(session, { taskId: 'pending-row', status: 'running' });
+  view.queueProgress(session, { taskId: 'pending-progress', status: 'queued' });
+  session.connId = null;
+  view.markTasksCanceled(session);
+  session.connId = 'new';
+  api.sftpTasks.mockResolvedValue([]);
+  await view.syncTasks(session);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(session.progressBuffer.size).toBe(0);
+  expect(session.tasks).toEqual([]);
+  expect([...session.standaloneById.values()].map((row) => row.status)).toEqual(['canceled', 'canceled']);
+});
+
+it('目录未就绪时不读取剪贴板或上传到根目录', async () => {
+  Object.assign(session, { directoryReady: false, remotePath: '/' });
+  view.s = session;
+  view.uploadPaths = vi.fn();
+  await view.pasteFromClipboard();
+  expect(api.sftpClipboardFiles).not.toHaveBeenCalled();
+  expect(view.uploadPaths).not.toHaveBeenCalled();
+  expect(view.$message.warning).toHaveBeenCalledOnce();
+});
 
 it.each(['cancel', 'disconnect'])('文件夹建目录的迟到错误不会覆盖取消或断线 (%s)', async (reason) => {
   const root = { taskId: 'folder', name: 'folder', children: [], status: 'running' };
@@ -57,6 +107,35 @@ it.each(['cancel', 'disconnect'])('文件夹建目录的迟到错误不会覆盖
   await expect(preparing).resolves.toBe(false);
   expect(root.status).toBe('canceled');
   expect(view.$message.error).not.toHaveBeenCalled();
+});
+
+it('扫描期间取消文件夹，延迟重算不会发出完成通知', async () => {
+  const pending = Promise.withResolvers();
+  api.sftpMkdirp.mockResolvedValueOnce({ ok: true }).mockReturnValueOnce(pending.promise);
+  api.sftpLocalList.mockResolvedValueOnce({ items: [{ name: 'nested', isDir: true }] });
+  Object.assign(view, { sessionOf: () => session, expandedKeys: [], goRemote: vi.fn(), notifyTaskDone: vi.fn() });
+  const transferring = view.transferFolderUpload(session, 'C:\\empty', '/work');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(api.sftpMkdirp).toHaveBeenCalledTimes(2);
+  const [root] = session.tasks;
+  await view.removeTask(root);
+  pending.resolve({ ok: true });
+  await transferring;
+  await vi.advanceTimersByTimeAsync(700);
+  expect(session.tasks).toEqual([]);
+  expect(root.status).not.toBe('done');
+  expect(view.notifyTaskDone).not.toHaveBeenCalled();
+});
+
+it.each(['navigate', 'switch', 'stay'])('下载完成后只刷新原会话仍在查看的本地目录 (%s)', async (action) => {
+  Object.assign(session, { pendingDone: new Set() });
+  Object.assign(view, { s: session, localPath: 'C:\\old', goLocal: vi.fn() });
+  view.refreshAfterDone(session, { direction: 'download', targetPath: 'C:\\old\\file.txt' });
+  if (action === 'navigate') view.localPath = 'C:\\new';
+  if (action === 'switch') view.s = { id: 'other-session' };
+  await vi.advanceTimersByTimeAsync(600);
+  if (action === 'stay') expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\old');
+  else expect(view.goLocal).not.toHaveBeenCalled();
 });
 
 it('上传时保留 POSIX 本地文件名内的反斜杠，并兼容 Windows 路径', async () => {

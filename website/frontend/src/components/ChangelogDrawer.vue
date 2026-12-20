@@ -96,12 +96,13 @@ export default {
   },
   methods: {
     async load() {
-      if (this.loaded) return;
-      this.loaded = true;
+      if (this.loaded || this.loading) return;
       this.loading = true;
+      this.failed = false;
       try {
         const data = await loadReleases();
         this.list = data.releases || [];
+        this.loaded = true;
       } catch (error) {
         this.failed = true;
       } finally {

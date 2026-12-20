@@ -148,6 +148,7 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
   }
   const handlers = new Map();
   const best = { version: [2, 0, 0], source: 'gitee', assets: [] };
+  const probeReleases = vi.fn().mockResolvedValue({ best: { version: [1, 0, 0], tag: '1.0.0' } });
   const asset = { name: 'setup.exe' };
   const other = vi.fn()
     .mockResolvedValueOnce({ version: [3, 0, 0], source: 'github', assets: [asset] })
@@ -162,7 +163,7 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
   registerAppIpc({
     updater, handle: (name, fn) => handlers.set(name, fn), logger: { info() {} },
     resolveLatestRelease: async () => best, fetchGithubRelease: other,
-    probeReleases: async () => ({ best: { version: [1, 0, 0], tag: '1.0.0' } }),
+    probeReleases,
     store: { getSettings: () => ({}) },
     parseVersion: () => [1, 0, 0], isNewerVersion: (latest, current) => latest[0] > current[0],
   });
@@ -176,6 +177,15 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
   expect(updater.install).toHaveBeenCalledExactlyOnceWith('2.0.0');
   await expect(handlers.get('update:check')()).resolves.toMatchObject({ hasUpdate: false, version: '' });
   expect(updater.selectVersion).toHaveBeenLastCalledWith('');
+  updater.selectVersion.mockClear();
+  const stale = Promise.withResolvers();
+  probeReleases.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ best });
+  const check = handlers.get('update:check');
+  const earlier = check();
+  await expect(check()).resolves.toMatchObject({ hasUpdate: true, version: '2.0.0' });
+  stale.resolve({ best: null });
+  await earlier;
+  expect(updater.selectVersion).toHaveBeenCalledExactlyOnceWith('2.0.0');
 });
 
 it('同一版本的并发下载共享一个请求和安装包', async () => {
