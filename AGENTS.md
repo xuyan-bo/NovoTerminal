@@ -16,7 +16,7 @@
 
 ## 2. 技术栈与职责边界
 
-当前采用 Electron 45、Vue 3.5 Options API、Element Plus、Vite 8；渲染进程使用 ESM，Electron 代码使用 CommonJS，根构建配置为 `vite.config.mjs`。状态集中于 `reactive`，没有 Vuex、Pinia 或 vue-router。工具链要求 Node `^22.12.0 || >=24.0.0`（`package.json` 的 `engines`，即 Vite 8 与 Vitest 5 的下限），Electron 主进程运行在自带的 Node 24 上。
+当前采用 Electron 45、Vue 3.5 Options API、Element Plus、Vite 8；渲染进程使用 ESM，Electron 代码使用 CommonJS，根构建配置为 `vite.config.mjs`。状态集中于 `reactive`，没有 Vuex、Pinia 或 vue-router。工具链要求 Node `^22.19.0 || >=24.0.0`（`package.json` 的 `engines`），其中 Node 22 的下限来自 Pi SDK。Electron 主进程运行在自带的 Node 24 上。
 
 **本仓库是从 Vue 2 升级到 Vue 3 的**，历史代码里可能残留 Vue 2 写法（`$set`、事件总线、`beforeDestroy`、`.sync` 等）。新增与修改一律按 Vue 3 语义写，看到旧写法就地纠正，不得以「和周围保持一致」为由复制，细则见第 4 节。
 
@@ -42,7 +42,7 @@
 | `electron/ipc/` | IPC 通道实现，按职责分文件：`app.js`（外观/剪贴板/更新/窗口控制/日志）、`store.js`（资产/凭证/设置/备份）、`session.js`（SSH·Telnet·VNC·RDP 会话、监控、拆分窗与页签搬运）、`sftp.js`（文件面板与传输）、`ai.js`（AI 助手）、`home.js`（首页仪表盘）。每个文件导出 `registerXxxIpc(ctx)`，只通过 `ctx` 取主进程状态与编排函数，不得直接访问 `main.js` 的模块级变量 |
 | `electron/session/` | 外部会话适配及连接探测；RDP 分内置（IronRDP-WASM，由渲染端连接）与外部客户端（mstsc/xfreerdp/wfreerdp，由本目录适配器启动）两条路径 |
 | `electron/ssh/`、`electron/telnet/`、`electron/vnc/`、`electron/rdp/`、`electron/sftp/` | 各自的连接、代理、资源和传输管理；`telnet/` 为基于 `net.Socket` 的字符终端，与 SSH 共用 `ssh:*` 数据通道并复用 `TerminalView`；`vnc/`、`rdp/` 只管本地代理的生命周期与按窗口归属回收，代理协议本身在 `electron/session/` |
-| `electron/ai/` | AI 助手的回合循环、工具与只读判定、流式客户端与会话记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
+| `electron/ai/` | AI 助手的 Pi 回合调度、OpenAI/Anthropic 流式客户端、Pi 消息窗口与压缩及会话恢复、产品工具与权限、聊天记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
 | `electron/store/`、`electron/auth/` | 持久化与系统身份验证；UI 不绕过这些边界自行实现 |
 | `electron/logs/` | `logStore.js`：日志落盘、查询与脱敏；各 manager 通过注入的 `logger` 写入，渲染端经 preload 的 `logWrite` 写入 |
 | `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
@@ -198,7 +198,7 @@
 | `npm run lint` | `eslint .`（flat config `eslint.config.mjs`）：`no-unused-vars` / `no-empty` / `no-multi-spaces` 三条为 warn，另对 `electron/ipc/**` 单开 `no-undef` 为 error（漏写 `ctx` 解构会在这里暴露）；忽略 `.vue`、`references/` 等目录，模板问题仍需 `vue/compiler-sfc` 检查 |
 | `npm test` | `vitest run --no-file-parallelism`；node 环境，测试文件集中在 `tests/`（镜像 `src/`、`electron/` 的目录层级），扫描范围由 `vite.config.mjs` 的 `test.include` 限定在 `tests/`，防止把 gitignore 的 `references/` 卷进来；不启动 Electron，不验证 IPC、UI 或真实连接 |
 
-- 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只允许主进程真正 `require` 的模块（现为 `iconv-lite`、`openai`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（实测约省 48 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。
+- 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只放主进程加载的模块（Pi 的 `pi-agent-core`、`pi-ai`、`pi-coding-agent`，以及 `iconv-lite`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（实测约省 48 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。
 - `npm test` 不覆盖 Electron IPC、系统身份验证、UI 与真实 SSH/VNC/SFTP 连接；`electron/session/testers.js` 是产品联网探测，不能当作离线测试运行。
 - `scripts/gen-os-icons.js` 会生成/改写资源和代码，不属于检查命令，不为验证代码而运行。
 - 依赖必须有实际需要，并且按第 3 节的流程先经用户批准才能引入；变更依赖时同步锁文件，不为执行一次检查擅自安装工具或升级依赖。

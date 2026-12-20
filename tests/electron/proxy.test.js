@@ -59,3 +59,17 @@ it('共享探针分区等待上一轮关闭连接后才切换代理', async () =
   expect(setProxy.mock.calls.map(([config]) => config.mode)).toEqual(['fixed_servers', 'direct']);
   expect(closeAllConnections).toHaveBeenCalledTimes(2);
 });
+
+it('Node 测试或脚本走原生 fetch，加载模块时不触发 Electron 下载', async () => {
+  const electronFetch = vi.fn();
+  session.defaultSession = { fetch: electronFetch };
+  const nativeFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ status: 200 });
+  try {
+    const url = 'http://127.0.0.1/local-fixture';
+    await expect(proxy.appFetch(url)).resolves.toEqual({ status: 200 });
+    expect(nativeFetch).toHaveBeenCalledWith(url, undefined);
+    expect(electronFetch).not.toHaveBeenCalled();
+  } finally {
+    nativeFetch.mockRestore();
+  }
+});

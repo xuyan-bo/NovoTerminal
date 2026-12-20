@@ -739,8 +739,8 @@
               <el-option v-for="m in g.options" :key="m.key" :label="m.label" :value="m.key" />
             </el-option-group>
           </el-select>
-          <el-tooltip v-if="ctx.window" placement="top">
-            <template #content>
+          <el-popover v-if="ctx.window" placement="top" trigger="click" :width="244">
+            <template #default>
             <div class="ctx-pop">
               <div class="ctx-line is-head"><span>{{ $t('ai.ctxTip') }}</span><b class="mono">{{ ctx.pct }}%</b></div>
               <div class="ctx-line"><span>{{ $t('ai.ctxWindow') }}</span><b class="mono">{{ fmtTok(ctx.window) }}</b></div>
@@ -752,18 +752,24 @@
                 <div class="ctx-line is-sub"><span>{{ $t('ai.ctxHistory') }}</span><b class="mono">{{ fmtTok(ctx.parts.messages) }}</b></div>
               </template>
               <div class="ctx-line"><span>{{ $t('ai.ctxLeft') }}</span><b class="mono">{{ fmtTok(ctxLeft) }}</b></div>
+              <el-button class="ctx-compact" :disabled="running || !items.length" :loading="compacting" @click="compactNow">
+                {{ $t('ai.compactNow') }}
+              </el-button>
             </div>
             </template>
-            <el-progress
-              class="ctx-ring"
-              type="circle"
-              :width="28"
-              :stroke-width="4"
-              :percentage="ctx.pct"
-              :color="ctxColor"
-              :show-text="false"
-            />
-          </el-tooltip>
+            <template #reference>
+              <button class="ctx-ring" type="button" :aria-label="$t('ai.ctxTip')">
+                <el-progress
+                  type="circle"
+                  :width="28"
+                  :stroke-width="4"
+                  :percentage="ctx.pct"
+                  :color="ctxColor"
+                  :show-text="false"
+                />
+              </button>
+            </template>
+          </el-popover>
           <button
             v-if="running"
             type="button"
@@ -909,6 +915,7 @@ export default {
       running: false,
       /** 已点停止、等主进程收尾：按钮转圈并禁用，避免这段时间看起来「点了没反应」 */
       stopping: false,
+      compacting: false,
       error: null,
       /** 自动跟随底部；用户往上翻阅时暂停，出现「回到底部」胶囊。 */
       follow: true,
@@ -1535,9 +1542,10 @@ export default {
         // 上一轮还在跑：优先复用 liveNodes 构造出的进行中 turn（补审批卡片），
         // 没有现场 turn 时才新起一条，避免切回后出现空白的「处理中」占位。
         this.running = !!r.running;
+        this.compacting = !!r.compacting;
         if (this.workspace && this.recordId && !this.running) this.markConvIdle(this.recordId, ck);
         if (!this.running) this.stopping = false;
-        if (this.running) {
+        if (this.running && !this.compacting) {
           const liveTurn = this.items.filter((i) => i.kind === 'turn' && i.running).pop();
           const turn = liveTurn || this.startTurn(r.turnId || '');
           // 切回正在跑的会话时，这一轮可能还没产生任何可见节点（模型还在思考、等网关首包）：
@@ -1770,6 +1778,7 @@ export default {
     onEvent(ev) {
       if (ev.type === 'state') {
         this.running = !!ev.running;
+        this.compacting = !!ev.compacting;
         if (!this.running) this.stopping = false;
         // done 事件会先把 running 置 false，这里不能比对新旧值；插话接续新一轮时 state 保持 true，不会误发
         if (!this.running) this.flushQueue();
@@ -1895,7 +1904,8 @@ export default {
         return;
       }
       if (ev.type === 'compress') {
-        const turn = this.turnOf(ev);
+        const turn = (ev.manual && this.items.findLast((item) => item.kind === 'turn')) || this.turnOf(ev);
+        if (ev.manual) turn.running = false;
         this.endThink(turn);
         this.closeSay(turn);
         turn.nodes.push({ key: nextKey(), nk: 'zip', moved: ev.moved, from: ev.from, to: ev.to });
@@ -2797,8 +2807,8 @@ export default {
       this.attachments = [];
       this.persistDraft('');
       const ids = attachments.map((a) => a.id);
-      if (this.running) {
-        if (mode === 'steer') this.sendSteer(text, ids, attachments);
+      if (this.running || this.compacting) {
+        if (mode === 'steer' && !this.compacting) this.sendSteer(text, ids, attachments);
         else this.queueText(text, ids, attachments);
         return;
       }
@@ -2829,6 +2839,10 @@ export default {
     },
 
     async sendSteer(text, attachmentIds, attachments) {
+      if (this.compacting) {
+        this.queueText(text, attachmentIds, attachments);
+        return;
+      }
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.error = null;
       this._lastSent[this.convKey] = attachments || [];
@@ -2854,7 +2868,7 @@ export default {
     flushQueue() {
       // 用户刚点过停止：排队消息先留着，等他手动再发时恢复自动续发
       if (this._holdQueues[this.convKey]) return;
-      if (this.running || !this.queued.length || !this.available) return;
+      if (this.running || this.compacting || !this.queued.length || !this.available) return;
       const q = this.queued.shift();
       this.sendText(q.text, q.attachmentIds, q.attachments, q.msgId);
     },
@@ -3059,6 +3073,32 @@ export default {
       this.closeSay(turn);
       turn.live = '';
       turn.running = false;
+    },
+
+    async compactNow() {
+      if (!this.available || this.running || this.compacting) return;
+      const sessionId = this.sessionId;
+      const convId = this.convKey;
+      const active = () => !this._disposed && this.sessionId === sessionId && this.convKey === convId;
+      this.compacting = true;
+      try {
+        const result = unwrap(await api.aiCompact({ sessionId, convId, modelRef: this.modelRef }));
+        if (!active() || result.canceled) return;
+        if (result.compacted) this.$message.success(this.$t('ai.compactDone'));
+        else this.$message.info(this.$t('ai.compactUnchanged'));
+      } catch (error) {
+        this.logFail('compact', error);
+        if (active()) {
+          const key = 'err.' + (error.code || 'AI_REQUEST');
+          const message = this.$t(key);
+          this.$message.error(message === key ? this.$t('err.AI_REQUEST') : message);
+        }
+      } finally {
+        if (active()) {
+          this.compacting = false;
+          this.flushQueue();
+        }
+      }
     },
 
     async cancel() {
@@ -5156,7 +5196,9 @@ export default {
 .model-select :deep(.el-select__caret) { font-size: 0.95em; }
 /* 输入卡下方不再挂常驻提示行 */
 /* 上下文环与发送键同一尺寸（28），右侧留出间隙：贴在一起会看成一个双色按钮 */
-.ctx-ring { flex: none; margin: 0 6px 0 8px; }
+.ctx-ring { flex: none; margin: 0 6px 0 8px; border: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
+.ctx-ring:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ctx-compact { margin-top: 8px; width: 100%; }
 .ctx-pop { min-width: 176px; }
 .ctx-line { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; font-size: calc(12px * var(--fs-scale)); line-height: 1.9; }
 .ctx-line.is-head { font-weight: 600; margin-bottom: 2px; }

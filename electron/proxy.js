@@ -113,12 +113,10 @@ async function requestStatus(target, partSession) {
  * 自带 fetch 的库（openai SDK 等）必须注入这个口子，否则会绕开代理走出第三条路。
  */
 function appFetch(input, init) {
-  try {
+  if (process.versions.electron && process.type === 'browser') {
     const { session } = require('electron');
-    if (session && session.defaultSession && typeof session.defaultSession.fetch === 'function') {
-      return session.defaultSession.fetch(input, init);
-    }
-  } catch (_) { /* 非 Electron 环境（单测/脚本）退回全局 fetch */ }
+    return session.defaultSession.fetch(input, init);
+  }
   return fetch(input, init);
 }
 

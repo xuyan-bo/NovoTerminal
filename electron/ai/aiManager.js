@@ -4,7 +4,7 @@
  * 会话状态按 SSH sessionId 归并，所以面板收起再打开、页签拆成独立窗口都接得上；
  * 事件一律按会话当前 ownerId 定向发送（见 emit），拆分期间换宿主不会丢流。
  * 每条会话另存两份东西：「展示记录」（提问、思考、正文、命令、审批/选择、压缩行、整轮统计）
- * 与「模型上下文」（裁剪/压缩之后真正发给序列）。两份一起落盘，
+ * 与「模型上下文」（Pi 会话条目与压缩检查点）。两份一起落盘，
  * 加载会话时按原样恢复上下文，不再靠展示记录反推。内存里不保留 system 提示词与凭证。
  * 上下文的口径（什么进、进多少、怎么裁、怎么压）都在 aiContext，这里只管时序。
  */
@@ -12,6 +12,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { streamChat, completeOnce } = require('@/electron/ai/aiClient');
+const { runAgentTurns } = require('@/electron/ai/aiRuntime');
 const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('@/electron/ai/aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('@/electron/ai/aiSettings');
 const { createTools, cancelSessionJobs, commandBrief } = require('@/electron/ai/aiTools');
@@ -21,11 +22,7 @@ const { channelDegraded } = require('@/electron/ssh/exec');
 const { discover: discoverSkills, load: loadSkill } = require('@/electron/ai/aiSkills');
 const { appendRules } = require('@/electron/ai/aiPermission');
 const { normalizeTargetAssets } = require('@/electron/ai/sessionStore');
-const {
-  DIGEST_OUT_TOKENS, DIGEST_GAIN_RATIO, DIGEST_PROMPT,
-  budget, messagesTokens,
-  trimToFit, splitForDigest, digestMessage, restoreDigestRole,
-} = require('@/electron/ai/aiContext');
+const { AiContext } = require('@/electron/ai/aiContext');
 
 const SCREEN_TIMEOUT_MS = 3000;
 const TITLE_CHARS = 40;
@@ -313,29 +310,6 @@ function userContent(text, attachments, supportImages, envText) {
   return parts;
 }
 
-/**
- * 思考模式配置转请求体字段：参数路径按点号嵌套展开（reasoning.effort → body.reasoning.effort），
- * 强度取可选值列表第一项——列表顺序即优先级，「默认」表示跟随模型默认、不发送参数。
- * 只注入主对话流；标题、摘要这类辅助补全不带，避免推理额度被杂活吃掉。
- */
-function reasoningExtra(reasoning) {
-  const cfg = reasoning || {};
-  const param = String(cfg.param || '').trim();
-  const value = Array.isArray(cfg.values) && cfg.values[0] ? String(cfg.values[0]).trim() : '';
-  if (!param || !value || value === '默认' || /^default$/i.test(value)) return null;
-  const rawParts = param.split('.').map((p) => p.trim()).filter(Boolean);
-  const blocked = new Set(['__proto__', 'prototype', 'constructor']);
-  if (!rawParts.length || rawParts.some((p) => blocked.has(p))) return null;
-  const parts = rawParts;
-  const body = {};
-  let node = body;
-  for (let i = 0; i < parts.length; i++) {
-    if (i === parts.length - 1) node[parts[i]] = value;
-    else node = node[parts[i]] = node[parts[i]] || {};
-  }
-  return body;
-}
-
 class AiManager {
   constructor({ ssh, store, sessions, send, log, homeMonitor }) {
     this.ssh = ssh;
@@ -367,7 +341,7 @@ class AiManager {
     let conv = this.conversations.get(slot);
     if (!conv) {
       conv = {
-        sessionId, convKey: convKey || '', messages: [], record: [], running: false, abort: null, approvals: new Map(), seq: 0,
+        sessionId, convKey: convKey || '', piContext: null, savedContext: null, legacyContext: null, record: [], running: false, abort: null, approvals: new Map(), seq: 0,
         library: this.store?.library || { dataDir: this.store?.dataDir?.() },
         turnSeq: 0, turnId: '',
         /** 进行中轮次的节点快照：流式 think/正文/tool 都要聚合在这里，供切回时还原最新进展；
@@ -375,8 +349,6 @@ class AiManager {
         liveNodes: [],
         /** 运行中的插话：按提交顺序挂在会话上，在下一轮模型请求前的安全边界注入。 */
         steering: [],
-        /** 估算系数：真实 usage.prompt_tokens / 上一轮估算，让没有 tokenizer 的估算越跑越准。 */
-        tokenRatio: 1,
         /** 按模型记的降载结果（model id -> token 数）：网关嫌输出太大时学到一次就够用一整场会话。 */
         outputCaps: {},
         /** 最近一次的预算快照，面板圆环与落盘都读它。 */
@@ -712,6 +684,7 @@ class AiManager {
     }
     if (!text && !attachments.length) throw aiError('AI_REQUEST', 'empty message');
     const conv = this._meta(sessionId, req.convId);
+    if (conv.compacting) throw aiError('AI_BUSY', 'the current conversation is compacting');
     const meta = attachments.map(attachmentMeta);
     const item = { id: 'st-' + crypto.randomUUID(), text, attachments };
     // 没在跑时没有「等待注入」这回事，按普通提问直接起一轮，不留悬挂的插话；
@@ -739,13 +712,12 @@ class AiManager {
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     const archived = this._archive(conv, req && req.title);
     if (conv.record.length && !archived) throw aiError('AI_ARCHIVE_FAILED', 'AI conversation could not be saved');
-    conv.messages = [];
+    conv.piContext = conv.savedContext = conv.legacyContext = null;
     conv.record = [];
     conv.recordId = '';
     conv.title = '';
     conv.titleAuto = false;
     conv.context = null;
-    conv.tokenRatio = 1;
     conv.compressTurn = 0;
     conv.targetAssets = null;
     return { ok: true, archived };
@@ -785,8 +757,8 @@ class AiManager {
         context: {
           window: conv.context ? conv.context.window : 0,
           used: conv.context ? conv.context.used : 0,
-          ratio: conv.tokenRatio,
-          messages: archiveToolMessages(conv.messages),
+          pi: conv.piContext?.snapshot() ?? conv.savedContext,
+          messages: conv.legacyContext ?? undefined,
         },
       }, conv.library?.dataDir);
       conv.recordId = summary.id;
@@ -826,9 +798,7 @@ class AiManager {
     const en = this.store.getSettings().lang === 'en';
     try {
       const res = await completeOnce({
-        baseUrl: model.baseUrl,
-        apiKey: model.apiKey,
-        model: model.model,
+        ...model,
         messages: [
           {
             role: 'system',
@@ -929,9 +899,8 @@ class AiManager {
       conv.title = '';
       conv.titleAuto = false;
       conv.record = [];
-      conv.messages = [];
+      conv.piContext = conv.savedContext = conv.legacyContext = null;
       conv.context = null;
-      conv.tokenRatio = 1;
       conv.compressTurn = 0;
     }
     return { ok: true, cleared };
@@ -1003,18 +972,17 @@ class AiManager {
     conv.targetAssets = Array.isArray(rec.targetAssets) ? rec.targetAssets : null;
     // 载入的是已有记录：标题以落盘的那份为准，不再触发自动命名
     conv.titleAuto = false;
-    conv.messages = this._contextFromRecord(rec);
-    this._repairHistory(conv);
+    conv.piContext = null;
+    conv.savedContext = rec.context?.pi ?? null;
+    conv.legacyContext = conv.savedContext ? null : this._legacyContext(rec);
     conv.workflows = Array.isArray(rec.workflows) ? rec.workflows : [];
     conv.jobs = Array.isArray(rec.jobs) ? rec.jobs : [];
     conv.todos = conv.record.findLast((entry) => entry.role === 'todo')?.todos || [];
     conv.compressTurn = 0;
-    const ratio = Number(rec.context && rec.context.ratio);
-    conv.tokenRatio = ratio >= 0.4 && ratio <= 3 ? ratio : 1;
     const win = Number(rec.context && rec.context.window) || 0;
     const used = Number(rec.context && rec.context.used) || 0;
     conv.context = win ? { window: win, used, pct: Math.min(100, Math.round((used / win) * 100)), parts: null, reserve: 0 } : null;
-    this.log && this.log.info('ai', 'ai session loaded', { sessionId: conv.sessionId, recordId: rec.id, messages: conv.record.length, contextMessages: conv.messages.length });
+    this.log && this.log.info('ai', 'ai session loaded', { sessionId: conv.sessionId, recordId: rec.id, messages: conv.record.length, contextEntries: conv.savedContext?.length ?? conv.legacyContext?.length ?? 0 });
     // 会话级覆盖一并恢复并交出：落盘里记着的审批级别与模型选择在重启后继续生效，
     // 记录里没有覆盖时清掉该槽位的旧值，避免切到这条会话还带着上一条的偏好
     const slot = this._convSlot(conv.sessionId, conv.convKey);
@@ -1033,16 +1001,13 @@ class AiManager {
     }
     if (ov.permission || ov.modelRef || Array.isArray(ov.permissionRules)) this.overrides.set(slot, ov);
     else this.overrides.delete(slot);
-    return { ok: true, session: rec, permissionOverride: ov.permission || '', modelOverride: ov.modelRef || null };
+    const { context: _context, ...session } = rec;
+    return { ok: true, session, permissionOverride: ov.permission || '', modelOverride: ov.modelRef || null };
   }
 
-  /**
-   * 载入会话时的上下文来源：v2 记录里存着当时真正发给模型的那份序列，直接用它。
-   * 只有老记录（没有 context 段）才退回按展示记录反推，那是有损的：命令参数与 tool id 只能重建。
-   */
-  _contextFromRecord(rec) {
-    const saved = rec.context && Array.isArray(rec.context.messages) ? rec.context.messages : null;
-    const messages = saved && saved.length ? saved.map(restoreDigestRole) : this._restoreMessages(rec.messages);
+  _legacyContext(rec) {
+    const saved = rec.context?.messages;
+    const messages = saved?.length ? saved : this._restoreMessages(rec.messages);
     return archiveToolMessages(messages.map((message) => message.role === 'tool'
       ? { ...message, content: redactToolOutput(message.content) } : message));
   }
@@ -1165,7 +1130,7 @@ class AiManager {
    * 再由渲染端用改后的文字重新发起一轮；新提问落盘时会话文件同步更新。
    * 插话也是用户消息，同样按 id 回退——改完的插话就是一条新的普通提问。
    */
-  rewrite(req) {
+  async rewrite(req) {
     const sessionId = req && req.sessionId;
     const conv = this._meta(sessionId, req && req.convId);
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
@@ -1200,8 +1165,21 @@ class AiManager {
         sessionId, ordinal, requested: id, matched: conv.record[at] && conv.record[at].id,
       });
     }
+    const userId = conv.record[at].id;
+    if (conv.savedContext && !conv.piContext) {
+      conv.running = true;
+      try {
+        await this._openContext(conv);
+      } finally {
+        conv.running = false;
+      }
+    }
+    if (!this.isCurrentLibrary(conv)) throw aiError('AI_CANCELED', 'Data library changed');
     conv.record.length = at;
-    conv.messages = archiveToolMessages(this._restoreMessages(conv.record));
+    if (!conv.piContext?.rewind(userId)) {
+      conv.piContext = conv.savedContext = null;
+      conv.legacyContext = this._legacyContext({ messages: conv.record });
+    }
     conv.context = null;
     conv.compressTurn = 0;
     // 落盘留给随后的 turn()：新提问没发出去时不能先把文件里的旧对话抹掉
@@ -1234,6 +1212,7 @@ class AiManager {
     return {
       ok: true,
       running: !!(conv && conv.running),
+      compacting: !!conv?.compacting,
       turnId: conv ? (conv.turnId || '') : '',
       permissionOverride: ov.permission || '',
       modelOverride: ov.modelRef || null,
@@ -1520,27 +1499,24 @@ class AiManager {
       loadSkill: null,
       runExplore: null,
     });
-    const messages = [
-      { role: 'system', content: this._exploreSystem({ lang: this.store.getSettings().lang, hosts: toolsCtx.hosts.map((h) => h.host), hostRows: toolsCtx.hosts.map((h) => ({ host: h.host, assetName: h.assetName || '' })) }) },
-      { role: 'user', content: task },
-    ];
+    const system = this._exploreSystem({ lang: this.store.getSettings().lang, hosts: toolsCtx.hosts.map((h) => h.host), hostRows: toolsCtx.hosts.map((h) => ({ host: h.host, assetName: h.assetName || '' })) });
     let result = { channel: 'agent', text: '子代理没有在限定轮次内得出结论，请缩小任务范围后重试。' };
     try {
-      for (let round = 0; round < maxRounds; round += 1) {
-        if (toolsCtx.signal && toolsCtx.signal.aborted) {
-          result = { channel: 'agent', canceled: true, text: '本轮已停止，子代理随之中止。' };
-          break;
-        }
+      const context = await AiContext.open();
+      context.append({ role: 'user', content: task }, model);
+      const request = async () => {
+        const maxTokens = this._outputCap(conv, model);
+        const state = context.window({ model, system, tools: childTools.definitions, maxTokens, settings: childSettings }, true);
+        if (state.overflow) throw aiError('AI_CONTEXT_LIMIT', 'exploration exceeds the configured context window');
         const res = await streamChat({
-          baseUrl: model.baseUrl,
-          apiKey: model.apiKey,
-          model: model.model,
-          messages,
+          ...model,
+          systemPrompt: system,
+          piMessages: state.messages,
           tools: childTools.definitions,
-          maxTokens: this._outputCap(conv, model),
+          maxTokens,
           temperature: childSettings.temperature,
           cacheKey: 'explore-' + conv.sessionId,
-          extraBody: reasoningExtra(model.reasoning),
+
           signal: toolsCtx.signal,
           log: this.log,
           // 子代理的过程照样推到面板，但只落在它自己的弹窗里，不占用主对话的时间线
@@ -1559,58 +1535,73 @@ class AiManager {
           },
           onCall: () => {},
         });
+        if (toolsCtx.signal?.aborted) return null;
         if (!res.toolCalls.length) {
           const text = String(res.text || '').trim();
           result = { channel: 'agent', text: text || '子代理没有返回结论。' };
-          break;
+          return { response: res };
         }
-        messages.push({
+        const assistantMessage = {
           role: 'assistant',
           content: res.text || null,
-          tool_calls: res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args || {}) } })),
-        });
-        for (const call of res.toolCalls) {
-          steps += 1;
-          // 先落地再推事件：思考段落在这里切断，弹窗里「想完再动手」的节奏才对得上
-          flush();
-          emit({ state: 'step', tool: call.name, label: stepLabel(call) });
-          const stepStarted = Date.now();
-          let out;
-          try {
-            out = await childTools.invoke(call, null, { halted: false });
-          } catch (error) {
-            out = { text: '工具执行失败：' + (error.message || String(error)), failed: true };
-          }
-          const outText = String(out.text || '');
-          const stepEntry = {
-            k: 'step',
-            tool: call.name,
-            label: stepLabel(call),
-            // 与落盘上限（sessionStore 的 OUTPUT_CHARS）保持一致，实时与回放看到的输出相同
-            out: outText.slice(0, 4000),
-            failed: !!out.failed,
-            elapsed: Date.now() - stepStarted,
-            exitCode: Number.isInteger(out.exitCode) ? out.exitCode : null,
-            state: out.failed ? 'failed' : 'done',
-          };
-          entries.push(stepEntry);
-          emit({
-            state: 'stepOut',
-            out: stepEntry.out,
-            failed: stepEntry.failed,
-            elapsed: stepEntry.elapsed,
-            exitCode: stepEntry.exitCode,
-            done: stepEntry.state,
-          });
-          messages.push({ role: 'tool', tool_call_id: call.id, content: outText.slice(0, 6000) || '(no output)' });
-        }
-      }
+          tool_calls: res.toolCalls.map(contextToolCall),
+        };
+        if (res.piResponse) Object.defineProperty(assistantMessage, 'piResponse', { value: res.piResponse });
+        return {
+          response: res,
+          execute: async (call, rejection) => {
+            steps += 1;
+            // 先落地再推事件：思考段落在这里切断，弹窗里「想完再动手」的节奏才对得上
+            flush();
+            emit({ state: 'step', tool: call.name, label: stepLabel(call) });
+            const stepStarted = Date.now();
+            let out;
+            try {
+              out = rejection ? { text: redactToolOutput(rejection.text), failed: true }
+                : await childTools.invoke(call, null, { halted: false });
+            } catch (error) {
+              out = { text: '工具执行失败：' + (error.message || String(error)), failed: true };
+            }
+            const outText = String(out.text || '');
+            const stepEntry = {
+              k: 'step',
+              tool: call.name,
+              label: stepLabel(call),
+              // 与落盘上限（sessionStore 的 OUTPUT_CHARS）保持一致，实时与回放看到的输出相同
+              out: outText.slice(0, 4000),
+              failed: !!out.failed,
+              elapsed: Date.now() - stepStarted,
+              exitCode: Number.isInteger(out.exitCode) ? out.exitCode : null,
+              state: out.failed ? 'failed' : 'done',
+            };
+            entries.push(stepEntry);
+            emit({
+              state: 'stepOut',
+              out: stepEntry.out,
+              failed: stepEntry.failed,
+              elapsed: stepEntry.elapsed,
+              exitCode: stepEntry.exitCode,
+              done: stepEntry.state,
+            });
+            return { call, text: outText.slice(0, 6000) || '(no output)', failed: !!out.failed };
+          },
+          record: (results) => {
+            const messages = [assistantMessage];
+            for (const { call, text, failed } of results) {
+              messages.push({ role: 'tool', tool_call_id: call.id, content: text, isError: failed });
+            }
+            context.appendToolBatch(messages, messages, model);
+          },
+        };
+      };
+      await runAgentTurns({ model, definitions: childTools.definitions, maxTurns: maxRounds, signal: toolsCtx.signal, request });
     } catch (error) {
       this.log && this.log.warn('ai', 'ai explore failed', {
         sessionId: conv.sessionId, ms: Date.now() - started, message: error.message, code: error.code,
       });
       result = { channel: 'agent', failed: true, text: '子代理执行失败：' + (error.message || String(error)) };
     }
+    if (toolsCtx.signal?.aborted) result = { channel: 'agent', canceled: true, text: '本轮已停止，子代理随之中止。' };
     flush();
     // 末轮那段正文就是交回的结论：过程流里去掉它，只在结论区显示一次
     // 过程条目只留尾部 4000 字，结论通常更长，因此按后缀判断而不是整段相等
@@ -1879,15 +1870,12 @@ class AiManager {
     return next;
   }
 
-  /** 窗口跟着当前选中的模型；固定开销是工具定义 + 每轮重建的 system（已含屏幕快照）。 */
-  _budget(conv, { model, system, tools, maxTokens }) {
-    return budget({
-      window: model.contextTokens,
-      maxTokens,
-      system,
-      tools,
-      messages: conv.messages,
-    }, conv.tokenRatio);
+  async _openContext(conv, model) {
+    if (!conv.piContext) {
+      conv.piContext = await AiContext.open(conv.savedContext, conv.legacyContext, model);
+      conv.savedContext = conv.legacyContext = null;
+    }
+    return conv.piContext;
   }
 
   emitContext(conv, state) {
@@ -1895,85 +1883,78 @@ class AiManager {
     this.emitTurn(conv, { type: 'context', ...conv.context });
   }
 
-  /**
-   * 每轮请求前的治理：过水位先压缩，压完仍超额度就成对裁剪，然后把水位报给面板圆环。
-   * 压缩失败后仍可裁剪旧消息，当前问题和完整工具调用保留。
-   */
-  async _governContext(conv, scope) {
-    const ratio = conv.tokenRatio;
-    let state = this._budget(conv, scope);
-    if (state.used >= state.triggerAt && conv.compressTurn !== conv.turnSeq) {
-      await this._compressContext(conv, { ...scope, state });
-      state = this._budget(conv, scope);
+  async _requestContext(conv, scope, overflow = false) {
+    const context = conv.piContext;
+    let compacted = false;
+    if (scope.settings.compaction.enabled && conv.compressTurn !== conv.turnSeq
+      && (overflow || context.window(scope).shouldCompact)) {
+      conv.compressTurn = conv.turnSeq;
+      compacted = await this._compressContext(conv, scope);
     }
-    if (conv.abort?.signal.aborted) return state;
-    if (state.parts.messages > state.room) {
-      const trimmed = trimToFit(conv.messages, state.room, ratio);
-      if (trimmed.dropped) {
-        conv.messages = trimmed.messages;
-        state = this._budget(conv, scope);
-        this.log && this.log.warn('ai', 'ai context trimmed', { sessionId: conv.sessionId, dropped: trimmed.dropped, room: state.room });
-      }
+    const state = context.window(scope, true);
+    const availableOutput = state.window - state.used;
+    if (state.overflow && availableOutput >= OUTPUT_FLOOR) {
+      this.log?.info('ai', 'ai output reduced to fit context', { sessionId: conv.sessionId, from: scope.maxTokens, to: availableOutput });
+      scope.maxTokens = availableOutput;
+      state.reserve = availableOutput;
+      state.overflow = false;
     }
+    if (state.omitted) this.log?.info('ai', 'pi request context window reduced', { sessionId: conv.sessionId, omitted: state.omitted });
     this.emitContext(conv, state);
-    return state;
+    if (compacted) this._archive(conv, conv.title);
+    return { ...state, compacted };
   }
 
-  /**
-   * 用会话当前选中的模型把最早的若干条压成一段备忘。
-   * 压不动（原文太少、正文为空、省不下 70%）都当作没发生，交给后续裁剪。
-   */
-  async _compressContext(conv, { model, state }) {
-    const split = splitForDigest(conv.messages, state.targetRoom, conv.tokenRatio, archiveToolMessages);
-    if (!split.ok) return false;
-    conv.compressTurn = conv.turnSeq;
-    const moved = split.head.length;
-    const from = messagesTokens(split.head, conv.tokenRatio);
-    let text = '';
+  async _compressContext(conv, { model, settings, manual = false }) {
     try {
-      const res = await completeOnce({
-        baseUrl: model.baseUrl,
-        apiKey: model.apiKey,
-        model: model.model,
-        messages: [{ role: 'system', content: DIGEST_PROMPT }, { role: 'user', content: split.source }],
-        maxTokens: DIGEST_OUT_TOKENS,
-        temperature: 0,
-        signal: conv.abort ? conv.abort.signal : undefined,
-      });
-      if (res.finishReason === 'length' || res.finishReason === 'content_filter') {
-        this.log && this.log.warn('ai', 'ai context digest incomplete', { sessionId: conv.sessionId, reason: res.finishReason });
-        return false;
-      }
-      text = String(res.text || '').trim().slice(0, 8000);
+      const result = await conv.piContext.compact(model, settings.compaction, conv.abort.signal, { protectUser: !manual });
+      if (!result || conv.abort.signal.aborted || !this.isCurrentLibrary(conv)) return false;
+      this._record(conv, { role: 'compress', ...result });
+      this.emitTurn(conv, { type: 'compress', ...result, manual });
+      this.log?.info('ai', 'pi context compacted', { sessionId: conv.sessionId, host: model.serviceName, ...result, manual });
+      return true;
     } catch (error) {
-      if (conv.abort?.signal.aborted) return false;
-      this.log && this.log.warn('ai', 'ai context compress failed, will trim instead', { sessionId: conv.sessionId, code: error.code, message: error.message });
+      if (conv.abort.signal.aborted) return false;
+      this.log?.warn('ai', 'pi context compaction failed', { sessionId: conv.sessionId, code: error.code, message: error.message, manual });
+      if (manual) throw error;
       return false;
     }
-    if (!text || conv.abort?.signal.aborted) return false;
-    const digest = digestMessage(text);
-    const to = messagesTokens([digest], conv.tokenRatio);
-    if (to > from * DIGEST_GAIN_RATIO) {
-      this.log && this.log.info('ai', 'ai context compress skipped: no net gain', { sessionId: conv.sessionId, from, to });
-      return false;
-    }
-    conv.messages = [...split.prefix, digest, ...split.tail];
-    this._record(conv, { role: 'compress', moved, from, to });
-    this.emitTurn(conv, { type: 'compress', moved, from, to });
-    this.log && this.log.info('ai', 'ai context compressed', { sessionId: conv.sessionId, host: model.serviceName, moved, from, to });
-    return true;
   }
 
-  /** 回合异常收场时补齐缺失的 tool 回包，否则下一轮请求会被服务端整条拒掉。 */
-  _repairHistory(conv) {
-    for (let i = conv.messages.length - 1; i >= 0; i -= 1) {
-      const msg = conv.messages[i];
-      if (msg.role !== 'assistant' || !msg.tool_calls) continue;
-      for (const call of msg.tool_calls) {
-        if (conv.messages.some((m) => m.role === 'tool' && m.tool_call_id === call.id)) continue;
-        conv.messages.splice(i + 1, 0, { role: 'tool', tool_call_id: call.id, content: '未执行：上一轮请求被中断。' });
+  async compact(req) {
+    const sessionId = req?.sessionId;
+    if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) throw aiError('AI_REQUEST', 'invalid sessionId');
+    const slot = this._convSlot(sessionId, req?.convId);
+    const conv = this.conversations.get(slot);
+    if (!conv || !(conv.piContext || conv.savedContext || conv.legacyContext?.length)) return { compacted: false };
+    if (conv.running || conv.restoring || !this.isCurrentLibrary(conv)) throw aiError('AI_BUSY', 'the current conversation is busy');
+    const settings = this.settings();
+    const override = this.overrides.get(slot);
+    const modelRef = this._normalizeRef(req?.modelRef) || override?.modelRef || settings.defaultRef;
+    const model = resolveModel(this.store.getSettings().ai, modelRef);
+    const parts = conv.context?.parts;
+    const scope = { model, settings, maxTokens: this._outputCap(conv, model),
+      fixedParts: parts ? { tools: parts.tools, system: parts.system } : undefined };
+    const abort = new AbortController();
+    conv.abort = abort;
+    conv.running = true;
+    conv.compacting = true;
+    this.log?.info('ai', 'ai manual compaction requested', { sessionId, model: model.model, recentPercent: settings.compaction.recentPercent });
+    this.emitTurn(conv, { type: 'state', running: true, compacting: true });
+    try {
+      const context = await this._openContext(conv, model);
+      const compacted = await this._compressContext(conv, { ...scope, manual: true });
+      if (abort.signal.aborted) return { compacted: false, canceled: true };
+      if (compacted) {
+        this.emitContext(conv, context.window(scope, true));
+        this._archive(conv, conv.title);
       }
-      break;
+      return { compacted };
+    } finally {
+      conv.running = false;
+      conv.compacting = false;
+      conv.abort = null;
+      if (this.conversations.get(slot) === conv) this.emitTurn(conv, { type: 'state', running: false, compacting: false });
     }
   }
 
@@ -2097,9 +2078,21 @@ class AiManager {
     }
     const envText = envLines.length ? '<env>\n' + envLines.join('\n') + '\n</env>' : '';
     const userMessage = { role: 'user', content: userContent(text, attachments, model.supportImages, envText) };
-    conv.messages.push(userMessage);
+
     // 插话沿用它自己的气泡 id 落盘，面板编辑这条时才能按 id 找回同一行记录
     const userId = USER_ID_RE.test(req.id || '') ? req.id : 'u-' + crypto.randomUUID();
+    let context;
+    try {
+      context = await this._openContext(conv, model);
+      context.append(userMessage, model, userId);
+    } catch (error) {
+      conv.running = false;
+      conv.turnSettings = null;
+      conv.abort = null;
+      this.log?.error('ai', 'pi context restore failed', { sessionId, code: error.code, message: error.message });
+      this.emitTurn(conv, { type: 'state', running: false });
+      throw error;
+    }
     this._record(conv, {
       role: 'user', text, steer: !!req.steer, attachments: attachments.map(attachmentMeta),
       id: userId, at: req.steer ? 0 : Date.now(),
@@ -2227,8 +2220,7 @@ class AiManager {
     };
     try {
       emitHostHealth();
-      for (let round = 0; round < settings.maxTurns; round += 1) {
-        if (abort.signal.aborted) break;
+      const request = async (round) => {
         // 新一轮：上一轮的 live 节点已落进 record，清空内存快照重新累积
         conv.liveNodes = [];
         // 工具调用之间才是安全边界：在模型请求组装之前把插话并进上下文，
@@ -2240,7 +2232,7 @@ class AiManager {
           conv.turnId = 't' + (conv.turnSeq += 1);
           for (const item of arrived) {
             const atts = item.attachments || [];
-            conv.messages.push({ role: 'user', content: userContent(item.text, atts, model.supportImages) });
+            context.append({ role: 'user', content: userContent(item.text, atts, model.supportImages) }, model, item.id);
             this._record(conv, { role: 'user', text: item.text, steer: true, id: item.id, attachments: atts.map(attachmentMeta) });
             this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text, attachments: atts.map(attachmentMeta) });
           }
@@ -2248,31 +2240,25 @@ class AiManager {
         }
         // 计划与技能每轮现读：todowrite 可能刚更新过，压缩后也要靠这里把当前状态重新声明
         const system = this.systemPrompt({ ...ctx, todos: conv.todos, skills });
-        // 预算只认工具定义的数组：createTools 返回的是 {definitions, invoke}，整个塞进去会让
-        // aiContext 的 defs.length 读成 undefined，工具开销永远算 0，水位偏低、压缩晚触发。
         scope = { model, settings, system, tools: tools.definitions, maxTokens: this._outputCap(conv, model) };
-        // 治理必须在组装之前：压缩会改 conv.messages，水位要按真正发出去的那一份算
-        const state = await this._governContext(conv, scope);
-        if (abort.signal.aborted) break;
-        if (state.used > state.window) throw aiError('AI_CONTEXT_LIMIT', 'input exceeds the configured context window after trimming');
-        // 系统提示词始终独立于历史，压缩与裁剪都只替换 conv.messages。
-        const messages = [{ role: 'system', content: system }, ...conv.messages];
+        let state = await this._requestContext(conv, scope);
+        if (abort.signal.aborted) return null;
+        if (state.overflow) throw aiError('AI_CONTEXT_LIMIT', 'input exceeds the configured context window');
         let thinkStart = 0;
         let thinkEnd = 0;
         let reasonBuf = '';
         let reasonOpen = false;
         let bodyStarted = false;
         const ask = (cap) => streamChat({
-          baseUrl: model.baseUrl,
-          apiKey: model.apiKey,
-          model: model.model,
-          messages,
+          ...model,
+          systemPrompt: system,
+          piMessages: state.messages,
           tools: tools.definitions,
           maxTokens: cap,
           temperature: settings.temperature,
           // 同一场会话共用一个缓存键，多轮长对话能命中供应商的前缀缓存
           cacheKey: sessionId,
-          extraBody: reasoningExtra(model.reasoning),
+
           signal: abort.signal,
           log: this.log,
           onText: (piece) => {
@@ -2307,21 +2293,29 @@ class AiManager {
             break;
           } catch (error) {
             if (abort.signal.aborted) throw error;
+            if (error.code === 'AI_CONTEXT_LIMIT' && settings.compaction.enabled && conv.compressTurn !== conv.turnSeq) {
+              const retry = await this._requestContext(conv, scope, true);
+              if (abort.signal.aborted) return null;
+              if (!retry.overflow && retry.compacted) {
+                state = retry;
+                cap = Math.min(cap, scope.maxTokens);
+                continue;
+              }
+              throw error;
+            }
             const next = this._stepDown(conv, model, error, cap);
             if (!next) throw error;
             this.log && this.log.warn('ai', 'ai output limit rejected, retrying with lower cap', { sessionId, host: hostLabel, model: model.model, from: cap, to: next });
             cap = next;
+            scope.maxTokens = cap;
           }
         }
+        if (abort.signal.aborted) return null;
         if (result.usage) {
           const inTok = Number(result.usage.prompt_tokens) || 0;
           tokenIn += inTok;
           roundOut = Number(result.usage.completion_tokens) || 0;
           tokenOut += roundOut;
-          // 没有真 tokenizer，就用服务端报回的用量把估算系数拉准；用量太小的响应不参与校准
-          if (inTok > 200 && state.used > 0) {
-            conv.tokenRatio = Math.min(3, Math.max(0.4, conv.tokenRatio * inTok / state.used));
-          }
         }
         if (reasonOpen) {
           const ms = Math.max(0, thinkEnd - thinkStart);
@@ -2335,7 +2329,7 @@ class AiManager {
         });
         if (!result.toolCalls.length) {
           if (result.text) {
-            conv.messages.push({ role: 'assistant', content: result.text });
+            context.append({ role: 'assistant', content: result.text, piResponse: result.piResponse }, model);
             this._record(conv, { role: 'ai', text: result.text });
             // length 有两种来路：砍在我们请求的 maxTokens 上（completion 接近 cap），
             // 或网关自己的额度提前耗尽也报 length——本地 Ollama 输入+输出顶满 num_ctx 最典型，
@@ -2343,30 +2337,30 @@ class AiManager {
             truncated = result.finishReason === 'length' && (!roundOut || roundOut >= cap * 0.9);
             clipped = result.finishReason === 'length' && !truncated;
             finished = true;
-            break;
+            return { response: result };
           }
           // 只回了空正文（部分网关把内容放进 reasoning_content 时会这样）：再问一次，
           // 仍然空就明确报错，不能让会话无声停住。
-          if (abort.signal.aborted) break;
+          if (abort.signal.aborted) return null;
           if (!emptyRetried && round + 1 < settings.maxTurns) {
             emptyRetried = true;
             this.log && this.log.warn('ai', 'ai round returned empty content, retrying once', { sessionId, host: hostLabel });
-            continue;
+            return { response: result, retry: true };
           }
           throw aiError('AI_EMPTY', 'the model returned no content');
         }
         emptyRetried = false;
         // 正文与 tool_calls 必须在同一条 assistant 消息里：拆成两条会让部分兼容网关
         // 在下一轮直接回空正文，表现为「命令跑完了但 AI 不说话了」。
-        conv.messages.push({
+        const assistantMessage = {
           role: 'assistant',
           content: result.text || null,
           tool_calls: result.toolCalls.map(contextToolCall),
-        });
-        if (result.text) this._record(conv, { role: 'ai', text: result.text });
+        };
+        if (result.piResponse) Object.defineProperty(assistantMessage, 'piResponse', { value: result.piResponse });
         // 仅并行执行独立读取或不同落点的单文件传输。混合批次按返回顺序推进。
         const batch = { halted: false };
-        const executeCall = async (call) => {
+        const executeCall = async (call, rejection) => {
           // 过程行的展示文本：命令用 command，文件工具用路径（回放与老记录重建都靠它）
           const isFileTool = call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file';
           const isXferTool = call.name === 'list_dir' || call.name === 'upload_file'
@@ -2389,7 +2383,7 @@ class AiManager {
             const output = abort.signal.aborted ? '未执行：用户已停止本轮。' : '未执行：同批前置操作未成功完成。';
             const step = { name: call.name, command: displayCommand, state: 'stopped', exitCode: null, ms: 0, output };
             if (!quiet) this.emitTurn(conv, { type: 'tool', ...step, callId: call.id });
-            return { call, outcome: { text: output }, steps: quiet ? [] : [{ role: 'step', ...step }] };
+            return { call, outcome: { text: output, canceled: true }, steps: quiet ? [] : [{ role: 'step', ...step }] };
           }
           // 「执行中」必须在审批通过、命令真的要跑时才报，否则面板里执行行会排在审批行前面，
           // 而且等待用户点击的时间会被算进命令耗时。
@@ -2423,7 +2417,10 @@ class AiManager {
                 sessionId, round, callId: call.id, name: call.name, finish: result.finishReason, reason: call.argumentError,
               });
             }
-            outcome = await tools.invoke(call, markRunning, batch);
+            outcome = rejection ? {
+              channel: 'error', failed: true, code: rejection.code,
+              text: redactToolOutput(rejection.text),
+            } : await tools.invoke(call, markRunning, batch);
           } catch (error) {
             outcome = { channel: 'error', text: '工具执行失败：' + redactToolOutput(error.message || error) };
             this.log && this.log.error('ai', 'ai tool call failed', { sessionId, name: call.name, code: error.code, message: error.message });
@@ -2479,34 +2476,37 @@ class AiManager {
           }
           return { call, outcome, steps };
         };
-        const settled = [];
-        if (canRunTogether(result.toolCalls)) {
-          settled.push(...await Promise.all(result.toolCalls.map(executeCall)));
-        } else {
-          const independentWrites = result.toolCalls.every((call) => FILE_WRITE_TOOLS.has(call.name))
-            && distinctDestinations(result.toolCalls, 'file_path');
-          for (const call of result.toolCalls) {
-            const item = await executeCall(call);
-            settled.push(item);
-            const outcome = item.outcome;
-            if (outcome && stepState(outcome, outcome.exitCode) !== 'done'
-                && !(independentWrites && LOCAL_FILE_WRITE_REJECTIONS.has(outcome.code))) {
+        const parallel = canRunTogether(result.toolCalls);
+        const independentWrites = result.toolCalls.every((call) => FILE_WRITE_TOOLS.has(call.name))
+          && distinctDestinations(result.toolCalls, 'file_path');
+        return {
+          response: result,
+          parallel,
+          prepare: () => {
+            if (result.text) this._record(conv, { role: 'ai', text: result.text });
+          },
+          execute: async (call, rejection) => {
+            const { outcome, steps } = await executeCall(call, rejection);
+            const state = stepState(outcome, outcome.exitCode);
+            if (!parallel && state !== 'done' && !(independentWrites && LOCAL_FILE_WRITE_REJECTIONS.has(outcome.code))) {
               batch.halted = true;
             }
-          }
-        }
-        // 实时事件各自收尾，持久化记录与模型工具回包仍按原始调用顺序。
-        for (const item of settled) {
-          const { call } = item;
-          for (const step of item.steps) this._record(conv, step);
-          const { code, text } = item.outcome;
-          const output = String(text || '(no output)');
-          conv.messages.push({
-            role: 'tool', tool_call_id: call.id,
-            content: code && !output.startsWith(code) ? code + '：' + output : output,
-          });
-        }
-      }
+            const { code, text } = outcome;
+            const output = String(text || '(no output)');
+            return { call, steps, failed: state !== 'done' && state !== 'background',
+              text: code && !output.startsWith(code) ? code + '：' + output : output };
+          },
+          record: (results) => {
+            const messages = [assistantMessage];
+            for (const { call, steps, text, failed } of results) {
+              for (const step of steps) this._record(conv, step);
+              messages.push({ role: 'tool', tool_call_id: call.id, content: redactToolOutput(text), isError: failed });
+            }
+            context.appendToolBatch(messages, archiveToolMessages(messages), model);
+          },
+        };
+      };
+      await runAgentTurns({ model, definitions: tools.definitions, signal: abort.signal, maxTurns: settings.maxTurns, request });
       // 跑满回合上限不是错误，但必须让用户知道这一轮没做完，否则表现为「话说一半就停了」
       const stopped = abort.signal.aborted;
       const hitLimit = !finished && !stopped;
@@ -2539,11 +2539,9 @@ class AiManager {
       const message = canceled ? 'stopped by user' : error.message;
       if (code === 'AI_VISION') {
         // 这条消息没被模型消费过，留在上下文里会让后续每轮都带着同样的图片继续报错
-        const at = conv.messages.indexOf(userMessage);
-        if (at >= 0) conv.messages.splice(at, 1);
+        context.removeUser(userId);
         this.log && this.log.error('ai', 'ai vision unsupported', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
       }
-      this._repairHistory(conv);
       if (!canceled) this.log && this.log.error('ai', 'ai turn failed', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
       else this.log && this.log.info('ai', 'ai turn canceled', { sessionId, host: hostLabel, ms: Date.now() - started });
       this.emitTurn(conv, { type: 'done', error: { code, message }, ms: closeTurn(canceled ? undefined : code), recordId: conv.recordId });
@@ -2558,9 +2556,9 @@ class AiManager {
       // 这轮结束就关会掐断另一个会话正在进行的传输。改由 aiTransfer 的空闲计时回收，
       // SSH 连接断开时它自己挂的 close 监听会兜底清理。
       this._rejectApprovals(conv, 'ended');
-      conv.messages = archiveToolMessages(conv.messages);
+      context.discardLive();
       // 收尾这轮又追加了正文与工具回包，圆环要显示的是真正留下来的量
-      if (scope) this.emitContext(conv, this._budget(conv, scope));
+      if (scope) this.emitContext(conv, context.window(scope, true));
       this._archive(conv, conv.title);
       // 正常答完一轮说明当前模型可用：标题还是兜底名就让这个模型顺手起一个，
       // 异步进行不阻塞收尾；失败/被改名/切会话都静默放弃。
@@ -2637,9 +2635,7 @@ class AiManager {
         reason = '';
         try {
           result = await streamChat({
-            baseUrl: model.baseUrl,
-            apiKey: model.apiKey,
-            model: model.model,
+            ...model,
             messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
             // 思考型模型（如本地 Ollama 上的 qwen3.5）先把额度花在 reasoning 上，1024 往往只够思考
             // 就被砍成空回复；这里只是上限，翻译/释义的正常输出远用不满。

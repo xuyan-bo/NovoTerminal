@@ -340,6 +340,9 @@ const mockBridge = new Proxy({
       async aiCancel() {
         return { ok: true, running: false };
       },
+      async aiCompact() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
+      },
       async aiOneShot() {
         return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
       },

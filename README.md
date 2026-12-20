@@ -124,7 +124,8 @@ Linux 共享桌面。
 
 - 支持双语切换，主题切换，字体切换，等个性化设置
 - 备份导出与导入，迁移无忧
-- AI 助手配置，兼容 OpenAI 标准协议供应商，Ollama 等本地模型同样支持
+- AI 助手由 Pi 驱动，支持 OpenAI Chat Completions 和 Anthropic Messages 兼容服务，也支持 Ollama 等本地模型
+- Pi 管理模型消息窗口、自动与手动压缩及会话恢复，聊天记录包含完整的可回看内容
 
 <div align="center">
   <img src="screenshots/settings-1.png" alt="通用设置" width="32%" />
@@ -138,7 +139,7 @@ Linux 共享桌面。
 
 | 项目 | 要求 |
 | --- | --- |
-| Node.js | 22.12 及以上（Electron 45 / Vite 8） |
+| Node.js | 22.19 或更高的 22.x 版本，或 24 及以上 |
 | 包管理 | npm（随 Node.js 发行） |
 | 操作系统 | Windows 10 及以上、macOS 13 及以上、主流 Linux 发行版；x64 与 arm64 |
 | macOS 额外 | Xcode Command Line Tools（编译系统身份认证组件） |
@@ -299,7 +300,7 @@ Every operation is recorded, and log data is scrubbed — passwords and credenti
 
 - Bilingual UI, theme and font switching, and other personalisation
 - Backup export and import, so migrating is easy
-- AI assistant configuration, compatible with OpenAI-standard providers; local models such as Ollama are supported too
+- Pi-powered AI assistant with OpenAI Chat Completions and Anthropic Messages compatibility, including local providers such as Ollama
 
 <div align="center">
   <img src="screenshots/settings-1.png" alt="General settings" width="32%" />
@@ -313,7 +314,7 @@ Every operation is recorded, and log data is scrubbed — passwords and credenti
 
 | Item | Requirement |
 | --- | --- |
-| Node.js | 22.12 or newer (Electron 45 / Vite 8) |
+| Node.js | 22.19 or later in the 22.x line, or 24 and above |
 | Package manager | npm (ships with Node.js) |
 | OS | Windows 10+, macOS 13+, mainstream Linux distros; x64 and arm64 |
 | macOS extra | Xcode Command Line Tools (builds the system authentication helper) |

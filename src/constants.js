@@ -591,6 +591,8 @@ export const AI_PERMISSIONS = [
   { id: 'full', icon: 'Warning' },
 ];
 
+export const AI_THINKING_LEVELS = ['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
 export const AI_DEFAULTS = {
   enabled: true,
   permission: 'auto',
@@ -600,6 +602,7 @@ export const AI_DEFAULTS = {
   commandTimeoutSec: 300,
   maxTurns: 80,
   temperature: 0.2,
+  compaction: { enabled: true, reservePercent: 15, recentPercent: 35 },
   services: [],
   defaultRef: null,
   // 联网搜索：baseUrl 留空表示跟随服务商默认地址，切换服务商时由界面清空；

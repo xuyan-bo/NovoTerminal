@@ -240,7 +240,7 @@ class AiSessionStore {
     const file = this.fileOf(record.assetId, record.protocol, record.id, dataDir);
     this.assertWritable(file);
     const prev = this._readFile(file);
-    const context = record.context && Array.isArray(record.context.messages) ? normalizeContext(record.context) : null;
+    const context = normalizeContext(record.context);
     // touch=false 表示「内容没变、只换了标题」的写回（AI 自动命名）：沿用原来的 updatedAt，
     // 否则列表排序与未读标记都会被这次纯展示性的写盘搅乱。
     const keepTime = record.touch === false && prev;
@@ -558,7 +558,7 @@ class AiSessionStore {
     delete parsed.modelRef;
     if (ov.permission) parsed.permission = ov.permission;
     if (ov.modelRef) parsed.modelRef = ov.modelRef;
-    parsed.context = !skipContext && parsed.context && Array.isArray(parsed.context.messages) ? normalizeContext(parsed.context) : null;
+    parsed.context = skipContext ? null : normalizeContext(parsed.context);
     return parsed;
   }
 }
@@ -741,14 +741,25 @@ function normalizeContextMessage(m) {
     const callId = str(m.tool_call_id, 60);
     if (!callId) return null;
     out.tool_call_id = callId;
+    if (m.isError === true) out.isError = true;
     return out;
   }
   const calls = Array.isArray(m.tool_calls) ? m.tool_calls.slice(0, CONTEXT_CALLS) : [];
-  const kept = calls.map((c) => ({
-    id: str(c && c.id, 60),
-    type: 'function',
-    function: { name: str(c && c.function && c.function.name, 60), arguments: str(c && c.function && c.function.arguments, CONTEXT_ARGS_CHARS) },
-  })).filter((c) => c.id && c.function.name);
+  const kept = [];
+  for (const call of calls) {
+    const id = str(call?.id, 60);
+    const name = str(call?.function?.name, 60);
+    const args = str(call?.function?.arguments, CONTEXT_ARGS_CHARS) || '{}';
+    if (!id || !name) continue;
+    try {
+      const parsed = JSON.parse(args);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        kept.push({ id, type: 'function', function: { name, arguments: args } });
+      }
+    } catch {
+      continue;
+    }
+  }
   if (kept.length) out.tool_calls = kept;
   return out;
 }
@@ -758,15 +769,19 @@ function normalizeContextMessage(m) {
  * 回包找不到对应调用 id 的 tool 也一并剔掉，否则恢复出来的序列会被服务端拒。
  */
 function normalizeContext(ctx) {
+  if (!ctx || typeof ctx !== 'object') return null;
+  const stats = {
+    window: Number.isFinite(ctx.window) ? ctx.window : 0,
+    used: Number.isFinite(ctx.used) ? ctx.used : 0,
+  };
+  if (Array.isArray(ctx.pi) && ctx.pi[0]?.type === 'session') return { ...stats, pi: ctx.pi };
+  if (!Array.isArray(ctx.messages)) return null;
   const messages = (ctx.messages || []).map(normalizeContextMessage).filter(Boolean);
   while (messages.length && messages[0].role === 'tool') messages.shift();
   const called = new Set();
   for (const m of messages) for (const c of m.tool_calls || []) called.add(c.id);
-  const ratio = Number(ctx.ratio);
   return {
-    window: Number.isFinite(ctx.window) ? ctx.window : 0,
-    used: Number.isFinite(ctx.used) ? ctx.used : 0,
-    ratio: ratio >= 0.4 && ratio <= 3 ? ratio : 1,
+    ...stats,
     messages: messages.filter((m) => m.role !== 'tool' || called.has(m.tool_call_id)),
   };
 }

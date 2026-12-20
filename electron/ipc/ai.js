@@ -15,7 +15,7 @@ const {
   removeMany: removeAiAttachments,
 } = require('@/electron/ai/aiAttachments');
 const { testConnection, listModels } = require('@/electron/ai/aiClient');
-const { normalize: normalizeAi } = require('@/electron/ai/aiSettings');
+const { normalize: normalizeAi, normalizeApiType } = require('@/electron/ai/aiSettings');
 const { searchWeb } = require('@/electron/ai/webSearch');
 
 module.exports = function registerAiIpc(ctx) {
@@ -84,6 +84,10 @@ module.exports = function registerAiIpc(ctx) {
   handle('ai:cancel', (sender, req) => {
     ownAi(sender, req && req.sessionId);
     return aiAssistant.cancel(req.sessionId, req.convId);
+  }, true);
+  handle('ai:compact', (sender, req) => {
+    ownAi(sender, req && req.sessionId);
+    return aiAssistant.compact(req);
   }, true);
   /** 选区翻译/释义：一次性调用，不挂 SSH 会话；事件按发起窗口的 webContents.id 定向回传。 */
   handle('ai:one-shot', (sender, req) => aiAssistant.oneShot({ ...(req || {}), ownerId: sender.id }), true);
@@ -166,7 +170,7 @@ module.exports = function registerAiIpc(ctx) {
     const model = typeof (req && req.model) === 'string' ? req.model.slice(0, 120) : '';
     // 模型行的测试连接要求真实打到该模型，不走 /models 捷径
     const requireModel = !!(req && req.requireModel) && !!model;
-    return { baseUrl, apiKey, model, requireModel };
+    return { baseUrl, apiKey, model, requireModel, apiType: normalizeApiType(req?.apiType) };
   }
   /** 日志只留协议+主机+端口+路径：有人把凭证写进 URL（userinfo 或 query）时不能跟着进日志文件。 */
   function safeBaseUrl(baseUrl) {

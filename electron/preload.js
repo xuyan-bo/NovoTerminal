@@ -187,6 +187,7 @@ const api = {
   aiRewrite: (req) => ipcRenderer.invoke('ai:rewrite', req),
   aiApprove: (req) => ipcRenderer.invoke('ai:approve', req),
   aiCancel: (req) => ipcRenderer.invoke('ai:cancel', req),
+  aiCompact: (req) => ipcRenderer.invoke('ai:compact', req),
   aiOneShot: (req) => ipcRenderer.invoke('ai:one-shot', req),
   aiOneShotCancel: (req) => ipcRenderer.invoke('ai:one-shot-cancel', req),
   aiArchiveSession: (req) => ipcRenderer.invoke('ai:session-archive', req),

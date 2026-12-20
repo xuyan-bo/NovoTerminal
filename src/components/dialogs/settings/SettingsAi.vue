@@ -27,6 +27,28 @@
     <el-input-number v-model="ai.maxTurns" :min="AI_LIMITS.maxTurns[0]" :max="AI_LIMITS.maxTurns[1]" controls-position="right" />
   </el-form-item>
 
+  <el-form-item :label="$t('settings.ai.compaction')">
+    <el-switch v-model="ai.compaction.enabled" />
+  </el-form-item>
+  <el-form-item v-if="ai.compaction.enabled">
+    <template #label>
+      {{ $t('settings.ai.compactReserve') }}
+      <el-tooltip :content="$t('settings.ai.compactReserveTip')" placement="top">
+        <el-icon tabindex="0"><InfoFilled /></el-icon>
+      </el-tooltip>
+    </template>
+    <el-input-number v-model="ai.compaction.reservePercent" :min="5" :max="50" :precision="0" controls-position="right" />
+  </el-form-item>
+  <el-form-item>
+    <template #label>
+      {{ $t('settings.ai.compactRecent') }}
+      <el-tooltip :content="$t('settings.ai.compactRecentTip')" placement="top">
+        <el-icon tabindex="0"><InfoFilled /></el-icon>
+      </el-tooltip>
+    </template>
+    <el-input-number v-model="ai.compaction.recentPercent" :min="5" :max="70" :precision="0" controls-position="right" />
+  </el-form-item>
+
   <el-form-item>
     <template #label>
       {{ $t('settings.ai.services') }}
@@ -65,11 +87,17 @@
             />
           </span>
         </div>
-        <div class="svc-grid">
+        <div class="svc-grid svc-grid-provider">
+          <label class="svc-field">
+            <span>{{ $t('settings.ai.apiType') }}</span>
+            <el-select v-model="svc.apiType" @change="svc._bad = false">
+              <el-option label="OpenAI Chat Completions" value="openai-completions" />
+              <el-option label="Anthropic Messages" value="anthropic-messages" />
+            </el-select>
+          </label>
           <label class="svc-field">
             <span>{{ $t('settings.ai.baseUrl') }}</span>
-            <el-input v-model="svc.baseUrl" class="mono" maxlength="300" placeholder="https://api.example.com/v1" @input="svc._bad = false" />
-            <span v-if="isInsecureUrl(svc.baseUrl)" class="svc-warn">{{ $t('settings.ai.baseUrlInsecure') }}</span>
+            <el-input v-model="svc.baseUrl" class="mono" maxlength="300" :placeholder="svc.apiType === 'anthropic-messages' ? 'https://api.anthropic.com' : 'https://api.example.com/v1'" @input="svc._bad = false" />
           </label>
           <label class="svc-field">
             <span>{{ $t('settings.ai.apiKey') }}</span>
@@ -363,29 +391,9 @@
       {{ $t('settings.ai.reasonTitle') }}
       <el-tooltip :content="$t('settings.ai.reasonTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
     </div>
-    <div class="mdlg-reason">
-      <label class="mdlg-reason-param">
-        <span>{{ $t('settings.ai.reasonParam') }}</span>
-        <el-input v-model="modelDlg.reasoning.param" class="mono" maxlength="120" placeholder="reasoning_effort" />
-      </label>
-      <label class="mdlg-reason-param">
-        <span>{{ $t('settings.ai.reasonValues') }}</span>
-        <div class="mdlg-tags">
-          <el-tag
-            v-for="(v, i) in modelDlg.reasoning.values"
-            :key="i + '-' + v"
-            closable
-            @close="modelDlg.reasoning.values.splice(i, 1)"
-          >{{ v }}</el-tag>
-          <el-input
-            v-model="reasonDraft"
-            maxlength="60"
-            :placeholder="$t('settings.ai.reasonValuePlaceholder')"
-            @keyup.enter="addReasonValue"
-          />
-        </div>
-      </label>
-    </div>
+    <el-select v-model="modelDlg.thinkingLevel" class="mdlg-select" :aria-label="$t('settings.ai.reasonTitle')">
+      <el-option v-for="level in thinkingLevels" :key="level" :value="level" :label="$t('settings.ai.thinking.' + level)" />
+    </el-select>
 
     <template #footer>
       <el-button @click="modelDlg.visible = false">{{ $t('settings.cancel') }}</el-button>
@@ -401,6 +409,7 @@ import { t } from '@/src/i18n';
 import {
   AI_PERMISSIONS,
   AI_DEFAULTS,
+  AI_THINKING_LEVELS,
   AI_LIMITS,
   AI_SEARCH_PROVIDERS,
   AI_SEARCH_LIMITS,
@@ -462,7 +471,7 @@ function newModel(id) {
     contextTokens: presetContextK(id) * K_UNIT,
     outputTokens: 0,
     supportImages: true,
-    reasoning: { param: '', values: [] },
+    thinkingLevel: 'default',
   };
 }
 
@@ -474,15 +483,12 @@ function cleanModel(m) {
     contextTokens: toTokens(contextK(m.contextTokens, m.id), m.id),
     outputTokens: clampOutputTokens(m.outputTokens),
     supportImages: m.supportImages !== false,
-    reasoning: {
-      param: String((m.reasoning && m.reasoning.param) || '').trim(),
-      values: ((m.reasoning && m.reasoning.values) || []).map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
-    },
+    thinkingLevel: AI_THINKING_LEVELS.includes(m.thinkingLevel) ? m.thinkingLevel : 'default',
   };
 }
 
 function cleanService(svc) {
-  return { id: svc.id, name: String(svc.name || '').trim(), baseUrl: String(svc.baseUrl || '').trim(), apiKey: String(svc.apiKey || ''), models: (svc.models || []).map(cleanModel) };
+  return { id: svc.id, name: String(svc.name || '').trim(), apiType: svc.apiType === 'anthropic-messages' ? svc.apiType : 'openai-completions', baseUrl: String(svc.baseUrl || '').trim(), apiKey: String(svc.apiKey || ''), models: (svc.models || []).map(cleanModel) };
 }
 
 /** 手输的模型 ID：非空、不含空白、长度受主进程 normalize 的 120 上限约束。 */
@@ -511,7 +517,7 @@ const emptyModelDlg = () => ({
   contextK: 0,
   outputK: 0,
   supportImages: true,
-  reasoning: { param: '', values: [] },
+  thinkingLevel: 'default',
 });
 
 const emptyPicker = () => ({ visible: false, service: null, loading: false, error: '', filter: '', rows: [] });
@@ -534,8 +540,7 @@ export default {
       rulesSeed: [],
       /** 编辑模型弹框：svcId/modelId 定位目标行，其余是可编辑的别名与高级配置副本。 */
       modelDlg: emptyModelDlg(),
-      /** 思考模式可选值的待输入草稿。 */
-      reasonDraft: '',
+      thinkingLevels: AI_THINKING_LEVELS,
       /** 模型行拖动排序：svcId + from 标记被拖行，to 是插入位置（0 ~ length），-1 表示未在拖。 */
       modelDrag: { svcId: '', from: -1, to: -1 },
       picker: emptyPicker(),
@@ -546,7 +551,7 @@ export default {
       /** 服务商删除按钮的虚拟触发节点（按服务 id 存放按钮 DOM） */
       svcDelTipRefs: shallowReactive({}),
       searchTesting: false,
-      ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
+      ai: { ...AI_DEFAULTS, compaction: { ...AI_DEFAULTS.compaction }, services: [], defaultRef: null },
     };
   },
   computed: {
@@ -616,6 +621,7 @@ export default {
       this.ai = {
         ...AI_DEFAULTS,
         ...ai,
+        compaction: { ...AI_DEFAULTS.compaction, ...ai.compaction },
         permission: AI_PERMISSIONS.some((p) => p.id === ai.permission) ? ai.permission : AI_DEFAULTS.permission,
         // 规则在弹窗里维护草稿，主进程保存时会再归一化一次；这里只筛掉读不懂的条目
         permissionRules: (Array.isArray(ai.permissionRules) ? ai.permissionRules : [])
@@ -676,7 +682,7 @@ export default {
     },
     addService() {
       const id = 'svc-' + crypto.randomUUID();
-      this.ai.services = [...this.ai.services, { id, name: '', baseUrl: '', apiKey: '', models: [] }];
+      this.ai.services = [...this.ai.services, { id, name: '', apiType: 'openai-completions', baseUrl: '', apiKey: '', models: [] }];
       this.draft[id] = newModelDraft();
       this.newSvcIds.add(id);
     },
@@ -835,22 +841,8 @@ export default {
         contextK: contextK(model.contextTokens, model.id),
         outputK: outputK(model.outputTokens),
         supportImages: model.supportImages !== false,
-        reasoning: {
-          param: String((model.reasoning && model.reasoning.param) || ''),
-          values: ((model.reasoning && model.reasoning.values) || []).slice(),
-        },
+        thinkingLevel: model.thinkingLevel || 'default',
       };
-      this.reasonDraft = '';
-    },
-    addReasonValue() {
-      const v = String(this.reasonDraft || '').trim();
-      if (!v) return;
-      if (this.modelDlg.reasoning.values.includes(v)) {
-        this.$message.warning(t('settings.ai.reasonValueExists'));
-        return;
-      }
-      this.modelDlg.reasoning.values.push(v);
-      this.reasonDraft = '';
     },
     /** 下拉选「默认」（0）时按模型 ID 预置窗口 / 输出留空自适应；别名留空回落模型 ID。 */
     saveModelEdit() {
@@ -865,10 +857,7 @@ export default {
       model.contextTokens = toTokens(dlg.contextK, model.id);
       model.outputTokens = dlg.outputK > 0 ? dlg.outputK * K_UNIT : 0;
       model.supportImages = !!dlg.supportImages;
-      model.reasoning = {
-        param: String(dlg.reasoning.param || '').trim(),
-        values: dlg.reasoning.values.map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
-      };
+      model.thinkingLevel = dlg.thinkingLevel;
       dlg.visible = false;
     },
     /** 模型行的测试连接：跳过 /models 捷径，用该模型真实补全一次才算数。 */
@@ -884,7 +873,7 @@ export default {
       }
       model.testing = true;
       try {
-        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiKey: svc.apiKey, model: model.id, requireModel: true }));
+        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiType: svc.apiType, apiKey: svc.apiKey, model: model.id, requireModel: true }));
         this.$message.success(t('settings.ai.testOk', { ms: r.ms }));
       } catch (e) {
         this.$message.error(this.aiErrorText(e));
@@ -968,7 +957,7 @@ export default {
       this.picker = { visible: true, service: svc, loading: true, error: '', filter: '', rows: [] };
       const picker = this.picker;
       try {
-        const r = unwrap(await api.aiModels({ baseUrl: svc.baseUrl, apiKey: svc.apiKey }));
+        const r = unwrap(await api.aiModels({ baseUrl: svc.baseUrl, apiType: svc.apiType, apiKey: svc.apiKey }));
         // 网关回什么 ID 都有可能：含空格或超长的 ID 主进程收不下，别让用户勾一个存不进去的
         if (this.picker !== picker || !picker.visible) return;
         picker.rows = (r.models || [])
@@ -1006,7 +995,7 @@ export default {
       }
       svc.testing = true;
       try {
-        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiKey: svc.apiKey, model: svc.models[0] ? svc.models[0].id : '' }));
+        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiType: svc.apiType, apiKey: svc.apiKey, model: svc.models[0] ? svc.models[0].id : '' }));
         this.$message.success(t('settings.ai.testOk', { ms: r.ms }));
       } catch (e) {
         this.$message.error(this.aiErrorText(e));
@@ -1035,6 +1024,7 @@ export default {
         commandTimeoutSec: Number(this.ai.commandTimeoutSec) || AI_DEFAULTS.commandTimeoutSec,
         maxTurns: Number(this.ai.maxTurns) || AI_DEFAULTS.maxTurns,
         temperature: Number.isFinite(temp) ? temp : AI_DEFAULTS.temperature,
+        compaction: { ...this.ai.compaction },
         services,
         defaultRef: refOk ? { serviceId: ref.serviceId, modelId: ref.modelId } : null,
         search: {
@@ -1077,14 +1067,9 @@ export default {
         : t('settings.ai.baseUrlMissing', { name: t('settings.ai.serviceUnnamed') }));
       return false;
     },
-    /** 明文 HTTP 不拦（内网网关确实这么部署），但要提醒 Key 和命令内容会被窃听。 */
-    isInsecureUrl(url) {
-      return /^http:\/\//i.test(String(url || '').trim());
-    },
     /** 清掉本次留下的临时状态：这些都是「点了但没保存」的东西，重开弹窗时不能带进来。 */
     reset() {
       this.rulesOpen = false;
-      this.reasonDraft = '';
       this.modelDrag = { svcId: '', from: -1, to: -1 };
       this.searchKey = { visible: false, checking: false };
       this.searchTesting = false;
@@ -1174,9 +1159,9 @@ export default {
   --el-button-hover-link-text-color: var(--el-color-primary-light-3);
 }
 .svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.svc-grid-provider { grid-template-columns: minmax(150px, 1fr) 1.4fr 1.4fr; }
 .svc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .svc-field > span { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
-.svc-warn { color: var(--warning); }
 .svc-models { margin-top: 10px; padding-top: 8px; border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent); }
 .svc-models-head { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); margin-bottom: 2px; }
 .svc-models-head .el-button.head-plus { padding: 0; height: 18px; font-size: calc(13px * var(--fs-scale)); color: var(--accent); }
@@ -1291,12 +1276,6 @@ export default {
 /* 通用 radio-group 是竖排且 margin-right:0，这里提高特异性让两项横排并留出间距 */
 .el-radio-group.mdlg-radio-row { display: inline-flex; flex-direction: row; align-items: center; gap: 24px; }
 .el-radio-group.mdlg-radio-row .el-radio { margin-right: 0; }
-.mdlg-reason { display: flex; flex-direction: column; gap: 8px; }
-.mdlg-reason-param { display: flex; align-items: center; gap: 10px; }
-.mdlg-reason-param > span { flex: none; width: 72px; font-size: calc(12px * var(--fs-scale)); color: var(--text-2); }
-.mdlg-reason-param .el-input { flex: 1; min-width: 0; }
-.mdlg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; }
-.mdlg-tags .el-input { flex: 1; min-width: 150px; }
 .svc-key-reveal {
   display: inline-flex;
   align-items: center;

@@ -3,13 +3,19 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { compileFunction } from 'node:vm';
 
 const require = createRequire(import.meta.url);
+
+const mockToolDefinitions = (...names) => names.map((name) => ({
+  type: 'function',
+  function: { name, description: name, parameters: { type: 'object', additionalProperties: true } },
+}));
 const { AiManager } = require('@/electron/ai/aiManager');
 const { AiSessionStore } = require('@/electron/ai/sessionStore');
 const { stageTexts } = require('@/electron/ai/aiAttachments');
-const { budget, splitForDigest, trimToFit } = require('@/electron/ai/aiContext');
+const { AiContext, compactionSettings } = require('@/electron/ai/aiContext');
 const { normalize } = require('@/electron/ai/aiSettings');
 
 it.each([true, false])('AI 回合跟随原库身份归档（是否切到另一库 %s）', async (switching) => {
@@ -145,7 +151,7 @@ it('同一回合回传完整文件调用，归档只保留操作结果', async (
     if (id === '@/electron/ai/aiClient') return { streamChat };
     if (id === '@/electron/ai/aiTools') return {
       ...localRequire(id),
-      createTools: () => ({ definitions: [], invoke: async () => ({ text: 'written', exitCode: 0 }) }),
+      createTools: () => ({ definitions: mockToolDefinitions('write_file'), invoke: async () => ({ text: 'written', exitCode: 0 }) }),
     };
     return localRequire(id);
   }, mod);
@@ -161,12 +167,14 @@ it('同一回合回传完整文件调用，归档只保留操作结果', async (
     },
   });
   expect(await mgr.turn({ sessionId: 'ai-workspace', text: 'Write the fixture', title: 'test' })).toEqual({ ok: true });
-  const replay = streamChat.mock.calls[1][0].messages.find((m) => m.tool_calls);
-  expect(JSON.parse(replay.tool_calls[0].function.arguments)).toEqual({ file_path: '/tmp/note', content: body });
+  const replay = streamChat.mock.calls[1][0].piMessages.find((m) => m.role === 'assistant');
+  expect(replay.content[0]).toMatchObject({ type: 'toolCall', arguments: { file_path: '/tmp/note', content: body } });
   expect(JSON.stringify(write.mock.calls)).not.toContain('FIXTURE_PAYLOAD');
-  const archived = write.mock.calls.at(-1)[0].context.messages;
-  expect(archived.some((m) => m.tool_calls)).toBe(false);
-  expect(archived).toContainEqual({ role: 'assistant', content: 'write_file 历史结果：written' });
+  const archived = write.mock.calls.at(-1)[0].context.pi.filter((entry) => entry.type === 'message').map((entry) => entry.message);
+  expect(archived.flatMap((m) => m.content).some((part) => part.type === 'toolCall')).toBe(false);
+  expect(archived).toContainEqual(expect.objectContaining({
+    role: 'assistant', content: [{ type: 'text', text: 'write_file 历史结果：written' }],
+  }));
 });
 
 it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行后续项（同路径 %s）', async (samePath) => {
@@ -184,7 +192,7 @@ it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行�
     : { text: 'written', exitCode: 0 });
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
     if (id === '@/electron/ai/aiClient') return { streamChat };
-    if (id === '@/electron/ai/aiTools') return { ...localRequire(id), createTools: () => ({ definitions: [], invoke }) };
+    if (id === '@/electron/ai/aiTools') return { ...localRequire(id), createTools: () => ({ definitions: mockToolDefinitions('write_file'), invoke }) };
     return localRequire(id);
   }, mod);
   const write = vi.fn(() => ({ id: 'fixture', title: 'test' }));
@@ -205,7 +213,12 @@ it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行�
   if (samePath) expect(steps[2].output).toContain('未执行');
 });
 
-describe('AI 上下文压缩', () => {
+describe('Pi 会话上下文', () => {
+  it('按所选窗口把两个百分比转换为 Pi 的 token 配置', () => {
+    expect(compactionSettings(100000, { enabled: false, reservePercent: 20, recentPercent: 30 }))
+      .toEqual({ enabled: false, reserveTokens: 20000, keepRecentTokens: 30000 });
+  });
+
   it('默认窗口与前端一致，保留已配置的窗口和已知模型的预设', async () => {
     const { AI_CONTEXT_DEFAULT_K, AI_CONTEXT_PRESETS } = await import('@/src/constants.js');
     const models = [
@@ -215,93 +228,154 @@ describe('AI 上下文压缩', () => {
     ];
     const normalized = normalize({ services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1', models }] });
     expect(AI_CONTEXT_DEFAULT_K).toBe(256);
-    expect(budget({}).window).toBe(256000);
     expect(normalized.services[0].models.map((m) => m.contextTokens)).toEqual([
       256000, 256000, 128000, 320000, ...AI_CONTEXT_PRESETS.map(([, k]) => k * 1000),
     ]);
   });
 
-  it('摘要原文达到上限时保留尚未覆盖的消息，并跳过系统提示词', () => {
-    const system = { role: 'system', content: 'SYSTEM_ONLY' };
-    const history = Array.from({ length: 38 }, (_, i) => ({
-      role: i % 2 ? 'assistant' : 'user', content: 'message-' + i + ' ' + 'x'.repeat(1400),
-    }));
-    const question = { role: 'user', content: 'CURRENT_QUESTION' };
-    const split = splitForDigest([system, ...history, question], 0, 1);
-    expect(split.ok).toBe(true);
-    expect(split.prefix).toEqual([system]);
-    expect(split.source).not.toContain(system.content);
-    expect(split.source).not.toContain(question.content);
-    expect(split.source.length).toBeLessThanOrEqual(24000);
-    expect(split.tail[0]).toBe(history[split.head.length]);
-    expect(split.head.length).toBeLessThan(history.length);
-    expect(split.source).toContain('message-' + (split.head.length - 1) + ' ');
-  });
-
-  it('裁剪保留系统提示词、当前问题和最近一组完整工具调用', () => {
-    const system = { role: 'system', content: 'SYSTEM_ONLY' };
-    const question = { role: 'user', content: 'CURRENT_QUESTION' };
-    const toolRound = (id) => [
-      { role: 'assistant', content: '', tool_calls: [{ id, function: { name: 'lookup', arguments: '{}' } }] },
-      { role: 'tool', content: 'x'.repeat(4000), tool_call_id: id },
+  it('关闭自动压缩时由 Pi 选择请求窗口，原生会话条目完整保留', async () => {
+    const model = { baseUrl: 'http://127.0.0.1:1/v1', model: 'm', contextTokens: 7000 };
+    const context = await AiContext.open();
+    context.append({ role: 'user', content: 'OLD ' + 'x'.repeat(26000) }, model, 'u-old');
+    context.append({ role: 'assistant', content: 'old reply' }, model);
+    context.append({ role: 'user', content: 'CURRENT' }, model, 'u-current');
+    const batch = [
+      { role: 'assistant', tool_calls: [{ id: 'call', function: { name: 'lookup', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'call', content: 'found' },
     ];
-    const newest = toolRound('new');
-    const trimmed = trimToFit([
-      system, { role: 'user', content: 'OLD_QUESTION' }, question, ...toolRound('old'), ...newest,
-    ], 1100, 1);
-    expect(trimmed.messages).toEqual([system, question, ...newest]);
+    context.appendToolBatch(batch, batch, model);
+    const state = context.window({
+      model, maxTokens: 1024, system: 'SYSTEM',
+      settings: { compaction: { enabled: false, reservePercent: 15, recentPercent: 35 } },
+    }, true);
+    expect(state).toMatchObject({ overflow: false, shouldCompact: false, omitted: 1 });
+    expect(state.messages.slice(-3).map((message) => message.role)).toEqual(['user', 'assistant', 'toolResult']);
+    expect(state.messages.at(-3).content).toBe('CURRENT');
+    expect(state.messages.at(-1)).toMatchObject({ toolCallId: 'call', toolName: 'lookup' });
+    expect(context.snapshot().filter((entry) => entry.type === 'message')).toHaveLength(5);
   });
 
-  it.each(['stop', 'length', 'error'])('正式请求原样携带系统提示词（压缩结果 %s）', async (finishReason) => {
+  it('输入能放进窗口时，过高的输出上限只在当轮降低', async () => {
     const filename = require.resolve('@/electron/ai/aiManager');
     const localRequire = createRequire(filename);
     const mod = { exports: {} };
-    const client = {
-      completeOnce: vi.fn(async () => {
-        if (finishReason === 'error') throw new Error('fixture unavailable');
-        return { text: 'Condensed history', finishReason };
-      }),
-      streamChat: vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' })),
-    };
+    const streamChat = vi.fn(async () => ({ text: 'Reply', toolCalls: [], finishReason: 'stop' }));
     compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-      (id) => id === '@/electron/ai/aiClient' ? client : localRequire(id), mod,
+      (id) => id === '@/electron/ai/aiClient' ? { streamChat } : localRequire(id), mod,
     );
-    const mgr = new mod.exports.AiManager({
-      ssh: { execTarget: () => null },
-      store: {
-        dataDir: () => path.join(process.cwd(), 'tmp'),
-        getSettings: () => ({
-          ai: { enabled: true, services: [{
-            id: 'svc', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1',
-            models: [{ id: 'fixture', contextTokens: 64000 }],
-          }] },
-        }),
-      },
-    });
-    const systemPrompt = vi.spyOn(mgr, 'systemPrompt');
+    const store = { dataDir: () => process.cwd(), getSettings: () => ({ ai: {
+      compaction: { enabled: false },
+      services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture',
+        models: [{ id: 'm', contextTokens: 64000, outputTokens: 63000 }] }],
+    } }) };
+    const manager = new mod.exports.AiManager({ store, ssh: { execTarget: () => null } });
     const sessionId = 'ai-workspace';
-    const conv = mgr._meta(sessionId);
-    conv.messages = mgr._contextFromRecord({ context: { messages: [
-      { role: 'system', content: '[前情摘要]Legacy digest' },
-      ...Array.from({ length: 26 }, (_, i) => ({
-        role: i % 2 ? 'assistant' : 'user', content: 'history' + i + ' ' + 'x'.repeat(12000),
-      })),
-    ] } });
-    expect(conv.messages[0].role).toBe('assistant');
-
-    await mgr.turn({ sessionId, text: 'CURRENT_QUESTION', title: 'Fixture' });
-
-    expect(client.completeOnce).toHaveBeenCalledTimes(1);
-    expect(client.streamChat).toHaveBeenCalledTimes(1);
-    const messages = client.streamChat.mock.calls[0][0].messages;
-    expect(messages.filter((m) => m.role === 'system')).toEqual([
-      { role: 'system', content: systemPrompt.mock.results[0].value },
-    ]);
-    expect(messages.at(-1)).toEqual({ role: 'user', content: 'CURRENT_QUESTION' });
-    expect(client.completeOnce.mock.calls[0][0].messages[1].content).not.toContain('CURRENT_QUESTION');
-    const digest = finishReason === 'stop' ? '[前情摘要]Condensed history' : '[前情摘要]Legacy digest';
-    expect(messages).toContainEqual({ role: 'assistant', content: digest });
+    const text = 'x'.repeat(8000);
+    await expect(manager.turn({ sessionId, title: 'Fixture', text })).resolves.toEqual({ ok: true });
+    const request = streamChat.mock.calls[0][0];
+    expect(request.maxTokens).toBeLessThan(63000);
+    expect(request.maxTokens).toBeGreaterThanOrEqual(512);
+    expect(request.piMessages.at(-1).content).toBe(text);
+    expect(manager._meta(sessionId).outputCaps).toEqual({});
   });
+
+  it.each(['auto', 'overflow', 'manual', 'cancel'])('真实 Pi 检查点、聊天记录和重开后的消息窗口（%s）', async (mode) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-pi-context-'));
+    const bodies = [];
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const server = http.createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      bodies.push(body);
+      const summary = body.messages.some((message) => /# Conversation|<conversation>/.test(JSON.stringify(message.content)));
+      if (mode === 'overflow' && bodies.length === 1 && !summary) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'context_length_exceeded', message: "This model's maximum context length is 48000 tokens." } }));
+        return;
+      }
+      if (summary && mode === 'cancel') {
+        entered.resolve();
+        await release.promise;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = { id: 'fixture', model: 'm', created: 1, choices: [{
+        index: 0, delta: { role: 'assistant', content: summary ? 'PI_CHECKPOINT' : 'REPLY' }, finish_reason: 'stop',
+      }] };
+      res.end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const store = {
+      dataDir: () => directory,
+      getSettings: () => ({ ai: {
+        enabled: true, compaction: { enabled: ['auto', 'overflow'].includes(mode), reservePercent: 15, recentPercent: 10 },
+        services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', apiKey: 'fixture', models: [{ id: 'm', contextTokens: 64000 }] }],
+      } }),
+    };
+    const sessions = new AiSessionStore({ store });
+    const createManager = () => new AiManager({ ssh: { execTarget: () => null }, sessions, store });
+    const manager = createManager();
+    const sessionId = 'ai-workspace';
+    const conv = manager._meta(sessionId);
+    const archiveId = 'ais-legacy-fixture';
+    const legacy = Array.from({ length: mode === 'overflow' ? 16 : 20 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: 'history-' + i + ' ' + 'x'.repeat(12000),
+    }));
+    sessions.write({
+      id: archiveId, ...conv.meta, title: 'Fixture', context: { messages: legacy },
+      messages: [{ role: 'user', id: 'u-legacy', text: 'OLD_DISPLAY' }, { role: 'ai', text: 'OLD_REPLY' }],
+    });
+    manager.openSession({ sessionId, id: archiveId });
+    try {
+      await expect(manager.turn({ sessionId, text: 'CURRENT_QUESTION', id: 'u-current', title: 'Fixture' })).resolves.toEqual({ ok: true });
+      if (mode === 'overflow') {
+        expect(JSON.stringify(bodies[0].messages)).toContain('CURRENT_QUESTION');
+        expect(JSON.stringify(bodies[1].messages)).toContain('<conversation>');
+      }
+      if (mode === 'manual' || mode === 'cancel') {
+        expect(bodies).toHaveLength(1);
+        const prior = conv.piContext.snapshot();
+        const compacting = manager.compact({ sessionId });
+        if (mode === 'cancel') {
+          await entered.promise;
+          try {
+            await expect(manager.compact({ sessionId })).rejects.toMatchObject({ code: 'AI_BUSY' });
+            manager.cancel(sessionId);
+          } finally {
+            release.resolve();
+          }
+          await expect(compacting).resolves.toEqual({ compacted: false, canceled: true });
+          expect(conv.piContext.snapshot()).toEqual(prior);
+        } else {
+          await expect(compacting).resolves.toEqual({ compacted: true });
+        }
+      }
+      const saved = sessions.read(conv.meta.assetId, conv.meta.protocol, conv.recordId);
+      expect(saved.context.pi.some((entry) => entry.type === 'compaction')).toBe(mode !== 'cancel');
+      expect(saved.context).not.toHaveProperty('messages');
+      expect(saved.messages).toContainEqual(expect.objectContaining({ role: 'user', text: 'OLD_DISPLAY' }));
+      expect(saved.messages.some((entry) => entry.role === 'compress')).toBe(mode !== 'cancel');
+      const restored = createManager();
+      const opened = restored.openSession({ sessionId, id: saved.id });
+      expect(opened.session.messages).toEqual(saved.messages);
+      await expect(restored.turn({ sessionId, text: 'CONTINUATION', title: 'Fixture' })).resolves.toEqual({ ok: true });
+      const actual = bodies.at(-1).messages;
+      expect(actual.filter((message) => message.role === 'system')).toHaveLength(1);
+      expect(actual.at(-1)).toMatchObject({ role: 'user', content: 'CONTINUATION' });
+      expect(JSON.stringify(actual).includes('PI_CHECKPOINT')).toBe(mode !== 'cancel');
+      if (mode !== 'cancel') expect(JSON.stringify(actual)).not.toContain('history-0 ');
+      await expect(restored.rewrite({ sessionId, id: 'u-current' })).resolves.toEqual({ ok: true });
+      const rewound = restored._meta(sessionId);
+      expect(JSON.stringify(rewound.piContext.snapshot())).not.toMatch(/CONTINUATION|CURRENT_QUESTION|PI_CHECKPOINT/);
+      expect(rewound.record.some((entry) => entry.text === 'OLD_DISPLAY')).toBe(true);
+    } finally {
+      release.resolve();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }, 15000);
 });
 
 it('并行上传逐个结束，切回会话能看到最新状态，模型回包保持调用顺序', async () => {
@@ -314,12 +388,12 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
   const calls = ['slow', 'fast'].map((id) => ({
     id, name: 'upload_file', args: { local_path: id + '.rpm', remote_path: '/tmp/' + id + '.rpm' },
   }));
-  const client = { streamChat: async ({ messages }) => {
-    requests.push(messages);
+  const client = { streamChat: async ({ piMessages }) => {
+    requests.push(piMessages);
     return requests.length === 1 ? { text: '', toolCalls: calls } : { text: 'Uploaded.', toolCalls: [] };
   } };
   const tools = { ...require('@/electron/ai/aiTools'), createTools: (ctx) => ({
-    definitions: [],
+    definitions: mockToolDefinitions('upload_file'),
     async invoke(call, start) {
       start();
       ctx.reportProgress({ callId: call.id, done: 1, total: 1 });
@@ -353,12 +427,12 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
     slow.resolve();
     await turn;
   }
-  expect(requests[1].filter(({ role }) => role === 'tool').map(({ tool_call_id }) => tool_call_id)).toEqual(['slow', 'fast']);
+  expect(requests[1].filter(({ role }) => role === 'toolResult').map(({ toolCallId }) => toolCallId)).toEqual(['slow', 'fast']);
   expect(manager.history({ sessionId }).record.filter(({ role }) => role === 'step').map(({ output }) => output))
     .toEqual(['slow uploaded', 'fast uploaded']);
 });
 
-it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', async (failed) => {
+it.each(['success', 'failed', 'denied', 'stopped', 'steer'])('混合批次等待上传并保留审批、停止和插话语义 (%s)', async (state) => {
   const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
   const mod = { exports: {} };
@@ -372,12 +446,16 @@ it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', asy
     .mockResolvedValueOnce({ text: '', toolCalls: calls })
     .mockResolvedValueOnce({ text: 'Done.', toolCalls: [] });
   const toolModule = { ...require('@/electron/ai/aiTools'), createTools: () => ({
-    definitions: [],
+    definitions: mockToolDefinitions('upload_file', 'run_command'),
     async invoke(call) {
       order.push(call.id);
       if (call.id === 'upload') {
         await pending.promise;
-        return { channel: 'file', text: failed ? 'upload failed' : 'uploaded', failed };
+        return {
+          channel: 'file', text: state === 'failed' ? 'upload failed' : 'uploaded',
+          failed: state === 'failed', denied: state === 'denied' ? 'deny' : undefined,
+          canceled: state === 'stopped',
+        };
       }
       return { channel: 'exec', exitCode: 0, text: 'verified' };
     },
@@ -396,13 +474,23 @@ it.each([false, true])('先等待上传，失败时跳过同批验证 (%s)', asy
   const turn = manager.turn({ sessionId: 'ai-workspace', text: 'Upload and verify', title: 'Fixture' });
   try {
     await vi.waitFor(() => expect(order).toEqual(['upload']));
+    if (state === 'stopped') manager.cancel('ai-workspace');
+    if (state === 'steer') expect(manager.steer({ sessionId: 'ai-workspace', text: 'Use read-only verification' }).ok).toBe(true);
   } finally {
     pending.resolve();
     await turn;
   }
-  expect(order).toEqual(failed ? ['upload'] : ['upload', 'verify']);
-  const verification = streamChat.mock.calls[1][0].messages.find((message) => message.tool_call_id === 'verify');
-  expect(verification.content).toContain(failed ? '未执行' : 'verified');
+  const skipped = ['failed', 'denied', 'stopped'].includes(state);
+  expect(order).toEqual(skipped ? ['upload'] : ['upload', 'verify']);
+  if (state === 'stopped') {
+    expect(streamChat).toHaveBeenCalledTimes(1);
+    expect(manager.history({ sessionId: 'ai-workspace' }).record.find((item) => item.state === 'stopped')).toBeDefined();
+    return;
+  }
+  const verification = streamChat.mock.calls[1][0].piMessages.find((message) => message.toolCallId === 'verify');
+  expect(verification.content[0].text).toContain(skipped ? '未执行' : 'verified');
+  expect(verification.isError).toBe(skipped);
+  if (state === 'steer') expect(streamChat.mock.calls[1][0].piMessages.at(-1)).toMatchObject({ role: 'user', content: 'Use read-only verification' });
 });
 
 it('切换完全访问时放行默认规则等待中的文件读取', async () => {
