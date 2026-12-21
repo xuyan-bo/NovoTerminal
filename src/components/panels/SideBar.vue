@@ -135,6 +135,16 @@ export default {
     canDrag() {
       return !this.appliedFilter.trim();
     },
+    searchTree() {
+      return buildAssetTree(this.groups);
+    },
+    credentialsById() {
+      const index = new Map();
+      for (const credential of store.snapshot.credentials || []) {
+        if (!index.has(credential.id)) index.set(credential.id, credential);
+      }
+      return index;
+    },
     treeData() {
       // el-tree 收到新数组引用就会清空 nodesMap 整棵重建，重建后展开状态只来自 default-expanded-keys。
       // refresh() 里对 groups 的去重只保留数组引用，但 snapshot 上的其他字段（credentials）每次都是新引用，
@@ -155,7 +165,7 @@ export default {
         return cache.data;
       }
       const data = filter
-        ? filterTree(buildAssetTree(groups), filter, (asset) => assetDisplayUser(asset, store.snapshot.credentials))
+        ? filterTree(this.searchTree, filter, (asset) => assetDisplayUser(asset, this.credentialsById))
         : buildAssetTree(groups);
       this._treeCache = { rev, groups, filter, creds: filter ? store.snapshot.credentials : null, data };
       return data;
@@ -206,7 +216,7 @@ export default {
       return assetIconGlyph(icon);
     },
     hostLabel(n) {
-      const user = assetDisplayUser(n, store.snapshot.credentials);
+      const user = assetDisplayUser(n, this.credentialsById);
       return user ? n.host + ' · ' + user : n.host;
     },
     openLog() {

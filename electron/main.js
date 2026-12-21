@@ -330,7 +330,7 @@ async function switchDataPath(dir) {
       logger.error('settings', 'side data migration failed', { from: fromDir, to: toDir, message: e.message });
     }
   }
-  logStore.setDir(store.logsDir());
+  await logStore.setDir(store.logsDir());
   // 新库确实能读回才清掉原目录的库文件；读不回就全部保留，宁可留残留也不能丢数据
   let discarded = [];
   if (moving && !migrationIncomplete) {
@@ -1305,8 +1305,8 @@ function getMainWindow() {
  */
 async function recordRecent(asset, id, port) {
   try {
-    await store.pushRecent(asset, { id, port });
-    send('store:changed', { reason: 'recent' });
+    const recent = await store.pushRecent(asset, { id, port });
+    if (recent) sendToHost('store:changed', { reason: 'recent', recent });
   } catch (error) {
     logger.warn(id, 'recent connection could not be saved', {
       assetId: asset.id, port, code: error.code,
@@ -1468,7 +1468,7 @@ app.whenReady().then(async () => {
   logStore = new LogStore({
     dir: store.logsDir(),
     totalBytes: clampedLogTotalMb(store.getSettings().logTotalMb) * MB,
-    onNew: (entry) => send('log:new', entry),
+    onNew: (entries) => sendToHost('log:new', entries),
   });
   sessions = new SessionManager({ store, send, log: logger, recordRecent });
   sshSessions = new SshSessionManager({
@@ -1485,7 +1485,7 @@ app.whenReady().then(async () => {
     send: sendToOwner,
   });
   sshMonitor = new SshMonitorManager({ ssh: sshSessions, send: sendToOwner, log: logger });
-  homeMonitor = new HomeAssetMonitor({ send, log: logger, verifyHostKey: homeHostKeyVerifier() });
+  homeMonitor = new HomeAssetMonitor({ send: sendToHost, log: logger, verifyHostKey: homeHostKeyVerifier() });
   aiSessionsStore = new AiSessionStore({ store, log: logger });
   aiAssistant = new AiManager({
     ssh: sshSessions,
@@ -1592,8 +1592,9 @@ app.on('before-quit', (e) => {
         })
       : Promise.resolve(),
   ]);
-  Promise.race([draining, new Promise((r) => setTimeout(r, 2500))]).then(() => {
+  Promise.race([draining, new Promise((r) => setTimeout(r, 2500))]).then(async () => {
     quitCleanup();
+    if (logStore) await Promise.race([logStore.flush(), new Promise((r) => setTimeout(r, 500))]);
     quitState = 'done';
     app.quit();
   });

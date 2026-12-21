@@ -38,11 +38,8 @@ export default {
       path: side === 'local' ? localPathOf(this.localPath, x) : joinRemote(this.remotePath, x.name, this.s?.windowsPaths),
     });
     // Dragging a row that is part of a multi-selection moves the whole selection.
-    const sel = side === 'local' ? this.localSel : this.remoteSel;
-    const rows = this.itemsOf(side).filter((x) => !x.isParent && !x.isDrive && sel.indexOf(x.name) >= 0);
-    const list = rows.length && rows.some((x) => x.name === f.name)
-      ? rows.map(pathOf)
-      : [pathOf(f)];
+    const rows = this.selNames(side).includes(f.name) ? this.selItems(side) : [];
+    const list = (rows.some((row) => row.name === f.name) ? rows : [f]).map(pathOf);
     const payload = { side, list };
     this.dragPayload = payload;
     try {

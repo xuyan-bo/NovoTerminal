@@ -37,8 +37,8 @@ it('切换筛选后忽略旧响应和不符合筛选的实时日志', async () =
   const entry = { time: 1, level: 'error', message: 'Transfer failed' };
   current.resolve({ total: 1, entries: [entry] });
   await newer;
-  view.push({ time: 2, level: 'info', message: 'Transfer started' });
-  view.push({ time: 3, level: 'error', message: 'Unrelated entry' });
+  const unrelated = { time: 3, level: 'error', message: 'Unrelated entry' };
+  view.push([{ time: 2, level: 'info', message: 'Transfer started' }, unrelated]);
   old.resolve({ total: 300, entries: [{ time: 4, level: 'info' }] });
   await older;
   await vi.runAllTimersAsync();
@@ -48,8 +48,9 @@ it('切换筛选后忽略旧响应和不符合筛选的实时日志', async () =
 
   const matching = { time: 5, level: 'error', meta: { task: 'Transfer' } };
   api.logList.mockResolvedValueOnce({ total: 2, entries: [matching, entry] });
-  view.push(matching);
+  view.push([unrelated, matching, matching]);
   await vi.runAllTimersAsync();
+  expect(api.logList).toHaveBeenCalledTimes(3);
   expect(api.logList).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'error', keyword: 'transfer' }));
   expect(view.rows).toEqual([matching, entry]);
   expect(view.total).toBe(2);

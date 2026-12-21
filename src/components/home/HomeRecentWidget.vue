@@ -50,6 +50,11 @@ export default {
     groups() {
       return store.snapshot.groups || [];
     },
+    assetsById() {
+      const index = new Map();
+      this.groups.forEach((g) => g.nodes.forEach((n) => index.set(n.id, n)));
+      return index;
+    },
     recent() {
       return store.snapshot.recent || [];
     },
@@ -58,10 +63,8 @@ export default {
     },
     /** 名称、主机、端口都取资产现值，连接当时存下的快照会随改名、改端口一起过期 */
     recentRows() {
-      const index = new Map();
-      this.groups.forEach((g) => g.nodes.forEach((n) => index.set(n.id, n)));
       return this.recent.map((r) => {
-        const asset = index.get(r.id);
+        const asset = this.assetsById.get(r.id);
         const method = asset ? enabledMethods(asset).find((m) => m.id === r.method) : null;
         return {
           key: r.id + '-' + (r.method || ''),

@@ -128,6 +128,7 @@ export default {
       this.$emit('connection', connected);
     },
     active(v) {
+      this._refreshClipboardPoll?.();
       if (v && this._rfb) {
         this.$nextTick(() => {
           this._rfb.focus();
@@ -397,12 +398,25 @@ export default {
         }
       };
 
-      const onFocus = () => { if (canSync()) syncLocal(); };
+      let timer = null;
+      const stopPoll = () => {
+        clearInterval(timer);
+        timer = null;
+      };
+      const onFocus = () => {
+        if (!canSync()) {
+          stopPoll();
+          return;
+        }
+        if (!timer) timer = setInterval(onFocus, 250);
+        syncLocal();
+      };
       const onBlur = () => {
+        stopPoll();
         focusRevision++;
         keyboard._allKeysUp();
       };
-      const timer = setInterval(onFocus, 250);
+      this._refreshClipboardPoll = onFocus;
       screenEl.addEventListener('focusin', onFocus);
       screenEl.addEventListener('focusout', onBlur);
       window.addEventListener('focus', onFocus);
@@ -412,7 +426,8 @@ export default {
 
       return () => {
         disposed = true;
-        clearInterval(timer);
+        stopPoll();
+        this._refreshClipboardPoll = null;
         screenEl.removeEventListener('focusin', onFocus);
         screenEl.removeEventListener('focusout', onBlur);
         window.removeEventListener('focus', onFocus);

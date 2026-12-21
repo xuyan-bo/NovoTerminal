@@ -218,6 +218,7 @@ describe('凭证加密落盘', () => {
     await store.deleteAsset(asset.id);
     await store.pushRecent(asset, { id: 'ssh', port: 22 });
     expect(store.snapshot().recent).toEqual([]);
+    await store.flushPersist();
   });
 
   it('失败的分组、资产和凭证变更保持内存与磁盘一致，之后重试只保存一份', async () => {

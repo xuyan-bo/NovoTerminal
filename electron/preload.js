@@ -133,6 +133,7 @@ const api = {
     return () => ipcRenderer.removeListener('ssh:auth-cancel', handler);
   },
   sshResize: (sessionId, cols, rows) => ipcRenderer.invoke('ssh:resize', sessionId, cols, rows),
+  sshAcknowledgeOutput: (sessionId, offset) => ipcRenderer.invoke('ssh:ack-output', sessionId, offset),
   sshDisconnect: (sessionId) => ipcRenderer.invoke('ssh:disconnect', sessionId),
   sshAttach: (req) => ipcRenderer.invoke('ssh:attach', req),
   onSshData: (sessionId, cb) => {
@@ -235,12 +236,12 @@ const api = {
   // SFTP
   sftpOpenWindow: (req) => ipcRenderer.invoke('sftp:open-window', req),
   sftpOpen: (req) => ipcRenderer.invoke('sftp:open', req),
-  sftpList: (connId, remotePath) => ipcRenderer.invoke('sftp:list', connId, remotePath),
+  sftpList: (connId, remotePath, compact) => ipcRenderer.invoke('sftp:list', connId, remotePath, compact),
   sftpStat: (connId, remotePath) => ipcRenderer.invoke('sftp:stat', connId, remotePath),
   sftpEditLocal: (p) => ipcRenderer.invoke('sftp:edit-local', p),
   sftpEditOpen: (connId, remotePath) => ipcRenderer.invoke('sftp:edit-open', connId, remotePath),
   sftpLocalExists: (p) => ipcRenderer.invoke('sftp:local-exists', p),
-  sftpLocalList: (p) => ipcRenderer.invoke('sftp:local-list', p),
+  sftpLocalList: (p, compact) => ipcRenderer.invoke('sftp:local-list', p, compact),
   sftpDrives: () => ipcRenderer.invoke('sftp:drives'),
   sftpMkdir: (connId, remotePath) => ipcRenderer.invoke('sftp:mkdir', connId, remotePath),
   sftpCreateFile: (connId, remotePath) => ipcRenderer.invoke('sftp:create-file', connId, remotePath),

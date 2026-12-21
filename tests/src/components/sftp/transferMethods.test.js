@@ -45,6 +45,21 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
+it('完成事件只覆盖自身的待处理进度，其他任务仍然合批', async () => {
+  const first = { taskId: 'first', status: 'running' };
+  const second = { taskId: 'second', status: 'running' };
+  const done = { ...first, status: 'done' };
+  view.mergeTask = vi.fn();
+  view.queueProgress(session, first);
+  view.queueProgress(session, second);
+  view.queueProgress(session, done);
+  expect(view.mergeTask).toHaveBeenCalledExactlyOnceWith(session, done);
+  expect([...session.progressBuffer.values()]).toEqual([second]);
+  await vi.runAllTimersAsync();
+  expect(view.mergeTask).toHaveBeenLastCalledWith(session, second);
+  expect(view.mergeTask).toHaveBeenCalledTimes(2);
+});
+
 it('暂停尚未提交的子任务不占用提交槽，恢复时只提交该文件', async () => {
   const root = { taskId: 'folder', isFolder: true };
   const state = { root, paused: false, canceled: false };

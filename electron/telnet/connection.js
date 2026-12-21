@@ -291,6 +291,7 @@ function createTelnetConnection({ host, port = 23, advanced, cols = 120, rows = 
     socket.destroy();
   };
   emitter.destroy = () => socket.destroy();
+  emitter.setPaused = (paused) => (paused ? socket.pause() : socket.resume());
   return emitter;
 }
 

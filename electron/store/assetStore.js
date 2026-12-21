@@ -651,19 +651,19 @@ class AssetStore {
 
   async persist(data = this.data) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const json = JSON.stringify(data, null, 2);
+    const json = JSON.stringify(data);
     // 先加密再落盘：加密失败时这一步就抛，下面不会碰任何文件
     const enc = await this.encrypt(json);
     if (this.archiveBeforeOverwrite) this.archiveUnreadableFiles();
     const tmp = this.file + '.tmp';
     try {
-      fs.writeFileSync(tmp, CIPHER_PREFIX + enc.toString('base64'), 'utf8');
+      await fs.promises.writeFile(tmp, CIPHER_PREFIX + enc.toString('base64'), 'utf8');
       // 两阶段写：主库要么是上一版完整密文、要么是这一版，不会留半截；备份因此永远是好的
       if (!this.archiveBeforeOverwrite && !this.recoveredFromBackup && fs.existsSync(this.file)) {
-        fs.copyFileSync(this.file, this.backupFile + '.tmp');
-        fs.renameSync(this.backupFile + '.tmp', this.backupFile);
+        await fs.promises.copyFile(this.file, this.backupFile + '.tmp');
+        await fs.promises.rename(this.backupFile + '.tmp', this.backupFile);
       }
-      fs.renameSync(tmp, this.file);
+      await fs.promises.rename(tmp, this.file);
       this.recoveredFromBackup = false;
       this.archiveBeforeOverwrite = false;
     } catch (e) {
@@ -699,9 +699,9 @@ class AssetStore {
     return data;
   }
 
-  /** 展开/折叠这类高频小改动合并落盘，避免每次点击都同步重写整个数据文件 */
+  /** 展开状态与最近连接合批落盘，持续接收更新时也定期写入。 */
   persistSoon() {
-    if (this._persistTimer) clearTimeout(this._persistTimer);
+    if (this._persistTimer) return;
     this._persistTimer = setTimeout(() => {
       this.flushPersist().catch((e) => {
         this.logEvent('warn', 'deferred store write failed', { message: e.message, code: e.code });
@@ -726,7 +726,7 @@ class AssetStore {
   }
 
   getGroups() {
-    return this.snapshot().groups;
+    return JSON.parse(JSON.stringify(this.data.groups));
   }
 
   L(zh, en) {
@@ -1261,12 +1261,12 @@ class AssetStore {
   }
 
   async pushRecent(asset, method) {
-    if (!asset?.id || !this.findAsset(asset.id)) return this.snapshot();
+    if (!asset?.id || !this.findAsset(asset.id)) return null;
     const mid = method && (method.id || method.protocol);
-    if (!mid) return this.snapshot();
+    if (!mid) return null;
     // 未登记的访问方式不写最近连接：过去一律回落 3389，等于把未知协议当成 RDP
     const port = (method && method.port) || RECENT_DEFAULT_PORTS.get(mid);
-    if (!port) return this.snapshot();
+    if (!port) return null;
     const item = {
       id: asset.id,
       name: asset.name,
@@ -1278,18 +1278,19 @@ class AssetStore {
     };
     // One entry per asset+method so SSH/RDP on the same host can both appear
     const recent = (this.data.recent || []).filter((r) => !(r.id === asset.id && r.method === item.method));
-    await this.replaceData({ ...this.data, recent: [item, ...recent].slice(0, this.recentCap()) });
-    return this.snapshot();
+    this.data = { ...this.data, recent: [item, ...recent].slice(0, this.recentCap()) };
+    this.persistSoon();
+    return this.data.recent;
   }
 
   async removeRecent(id, method) {
     const recent = (this.data.recent || []).filter((r) => !(r.id === id && r.method === method));
     await this.replaceData({ ...this.data, recent });
-    return this.snapshot();
+    return this.data.recent;
   }
 
   getSettings() {
-    return this.snapshot().settings;
+    return JSON.parse(JSON.stringify({ ...this.data.settings, dataPath: this.dataDir() }));
   }
 
   /** 日志跟随「存储位置」：与数据文件同级的 logs 目录 */
@@ -1309,9 +1310,9 @@ class AssetStore {
   /** 存储位置不在这里改：换路径必须走主进程的 switchDataPath，它同时搬日志与 AI 会话目录 */
   async updateSettings(patch, expectedLibrary) {
     if (expectedLibrary && this.library !== expectedLibrary) return null;
-    const changes = typeof patch === 'function' ? patch(this.snapshot().settings) : patch;
+    const changes = typeof patch === 'function' ? patch(this.getSettings()) : patch;
     await this.replaceData({ ...this.data, settings: { ...this.data.settings, ...changes } });
-    return this.snapshot().settings;
+    return this.getSettings();
   }
 
   async replaceData(data) {

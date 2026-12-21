@@ -236,6 +236,7 @@ import {
   CUSTOM_THEME_DEFAULT,
   resolveSshTheme,
 } from '@/src/constants';
+import { ElImageViewer } from 'element-plus';
 import TerminalThemeDialog from '@/src/components/dialogs/TerminalThemeDialog.vue';
 
 /** 把本地文件读成 data URL：字符串跨 contextBridge 传输比二进制稳定 */
@@ -250,7 +251,7 @@ function readFileAsDataUrl(file) {
 
 export default {
   name: 'SettingsAppearance',
-  components: { TerminalThemeDialog },
+  components: { ElImageViewer, TerminalThemeDialog },
   props: {
     theme: { type: String, default: 'system' },
     zoom: { type: Number, default: 100 },

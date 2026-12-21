@@ -3,7 +3,7 @@ import { api } from '@/src/store';
 import TerminalView from '@/src/components/views/TerminalView.vue';
 
 vi.mock('@/src/store', () => ({
-  api: { onSshData: vi.fn(), onSshState: vi.fn(), sshAttach: vi.fn(), clipboardReadText: vi.fn(), monitorUiGet: vi.fn(), monitorUiSet: vi.fn(), monitorStart: vi.fn() },
+  api: { onSshData: vi.fn(), onSshState: vi.fn(), sshAttach: vi.fn(), sshAcknowledgeOutput: vi.fn(), clipboardReadText: vi.fn(), monitorUiGet: vi.fn(), monitorUiSet: vi.fn(), monitorStart: vi.fn() },
   refresh: async () => {},
   unwrap: (value) => value,
   store: {},
@@ -26,6 +26,25 @@ it('重连不重新套用监控面板首次读取的偏好', async () => {
   expect(view.monitorOpen).toBe(false);
   expect(view.startMonitor).toHaveBeenCalledOnce();
   expect(api.monitorUiGet).toHaveBeenCalledOnce();
+});
+
+it('xterm 解析完批次才确认输出，旧宿主不确认迟到批次', () => {
+  api.onSshData.mockClear();
+  api.sshAcknowledgeOutput.mockReset().mockResolvedValue(undefined);
+  const current = vi.fn(() => true);
+  const term = { write: vi.fn() };
+  const view = { ...TerminalView.methods, term, isWatched: () => true };
+  view.bindSession('ssh-output', current);
+  const [, receive] = api.onSshData.mock.calls[0];
+  receive({ text: 'first', ack: 65536 });
+  expect(api.sshAcknowledgeOutput).not.toHaveBeenCalled();
+  term.write.mock.calls[0][1]();
+  expect(api.sshAcknowledgeOutput).toHaveBeenCalledExactlyOnceWith('ssh-output', 65536);
+  receive({ text: 'second', ack: 131072 });
+  current.mockReturnValue(false);
+  term.write.mock.calls[1][1]();
+  expect(api.sshAcknowledgeOutput).toHaveBeenCalledOnce();
+  api.onSshData.mockClear();
 });
 
 it('旧间隔回包和启动回包不能覆盖最后一次间隔设置', async () => {

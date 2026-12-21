@@ -232,13 +232,23 @@ module.exports = function registerSftpIpc(ctx) {
       }
     }
   }, true);
-  handle('sftp:list', (sender, connId, remotePath) => sftpManager.list(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
+  function panelListing({ items, ...rest }) {
+    const rows = items.map(({ name, isDir, size, sizeText, mtime, mtimeMs, mode }) => [name, isDir, size, sizeText, mtime, mtimeMs, mode]);
+    return { ...rest, rows: Buffer.from(JSON.stringify(rows), 'utf8'), sortLocale: Intl.Collator().resolvedOptions().locale };
+  }
+  handle('sftp:list', async (sender, connId, remotePath, compact) => {
+    const listing = await sftpManager.list(sftpConnOwner(sender, connId), sftpRemotePath(remotePath));
+    return compact === true ? panelListing(listing) : listing;
+  }, true);
   handle('sftp:stat', (sender, connId, remotePath) => sftpManager.stat(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
   handle('sftp:edit-local', (sender, p) => editManager.openLocal(sftpLocalPath(p)), true);
   handle('sftp:edit-open', (sender, connId, remotePath) =>
     editManager.openRemote({ ownerId: sender.id, connId: sftpConnOwner(sender, connId), remotePath: sftpRemotePath(remotePath) }), true);
   handle('sftp:local-exists', (sender, p) => sftpManager.localExists(sftpLocalPath(p)), true);
-  handle('sftp:local-list', (sender, p) => sftpManager.localList(sftpLocalPathOrHome(p)), true);
+  handle('sftp:local-list', async (sender, p, compact) => {
+    const listing = await sftpManager.localList(sftpLocalPathOrHome(p));
+    return compact === true ? panelListing(listing) : listing;
+  }, true);
   handle('sftp:drives', () => sftpManager.drives(), true);
   handle('sftp:mkdir', (sender, connId, remotePath) => sftpManager.mkdir(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
   handle('sftp:mkdirp', (sender, connId, remotePath) => sftpManager.mkdirp(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);

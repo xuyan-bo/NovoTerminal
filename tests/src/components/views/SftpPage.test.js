@@ -30,6 +30,22 @@ beforeEach(() => {
   };
 });
 
+it('打开文件面板时只读取一次本地主目录并保留显示字段', async () => {
+  const home = 'C:/fixture';
+  const file = { name: 'mock.txt', sizeText: '11 B' };
+  Object.assign(view, {
+    goLocal: SftpPage.methods.goLocal,
+    localSort: { key: 'name', dir: 'asc' },
+    localPath: '',
+    localHome: '',
+  });
+  api.sftpLocalList.mockResolvedValue({ path: home, home, items: [file] });
+  await view.bootLocal();
+  expect(api.sftpLocalList).toHaveBeenCalledExactlyOnceWith(undefined, true);
+  expect(view.localPathInput).toBe(home);
+  expect(view.localItems.at(-1)).toEqual(file);
+});
+
 function startDrag() {
   const event = {
     preventDefault() {}, stopPropagation() {},
@@ -46,7 +62,7 @@ it('向上导航使用 SFTP 返回的实际目录', async () => {
   expect(session.remotePath).toBe('/physical');
   api.sftpList.mockResolvedValueOnce({ path: '/', items: [] });
   view.remoteUp(session);
-  expect(api.sftpList.mock.calls).toEqual([[session.connId, '/work/link/..'], [session.connId, '/']]);
+  expect(api.sftpList.mock.calls).toEqual([[session.connId, '/work/link/..', true], [session.connId, '/', true]]);
 });
 
 it('POSIX 根目录下的冒号目录按原名导航，Windows 根目录下的盘符沿用盘符格式', async () => {
@@ -54,13 +70,13 @@ it('POSIX 根目录下的冒号目录按原名导航，Windows 根目录下的�
   api.sftpList.mockResolvedValueOnce({ path: '/d:', items: [] });
   await view.onRemoteDbl(session, { name: 'd:', isDir: true });
   expect(session.remotePath).toBe('/d:');
-  expect(api.sftpList).toHaveBeenLastCalledWith(session.connId, '/d:');
+  expect(api.sftpList).toHaveBeenLastCalledWith(session.connId, '/d:', true);
   session.remotePath = '/';
   session.windowsPaths = true;
   api.sftpList.mockResolvedValueOnce({ path: 'D:', items: [] });
   await view.onRemoteDbl(session, { name: 'D:', isDir: true });
   expect(session.remotePath).toBe('D:');
-  expect(api.sftpList).toHaveBeenLastCalledWith(session.connId, 'D:');
+  expect(api.sftpList).toHaveBeenLastCalledWith(session.connId, 'D:', true);
 });
 
 it('目录未就绪时双击和右键上传都不会提交文件', async () => {
@@ -235,7 +251,7 @@ it.each(['success', 'error'])('重连后忽略旧连接的目录结果 (%s)', as
   session.connId = null;
   const reconnecting = view.bootSession(session);
   await Promise.resolve();
-  expect(api.sftpList).toHaveBeenNthCalledWith(2, 'new-connection', '/new');
+  expect(api.sftpList).toHaveBeenNthCalledWith(2, 'new-connection', '/new', true);
   expect(session.remoteItems).toEqual([]);
   if (outcome === 'success') oldList.resolve({ path: '/old', items: [{ name: 'old.txt' }] });
   else oldList.reject(new Error('old connection closed'));

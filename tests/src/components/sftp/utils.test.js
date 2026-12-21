@@ -10,10 +10,27 @@ import {
   parentLocal,
   isTaskFinished,
   sortItems,
+  panelListingItems,
   fileIcon,
 } from '@/src/components/sftp/utils';
 import { t } from '@/src/i18n';
 import taskMethods from '@/src/components/sftp/taskMethods';
+
+it('紧凑目录记录保留名称、时间和权限，列排序保持原规则', () => {
+  const listing = {
+    rows: new TextEncoder().encode(JSON.stringify([
+      ['目录', true, 0, '—', '', 0, 0o40755],
+      ['a.txt', false, 11, '11 B', '2026/1/1', 10, 0o100644],
+      ['b.txt', false, 2, '2 B', '2026/1/2', 20, 0o100600],
+    ])),
+    sortLocale: Intl.Collator().resolvedOptions().locale,
+  };
+  const natural = panelListingItems(listing, { key: 'name', dir: 'asc' });
+  expect(natural.map(({ name }) => name)).toEqual(['..', '目录', 'a.txt', 'b.txt']);
+  const byTime = panelListingItems(listing, { key: 'time', dir: 'desc' });
+  expect(byTime.map(({ name }) => name)).toEqual(['..', '目录', 'b.txt', 'a.txt']);
+  expect(byTime[2]).toMatchObject({ mtime: '2026/1/2', sizeText: '2 B', mode: 0o100600 });
+});
 
 describe('formatSize', () => {
   it('按量级切换单位', () => {

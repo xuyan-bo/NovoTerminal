@@ -19,7 +19,7 @@ beforeEach(() => {
   fs.writeFileSync(localPath, 'new content');
   manager = new SftpManager({});
   conn = {
-    connId: 'sftp-1', dirs: new Set(), xferQueue: [], running: new Set(),
+    connId: 'sftp-1', dirs: new Set(), xferQueue: new Set(), running: new Set(),
     tune: { activeLimit: 1, chunkBytes: 32 },
     connection: { close: vi.fn() },
     sftp: {
@@ -84,7 +84,6 @@ it('本地目录已存在时告知调用方，并允许文件夹下载复用', (
 });
 
 it('下载关闭文件报错时不提交临时文件或覆盖原件', async () => {
-  vi.useFakeTimers();
   const destination = path.join(root, 'existing');
   fs.writeFileSync(destination, 'original');
   conn.sftp.stat = (_, cb) => cb(null, { size: 1 });
@@ -93,25 +92,29 @@ it('下载关闭文件报错时不提交临时文件或覆盖原件', async () =
     buffer[0] = 65;
     setImmediate(() => cb(null, 1));
   };
-  const { taskId } = await manager.download({ connId: conn.connId, remotePath: '/a', localPath: destination });
-  const close = fs.closeSync;
-  const spy = vi.spyOn(fs, 'closeSync').mockImplementationOnce((fd) => {
-    close(fd);
-    throw Object.assign(new Error('close failed'), { code: 'EIO' });
+  const open = fs.promises.open;
+  const spy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+    const file = await open(...args);
+    const close = file.close;
+    file.close = async () => {
+      await close.call(file);
+      throw Object.assign(new Error('close failed'), { code: 'EIO' });
+    };
+    return file;
   });
   try {
-    await vi.advanceTimersByTimeAsync(50);
+    const { taskId } = await manager.download({ connId: conn.connId, remotePath: '/a', localPath: destination });
+    const task = manager.tasks.get(taskId);
+    await vi.waitFor(() => expect(task).toMatchObject({ status: 'error', errorCode: 'LOCAL_WRITE' }));
+    await task._partialCleanup;
+    expect(fs.existsSync(task.partPath)).toBe(false);
+    expect(fs.readFileSync(destination, 'utf8')).toBe('original');
   } finally {
     spy.mockRestore();
   }
-  const task = manager.tasks.get(taskId);
-  expect(task).toMatchObject({ status: 'error', errorCode: 'LOCAL_WRITE' });
-  expect(fs.existsSync(task.partPath)).toBe(false);
-  expect(fs.readFileSync(destination, 'utf8')).toBe('original');
 });
 
 it('恢复下载时等待空位，在途短读也不能越过队列', async () => {
-  vi.useFakeTimers();
   const reads = [];
   conn.sftp.stat = (_, cb) => cb(null, { size: 2 });
   conn.sftp.open.mockImplementation((name, mode, cb) => cb(null, name));
@@ -122,16 +125,20 @@ it('恢复下载时等待空位，在途短读也不能越过队列', async () =
   const add = (name) => manager.download({ connId: conn.connId, remotePath: name, localPath: path.join(root, name) });
   const a = await add('a');
   const b = await add('b');
+  await vi.waitFor(() => expect(reads).toHaveLength(1));
   manager.pauseTask(a.taskId, true);
   manager.pauseTask(a.taskId, false);
   reads[0].cb(null, 1);
+  await vi.waitFor(() => expect(reads).toHaveLength(2));
   expect(reads.map((r) => r.handle)).toEqual(['a', 'b']);
   expect(manager.tasks.get(a.taskId).status).toBe('queued');
   reads[1].cb(null, 2);
-  await vi.advanceTimersByTimeAsync(10);
+  await vi.waitFor(() => expect(reads).toHaveLength(3));
   expect(reads[2].handle).toBe('a');
   reads[2].cb(null, 1);
-  for (const id of [a.taskId, b.taskId]) expect(manager.tasks.get(id).status).toBe('done');
+  await vi.waitFor(() => {
+    for (const id of [a.taskId, b.taskId]) expect(manager.tasks.get(id).status).toBe('done');
+  });
 });
 
 it.each([false, true])('本地复制遇到同名文件保留原内容，目录=%s', async (folder) => {
@@ -318,9 +325,9 @@ it('递归删除时使用正斜杠拼接反斜杠结尾的远端目录', async (
 });
 
 it.each(['current', 'batch'])('取消等待远端 OPEN 的上传后删除半截文件，关会话会等清理完成 (%s)', async (mode) => {
-  vi.useFakeTimers();
   const onSettled = vi.fn(() => fs.unlinkSync(localPath));
   const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt', onSettled });
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledOnce());
   const [part, , reply] = conn.sftp.open.mock.calls[0];
   const canceled = mode === 'current' ? manager.markCanceled(taskId) : manager.cancelTasks([taskId]);
   const closing = manager.closeSession(conn.connId);
@@ -330,7 +337,6 @@ it.each(['current', 'batch'])('取消等待远端 OPEN 的上传后删除半截�
 
   const handle = Buffer.from('mock handle');
   reply(null, handle);
-  await vi.advanceTimersByTimeAsync(40);
   await expect(canceled).resolves.toMatchObject({ ok: true });
   await Promise.all([closing, closingAgain]);
   expect(conn.sftp.close).toHaveBeenCalledExactlyOnceWith(handle, expect.any(Function));
@@ -343,12 +349,12 @@ it.each(['current', 'batch'])('取消等待远端 OPEN 的上传后删除半截�
 });
 
 it('不同管理器同时上传同一目标时使用不同的独占临时文件', async () => {
-  vi.useFakeTimers();
   const other = new SftpManager({});
-  const otherConn = { ...conn, xferQueue: [], running: new Set() };
+  const otherConn = { ...conn, xferQueue: new Set(), running: new Set() };
   other.conns.set(conn.connId, otherConn);
   const request = { connId: conn.connId, localPath, remotePath: '/target.txt' };
   const [first, second] = await Promise.all([manager.upload(request), other.upload(request)]);
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledTimes(2));
   const [[firstPath, firstMode, firstReply], [secondPath, secondMode, secondReply]] = conn.sftp.open.mock.calls;
   expect(firstPath).not.toBe(secondPath);
   expect([firstMode, secondMode]).toEqual(['wx', 'wx']);
@@ -356,7 +362,6 @@ it('不同管理器同时上传同一目标时使用不同的独占临时文件'
   const canceled = Promise.all([manager.markCanceled(first.taskId), other.markCanceled(second.taskId)]);
   firstReply(null, Buffer.from('first handle'));
   secondReply(null, Buffer.from('second handle'));
-  await vi.advanceTimersByTimeAsync(40);
   await expect(canceled).resolves.toEqual([
     { ok: true, cleaned: true, cleanupFailed: 0, finalizing: 0 },
     { ok: true, cleaned: true, cleanupFailed: 0, finalizing: 0 },
@@ -364,18 +369,18 @@ it('不同管理器同时上传同一目标时使用不同的独占临时文件'
 });
 
 it.each(['single', 'batch'])('远端拒绝删除临时文件时报告清理失败 (%s)', async (mode) => {
-  vi.useFakeTimers();
   const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt' });
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledOnce());
   const reply = conn.sftp.open.mock.calls[0][2];
   conn.sftp.unlink.mockImplementationOnce((_name, callback) => callback(Object.assign(new Error('denied'), { code: 3 })));
   const canceled = mode === 'single' ? manager.markCanceled(taskId) : manager.cancelTasks([taskId]);
   reply(null, Buffer.from('mock handle'));
-  await vi.advanceTimersByTimeAsync(40);
   await expect(canceled).resolves.toMatchObject({ cleaned: mode === 'single' ? false : 0, cleanupFailed: 1 });
 });
 
 it('取消等待远端 OPEN 的上传后，打开失败时不重试也不删除现有文件', async () => {
   const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt' });
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledOnce());
   const reply = conn.sftp.open.mock.calls[0][2];
   const canceled = manager.markCanceled(taskId);
   reply(Object.assign(new Error('no such file'), { code: 2 }));
@@ -385,16 +390,16 @@ it('取消等待远端 OPEN 的上传后，打开失败时不重试也不删除�
 });
 
 it.each([false, true])('按已确认字节计算乱序上传进度，覆盖前保留执行权限 (%s)', async (modeError) => {
-  vi.useFakeTimers();
   conn.tune.chunkBytes = 6;
   conn.sftp.lstat.mockImplementation((_path, cb) => cb(null, { isFile: () => true, mode: 0o100751 }));
   conn.sftp.fchmod = vi.fn((_handle, _mode, cb) => cb(modeError ? new Error('denied') : undefined));
   conn.sftp.ext_openssh_rename = vi.fn((_part, _target, cb) => cb());
   const handle = Buffer.from('handle');
   const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt', overwrite: true });
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledOnce());
   conn.sftp.open.mock.calls[0][2](null, handle);
-  await vi.advanceTimersByTimeAsync(0);
-  const [first, last] = conn.sftp.write.mock.calls;
+  await vi.waitFor(() => expect(conn.sftp.write).toHaveBeenCalledTimes(2));
+  const [first, last] = conn.sftp.write.mock.calls.slice().sort((a, b) => a[4] - b[4]);
   last[5]();
   const task = manager.tasks.get(taskId);
   expect(task.transferred).toBe(last[3]);
@@ -409,27 +414,26 @@ it.each([false, true])('按已确认字节计算乱序上传进度，覆盖前�
     expect(conn.sftp.fchmod.mock.invocationCallOrder[0]).toBeLessThan(conn.sftp.ext_openssh_rename.mock.invocationCallOrder[0]);
     expect(task).toMatchObject({ status: 'done', transferred: task.size });
   }
-  await vi.advanceTimersByTimeAsync(40);
   await manager.closeSession(conn.connId);
 });
 
 it('未取消的上传在目录缓存失效后重试，再将完整副本改名到目标路径', async () => {
-  vi.useFakeTimers();
   const targetPath = '/folder/target.txt';
   conn.dirs.add('/folder');
   conn.sftp.mkdir = vi.fn((name, cb) => cb());
   conn.sftp.ext_openssh_rename = vi.fn((from, to, cb) => cb());
   const onSettled = vi.fn(() => fs.unlinkSync(localPath));
   const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: targetPath, onSettled });
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledOnce());
   const firstReply = conn.sftp.open.mock.calls[0][2];
   firstReply(Object.assign(new Error('no such file'), { code: 2 }));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledTimes(2));
   expect(conn.sftp.mkdir).toHaveBeenCalledExactlyOnceWith('/folder', expect.any(Function));
   expect(onSettled).not.toHaveBeenCalled();
 
   const [part, , retryReply] = conn.sftp.open.mock.calls[1];
   retryReply(null, Buffer.from('mock handle'));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(conn.sftp.write).toHaveBeenCalledOnce());
   const [, bytes, , length, offset, writeReply] = conn.sftp.write.mock.calls[0];
   expect(bytes.subarray(0, length).toString()).toBe('new content');
   expect(offset).toBe(0);
@@ -437,23 +441,23 @@ it('未取消的上传在目录缓存失效后重试，再将完整副本改名�
   expect(conn.sftp.ext_openssh_rename).toHaveBeenCalledExactlyOnceWith(part, targetPath, expect.any(Function));
   expect(manager.tasks.get(taskId).status).toBe('done');
   await manager.closeSession(conn.connId);
-  expect(onSettled).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
 });
 
 it.each(['single', 'batch'])('改名已发出时等待结果，且不把上传标成已取消 (%s)', async (mode) => {
-  vi.useFakeTimers();
   const send = vi.spyOn(manager, 'send');
   conn.sftp.ext_openssh_rename = vi.fn();
   const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target.txt' });
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledOnce());
   conn.sftp.open.mock.calls[0][2](null, Buffer.from('mock handle'));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(conn.sftp.write).toHaveBeenCalledOnce());
   conn.sftp.write.mock.calls[0][5]();
   const [, , completeRename] = conn.sftp.ext_openssh_rename.mock.calls[0];
   const task = manager.tasks.get(taskId);
 
   const removing = mode === 'single' ? manager.markCanceled(taskId) : manager.cancelTasks([taskId]);
   const closing = manager.closeSession(conn.connId);
-  await vi.advanceTimersByTimeAsync(0);
+  await new Promise(setImmediate);
   expect(task.status).toBe('running');
   expect(conn.connection.close).not.toHaveBeenCalled();
 
@@ -462,7 +466,7 @@ it.each(['single', 'batch'])('改名已发出时等待结果，且不把上传�
   await closing;
   expect(task.status).toBe('done');
   expect(manager.tasks.has(taskId)).toBe(false);
-  expect(send.mock.calls.some(([, event]) => event.status === 'canceled')).toBe(false);
+  expect(send.mock.calls.some(([channel, events]) => channel === 'sftp:progress' && events.some((event) => event.status === 'canceled'))).toBe(false);
   expect(conn.sftp.unlink).not.toHaveBeenCalled();
   expect(conn.connection.close).toHaveBeenCalledOnce();
 });
@@ -472,7 +476,6 @@ it.each([
   { declaredSize: null, contents: 'abcdefgh', status: 'done', expected: 'abcdefgh' },
   { declaredSize: 8, contents: 'abcdef', status: 'error', expected: 'original contents' },
 ])('下载按实际读取字节提交文件 ($declaredSize, $status)', async ({ declaredSize, contents, status, expected }) => {
-  vi.useFakeTimers();
   const destination = path.join(root, 'download.txt');
   fs.writeFileSync(destination, 'original contents');
   const data = Buffer.from(contents);
@@ -489,10 +492,10 @@ it.each([
     setTimeout(() => reply(null, bytes.length), position === 0 ? 5 : 1);
   };
   const { taskId } = await manager.download({ connId: conn.connId, remotePath: '/file.txt', localPath: destination });
-  await vi.advanceTimersByTimeAsync(50);
   const task = manager.tasks.get(taskId);
-  expect(task.status).toBe(status);
+  await vi.waitFor(() => expect(task.status).toBe(status));
   if (status === 'error') {
+    await task._partialCleanup;
     expect(task.partPath).toBeTruthy();
     expect(fs.existsSync(task.partPath)).toBe(false);
   }
@@ -513,6 +516,47 @@ it('任务在提交回包前已经按渲染端提供的 ID 注册，取消时可
   await expect(queued).resolves.toMatchObject({ taskId });
 });
 
+it('批量取消先摘掉选中的待传文件，只为余下文件打开传输槽', async () => {
+  const start = vi.fn();
+  const create = (name) => {
+    const task = manager._startTask({ connId: conn.connId, name, direction: 'download' });
+    manager._queueTask(conn, task, () => start(name));
+    return task;
+  };
+  const active = create('active');
+  const queued = create('queued to cancel');
+  create('keep');
+  await manager.cancelTasks([active.taskId, queued.taskId]);
+  expect(start.mock.calls).toEqual([['active'], ['keep']]);
+  await manager.closeSession(conn.connId);
+});
+
+it('下载异步落位时取消会等待改名结果，并保留已提交文件', async () => {
+  const targetPath = path.join(root, 'target.txt');
+  const partPath = path.join(root, 'target.part');
+  fs.writeFileSync(partPath, 'complete');
+  const task = manager._startTask({ connId: conn.connId, name: 'target', direction: 'download' });
+  Object.assign(task, { status: 'running', targetPath, partPath, _touched: true });
+  const gate = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  const stub = vi.spyOn(fs.promises, 'rename').mockImplementationOnce(async (...args) => {
+    await gate.promise;
+    return rename(...args);
+  });
+  try {
+    const placing = manager._placeLocalPart(task, () => { task.status = 'done'; }, (error) => { throw error; });
+    const canceled = manager.markCanceled(task.taskId);
+    expect(task.status).toBe('running');
+    gate.resolve();
+    await placing;
+    await expect(canceled).resolves.toMatchObject({ finalizing: 1 });
+    expect(fs.readFileSync(targetPath, 'utf8')).toBe('complete');
+    expect(fs.existsSync(partPath)).toBe(false);
+  } finally {
+    stub.mockRestore();
+  }
+});
+
 it('目标探测仅把文件不存在回报为不存在，权限或连接错误会返回失败', async () => {
   conn.sftp.stat = vi.fn()
     .mockImplementationOnce((_p, reply) => reply(Object.assign(new Error('missing'), { code: 2 })))
@@ -524,17 +568,16 @@ it('目标探测仅把文件不存在回报为不存在，权限或连接错误�
 });
 
 it('终止失败下载并断开连接后没有残留临时文件', async () => {
-  vi.useFakeTimers();
   const destination = path.join(root, 'download.txt');
   fs.writeFileSync(destination, 'original');
   conn.sftp.stat = (_p, reply) => reply(null, { size: 4 });
   const { taskId } = await manager.download({ connId: conn.connId, remotePath: '/file', localPath: destination });
   const task = manager.tasks.get(taskId);
+  await vi.waitFor(() => expect(conn.sftp.open).toHaveBeenCalledOnce());
   conn.sftp.open.mock.calls[0][2](new Error('remote open failed'));
   expect(task.status).toBe('error');
   const removing = manager.markCanceled(taskId);
   const closing = manager.closeSession(conn.connId);
-  await vi.advanceTimersByTimeAsync(100);
   await Promise.all([removing, closing]);
   expect(fs.existsSync(task.partPath)).toBe(false);
   expect(fs.readFileSync(destination, 'utf8')).toBe('original');
@@ -548,19 +591,19 @@ it('本地重命名遇到同名目标时保留两个文件', () => {
   expect(fs.readFileSync(localPath, 'utf8')).toBe('new content');
 });
 
-it('禁止覆盖的下载遇到后来创建的目标时不会替换它', () => {
+it('禁止覆盖的下载遇到后来创建的目标时不会替换它', async () => {
   const target = path.join(root, 'target.txt');
   const part = path.join(root, 'target.part');
   fs.writeFileSync(target, 'created during transfer');
   fs.writeFileSync(part, 'download');
   const ok = vi.fn();
   const error = vi.fn();
-  manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
+  await manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
   expect(ok).not.toHaveBeenCalled();
   expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'LOCAL_EXISTS' }));
   expect(fs.readFileSync(target, 'utf8')).toBe('created during transfer');
   fs.unlinkSync(target);
-  manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
+  await manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
   expect(ok).toHaveBeenCalledOnce();
   expect(fs.readFileSync(target, 'utf8')).toBe('download');
   expect(fs.existsSync(part)).toBe(false);

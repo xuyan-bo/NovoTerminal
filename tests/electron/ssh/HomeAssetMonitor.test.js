@@ -4,6 +4,23 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { HomeAssetMonitor } = require('@/electron/ssh/HomeAssetMonitor');
 
+it('大批监控连接限并发，撤销排队的资产不会连接', async () => {
+  const monitor = new HomeAssetMonitor();
+  const gate = Promise.withResolvers();
+  const start = vi.spyOn(monitor, 'startRunner').mockImplementation(() => gate.promise);
+  const assets = Array.from({ length: 12 }, (_, index) => ({ assetId: `fixture-${index}`, host: 'fixture.invalid' }));
+  try {
+    monitor.setConfig({ assets });
+    expect(start).toHaveBeenCalledTimes(8);
+    monitor.setConfig({ assets: assets.slice(0, 10) });
+    gate.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(start.mock.calls.map(([runner]) => runner.assetId)).toEqual(assets.slice(0, 10).map(({ assetId }) => assetId));
+  } finally {
+    monitor.destroyAll();
+  }
+});
+
 it('断线后的旧采样不发快照，也不改新连接的重试和采样状态', async () => {
   const send = vi.fn();
   const monitor = new HomeAssetMonitor({ send });

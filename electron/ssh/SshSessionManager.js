@@ -2,9 +2,7 @@ const crypto = require('crypto');
 const iconv = require('iconv-lite');
 const { createSshConnection, resolveAdvanced } = require('@/electron/ssh/connection');
 const { createX11Forwarder } = require('@/electron/ssh/x11');
-
-/** Cap of the per-session output tail replayed when a view re-attaches after detach. */
-const SSH_TAIL_LIMIT = 512 * 1024;
+const TerminalOutput = require('@/electron/session/TerminalOutput');
 
 class SshSessionManager {
   constructor({ send, log, onEnded }) {
@@ -15,24 +13,9 @@ class SshSessionManager {
     this.sessions = new Map();
   }
 
-  _pushTail(rec, text) {
-    const tail = rec.tail;
-    tail.chunks.push(text);
-    tail.chars += text.length;
-    while (tail.chars > SSH_TAIL_LIMIT && tail.chunks.length > 1) {
-      tail.chars -= tail.chunks.shift().length;
-    }
-  }
-
-  /** 输出流的唯一出口：先过一遍会话上的临时过滤器（AI 用它截命令结束标记），再落 tail 与转发。 */
-  _emitOutput(rec, sessionId, text) {
-    if (!text) return;
-    this._pushTail(rec, text);
-    this.send('ssh:data:' + sessionId, text, rec.ownerId);
-  }
-
   _emit(sessionId, type, payload = {}) {
     const rec = this.sessions.get(sessionId);
+    rec?.output.flush();
     this.send('ssh:state', { ...payload, sessionId, type }, rec && rec.ownerId);
     const meta = { sessionId, host: payload.host || (rec && rec.host), port: payload.port || (rec && rec.port) };
     if (!this.log) return;
@@ -56,7 +39,15 @@ class SshSessionManager {
       cols: dimension(req.cols, 120), rows: dimension(req.rows, 32), adv,
       connection: null, stream: null, x11: null, ready: false, shellTimer: null, closedError: null,
       stdout: iconv.getDecoder(adv.charset), stderr: iconv.getDecoder(adv.charset),
-      tail: { chunks: [], chars: 0 },
+      output: new TerminalOutput((payload) => this.send('ssh:data:' + sessionId, payload, rec.ownerId), (paused) => {
+        if (paused) {
+          rec.stream?.pause();
+          rec.stream?.stderr?.pause();
+        } else {
+          rec.stream?.resume();
+          rec.stream?.stderr?.resume();
+        }
+      }),
     };
     this.sessions.set(sessionId, rec);
     let rejectClosed;
@@ -80,7 +71,25 @@ class SshSessionManager {
         privateKey: auth.privateKey || '', passphrase: auth.passphrase || '',
         advanced: adv, verifyHostKey: req.verifyHostKey, promptKeyboard: req.promptKeyboard, log: this.log,
       });
+      const outputStreams = [];
+      const write = (decoder, data) => {
+        const text = decoder.write(Buffer.from(data));
+        if (text) rec.output.push(text);
+      };
       const onClosed = (error) => {
+        if (this.sessions.get(sessionId) === rec && !rec.closedError) {
+          // 连接关闭时，暂停中的输出可能还留在通道缓冲区。
+          for (const { stream, decoder, receive } of outputStreams.splice(0)) {
+            stream.removeListener('data', receive);
+            while (stream.readableLength > 0) {
+              const data = stream.read();
+              if (data === null) break;
+              write(decoder, data);
+            }
+            const text = decoder.end();
+            if (text) rec.output.push(text);
+          }
+        }
         rec.closedError = rec.closedError || error || Object.assign(new Error('SSH connection closed'), { code: 'SSH_CLOSED' });
         rejectClosed(rec.closedError);
         if (rec.ready && this.sessions.get(sessionId) === rec) {
@@ -94,11 +103,6 @@ class SshSessionManager {
       if (this.sessions.get(sessionId) !== rec) throw canceled();
       rec.client = client;
       if (rec.x11) rec.x11.attach(client);
-      const write = (decoder, data) => {
-        if (this.sessions.get(sessionId) !== rec || rec.closedError) return;
-        const text = decoder.write(Buffer.from(data));
-        if (text) this._emitOutput(rec, sessionId, text);
-      };
       const { cols, rows } = rec;
       await Promise.race([
         new Promise((resolve, reject) => {
@@ -113,16 +117,15 @@ class SshSessionManager {
             if (err) return reject(err);
             rec.stream = channel;
             channel.on('error', onClosed);
-            channel.on('close', () => {
-              if (this.sessions.get(sessionId) !== rec) return;
-              for (const decoder of [rec.stdout, rec.stderr]) {
-                const text = decoder.end();
-                if (text) this._emitOutput(rec, sessionId, text);
-              }
-              onClosed(null);
-            });
-            channel.on('data', (data) => write(rec.stdout, data));
-            if (channel.stderr) channel.stderr.on('data', (data) => write(rec.stderr, data));
+            channel.on('close', () => onClosed(null));
+            for (const [stream, decoder] of [[channel, rec.stdout], [channel.stderr, rec.stderr]]) {
+              if (!stream) continue;
+              const receive = (data) => {
+                if (this.sessions.get(sessionId) === rec && !rec.closedError) write(decoder, data);
+              };
+              outputStreams.push({ stream, decoder, receive });
+              stream.on('data', receive);
+            }
             resolve();
           });
         }),
@@ -175,14 +178,20 @@ class SshSessionManager {
   transferOwner(sessionId, ownerId) {
     const rec = this.sessions.get(sessionId);
     if (!rec || !Number.isInteger(ownerId)) return false;
+    rec.output.flush();
     rec.ownerId = ownerId;
+    rec.output.releaseOwner();
     return true;
+  }
+
+  acknowledgeOutput(sessionId, offset) {
+    this.sessions.get(sessionId)?.output.acknowledge(offset);
   }
 
   /** Recent output of a session so a re-attached terminal can replay what the user already saw. */
   tail(sessionId) {
     const rec = this.sessions.get(sessionId);
-    return rec ? { chunks: rec.tail.chunks.slice(), ready: !!rec.ready } : null;
+    return rec ? { chunks: rec.output.replay(), ready: !!rec.ready } : null;
   }
 
   write(sessionId, data, binary = false) {
@@ -226,6 +235,7 @@ class SshSessionManager {
   cleanup(sessionId) {
     const rec = this.sessions.get(sessionId);
     if (!rec) return;
+    rec.output.clearPending();
     this.sessions.delete(sessionId);
     try {
       this.onEnded(sessionId);

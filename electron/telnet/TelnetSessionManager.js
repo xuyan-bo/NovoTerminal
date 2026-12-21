@@ -2,8 +2,7 @@ const crypto = require('crypto');
 const iconv = require('iconv-lite');
 const { createTelnetConnection, resolveAdvanced } = require('@/electron/telnet/connection');
 
-/** 与 SSH 会话共用输出尾重放上限（页签跨窗口 attach 时回放已渲染内容） */
-const TELNET_TAIL_LIMIT = 512 * 1024;
+const TerminalOutput = require('@/electron/session/TerminalOutput');
 
 /**
  * Telnet 会话生命周期管理。
@@ -20,20 +19,10 @@ class TelnetSessionManager {
     this.sessions = new Map();
   }
 
-  _pushTail(rec, text) {
-    const tail = rec.tail;
-    tail.chunks.push(text);
-    tail.chars += text.length;
-    while (tail.chars > TELNET_TAIL_LIMIT && tail.chunks.length > 1) {
-      tail.chars -= tail.chunks.shift().length;
-    }
-  }
-
   _emitOutput(rec, sessionId, text) {
     if (!text) return;
-    this._pushTail(rec, text);
     this.observeLogin(rec, text, sessionId);
-    this.send('ssh:data:' + sessionId, text, rec.ownerId);
+    rec.output.push(text);
   }
 
   /** 字符流状态机：命中 login:/Password: 提示就投一次凭据，投完即停，超时交给用户手输。 */
@@ -61,6 +50,7 @@ class TelnetSessionManager {
 
   _emit(sessionId, type, payload = {}) {
     const rec = this.sessions.get(sessionId);
+    rec?.output.flush();
     this.send('ssh:state', { ...payload, sessionId, type }, rec && rec.ownerId);
     const meta = { sessionId, host: payload.host || (rec && rec.host), port: payload.port || (rec && rec.port) };
     if (!this.log) return;
@@ -84,7 +74,8 @@ class TelnetSessionManager {
       cols: dimension(req.cols, 120), rows: dimension(req.rows, 32), adv,
       connection: null, handle: null, ready: false, closedError: null,
       decoder: iconv.getDecoder(adv.charset),
-      tail: { chunks: [], chars: 0 },
+      output: new TerminalOutput((payload) => this.send('ssh:data:' + sessionId, payload, rec.ownerId),
+        (paused) => rec.connection?.setPaused(paused)),
     };
     this.sessions.set(sessionId, rec);
     let rejectClosed;
@@ -164,13 +155,19 @@ class TelnetSessionManager {
   transferOwner(sessionId, ownerId) {
     const rec = this.sessions.get(sessionId);
     if (!rec || !Number.isInteger(ownerId)) return false;
+    rec.output.flush();
     rec.ownerId = ownerId;
+    rec.output.releaseOwner();
     return true;
+  }
+
+  acknowledgeOutput(sessionId, offset) {
+    this.sessions.get(sessionId)?.output.acknowledge(offset);
   }
 
   tail(sessionId) {
     const rec = this.sessions.get(sessionId);
-    return rec ? { chunks: rec.tail.chunks.slice(), ready: !!rec.ready } : null;
+    return rec ? { chunks: rec.output.replay(), ready: !!rec.ready } : null;
   }
 
   write(sessionId, data, binary = false) {
@@ -207,6 +204,7 @@ class TelnetSessionManager {
   cleanup(sessionId) {
     const rec = this.sessions.get(sessionId);
     if (!rec) return;
+    rec.output.clearPending();
     this.sessions.delete(sessionId);
     try {
       this.onEnded(sessionId);

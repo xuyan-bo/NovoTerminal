@@ -14,6 +14,7 @@ const MAX_FAILURE_COUNT = 3;
 const MAX_AUTO_RETRY = 3;
 const RETRY_BACKOFF_MS = 30000;
 const DEFAULT_INTERVAL_MS = 4000;
+const START_CONCURRENCY = 8;
 /**
  * 视图卸载只是撤销订阅，不是停止监控：页签重建、窗口搬运会在几十毫秒内再订阅回来。
  * 留一段宽限期让连接被复用，避免每次重建都重新认证一次 SSH 登录。
@@ -63,6 +64,8 @@ class HomeAssetMonitor {
     this.verifyHostKey = verifyHostKey;
     this.runners = new Map();
     this.pendingStops = new Map();
+    this.startQueue = new Map();
+    this.starting = 0;
     this.intervalMs = DEFAULT_INTERVAL_MS;
   }
 
@@ -126,8 +129,9 @@ class HomeAssetMonitor {
         aiSamples: sameConnection ? existing.aiSamples : undefined,
       };
       this.runners.set(item.assetId, runner);
-      this.startRunner(runner, !sameConnection).catch(() => {});
+      this.queueStart(runner, !sameConnection);
     }
+    this.drainStarts();
     return this.states();
   }
 
@@ -141,7 +145,7 @@ class HomeAssetMonitor {
     runner.failures = 0;
     runner.autoRetries = 0;
     runner.error = '';
-    this.startRunner(runner).catch(() => {});
+    this.queueStart(runner);
     return this.states();
   }
 
@@ -216,6 +220,26 @@ class HomeAssetMonitor {
 
   isCurrentTransport(runner, conn) {
     return !!conn && runner.conn === conn && !runner.stopRequested && this.runners.get(runner.assetId) === runner;
+  }
+
+  queueStart(runner, resetSamples = false) {
+    runner.status = 'connecting';
+    this.startQueue.set(runner, resetSamples);
+    this.drainStarts();
+  }
+
+  drainStarts() {
+    for (const [runner, resetSamples] of this.startQueue) {
+      if (this.starting >= START_CONCURRENCY) break;
+      if (this.pendingStops.has(runner.assetId)) continue;
+      this.startQueue.delete(runner);
+      if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) continue;
+      this.starting++;
+      this.startRunner(runner, resetSamples).catch(() => {}).finally(() => {
+        this.starting--;
+        this.drainStarts();
+      });
+    }
   }
 
   async startRunner(runner, resetSamples = false) {
@@ -435,7 +459,7 @@ class HomeAssetMonitor {
     runner.retryTimer = setTimeout(() => {
       runner.retryTimer = null;
       if (!runner.stopRequested && this.runners.get(runner.assetId) === runner && runner.status === 'fail') {
-        this.startRunner(runner).catch(() => {});
+        this.queueStart(runner);
       }
     }, RETRY_BACKOFF_MS);
   }
@@ -465,6 +489,7 @@ class HomeAssetMonitor {
 
   stopRunner(runner) {
     runner.stopRequested = true;
+    this.startQueue.delete(runner);
     this.teardownTransport(runner);
     this.log && this.log.info('ssh', 'home monitor stopped', {
       assetId: runner.assetId,

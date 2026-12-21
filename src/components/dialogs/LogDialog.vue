@@ -144,7 +144,7 @@ export default {
     },
   },
   mounted() {
-    this._offLog = api.onLog && api.onLog((entry) => this.push(entry));
+    this._offLog = api.onLog && api.onLog((entries) => this.push(entries));
   },
   beforeUnmount() {
     this.invalidateQuery();
@@ -241,13 +241,15 @@ export default {
       this.order = order === 'ascending' ? 'asc' : 'desc';
       this.reload();
     },
-    push(entry) {
+    push(entries) {
       const query = this._query;
-      if (!this.modalVisible || !query || this.clearing || typeof entry?.time !== 'number') return;
-      if (query.level && entry.level !== query.level) return;
+      if (!this.modalVisible || !query || this.clearing || !Array.isArray(entries)) return;
       const needle = query.keyword?.toLowerCase();
-      if (needle && !String(entry.message).toLowerCase().includes(needle)
-        && !JSON.stringify(entry.meta || {}).toLowerCase().includes(needle)) return;
+      const matches = entries.some((entry) => typeof entry?.time === 'number'
+        && (!query.level || entry.level === query.level)
+        && (!needle || String(entry.message).toLowerCase().includes(needle)
+          || JSON.stringify(entry.meta || {}).toLowerCase().includes(needle)));
+      if (!matches) return;
       if (this.loading) this._refreshNeeded = true;
       else this.scheduleRefresh();
     },

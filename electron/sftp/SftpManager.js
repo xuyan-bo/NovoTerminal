@@ -48,6 +48,8 @@ const TASK_PRUNE_MS = 5000;
 /** Minimum gap between two progress broadcasts of the same running task. 大量小文件并发时，
  *  中间百分比刷新过密会让渲染端反复触发表格重渲染；完成/失败等终态事件不受此节流。 */
 const PROGRESS_INTERVAL_MS = 500;
+const PROGRESS_BATCH_MS = 16;
+const PROGRESS_BATCH_SIZE = 128;
 /** Window for sampling a transfer's instantaneous speed; short enough for small files. */
 const SPEED_SAMPLE_MS = 200;
 /** Upper bound of the per-connection "remote directory exists" cache. */
@@ -58,6 +60,7 @@ const CLEANUP_POOL = 16;
 const HEAD_MAX_BYTES = 64 * 1024;
 /** A directory read must answer within this, or the panel spins forever on a wedged remote mount. */
 const LIST_TIMEOUT_MS = 20000;
+const LOCAL_STAT_CONCURRENCY = 16;
 
 function tunedInt(value, min, max, fallback) {
   const n = Number(value);
@@ -77,12 +80,20 @@ class SftpManager {
     this.conns = new Map(); // connId -> { client, sftp, assetId, host, port }
     this.pending = new Map();
     this.tasks = new Map(); // taskId -> state
+    this.reportedTasks = new Map();
+    this.progressBatch = [];
+    this.progressTimer = null;
     this._seq = 0;
   }
 
   _progress(task, opts) {
     // 任务已被删除（取消/关会话）：在途回调的晚到事件不能再发给渲染端，否则删掉的行会复活
     if (!this.tasks.has(task.taskId)) return;
+    if (task.status === 'queued') this.reportedTasks.get(task.connId)?.delete(task);
+    else {
+      if (!this.reportedTasks.has(task.connId)) this.reportedTasks.set(task.connId, new Set());
+      this.reportedTasks.get(task.connId).add(task);
+    }
     const now = Date.now();
     if (!task._lastT) {
       task._lastT = now;
@@ -135,11 +146,23 @@ class SftpManager {
       error: task.error || '',
       errorCode: task.errorCode || '',
     };
-    if (!task._removeAfterPlacement) this.send('sftp:progress', progress);
+    if (!task._removeAfterPlacement) {
+      this.progressBatch.push(progress);
+      if (this.progressBatch.length >= PROGRESS_BATCH_SIZE) this.flushProgress();
+      else if (!this.progressTimer) this.progressTimer = setTimeout(() => this.flushProgress(), PROGRESS_BATCH_MS);
+    }
     if (settled) {
       const onSettled = task._onSettled;
       task._onSettled = null;
-      onSettled?.(task.status);
+      if (onSettled) {
+        const status = task.status;
+        const finishingLocal = task._openingLocal || task._localClose;
+        if (finishingLocal) {
+          finishingLocal.catch(() => {}).then(() => task._localClose).catch(() => {}).then(() => onSettled(status)).catch((error) => {
+            this.log?.warn('sftp', 'transfer completion callback failed', { connId: task.connId, code: error.code });
+          });
+        } else onSettled(status);
+      }
       if (task.status === 'done') {
         this.log &&
           this.log.info('sftp', 'sftp transfer done', {
@@ -157,26 +180,46 @@ class SftpManager {
     }
   }
 
+  flushProgress() {
+    clearTimeout(this.progressTimer);
+    this.progressTimer = null;
+    if (!this.progressBatch.length) return;
+    const batch = this.progressBatch;
+    this.progressBatch = [];
+    this.send('sftp:progress', batch);
+  }
+
   /** Finished tasks must not pile up: listTasks and the task Map are polled every second. */
   _pruneLater(task) {
     if (task._pruneTimer || task.status === 'canceled') return;
     task._pruneTimer = setTimeout(() => {
       task._pruneTimer = null;
-      this.tasks.delete(task.taskId);
+      this._forgetTask(task);
     }, TASK_PRUNE_MS);
+  }
+
+  _forgetTask(task) {
+    this.tasks.delete(task.taskId);
+    const reported = this.reportedTasks.get(task.connId);
+    if (!reported) return;
+    reported.delete(task);
+    if (!reported.size) this.reportedTasks.delete(task.connId);
   }
 
   _queueTask(c, task, begin) {
     task._begin = begin;
-    c.xferQueue.push(task.taskId);
+    c.xferQueue.add(task.taskId);
     this._drainConn(c.connId);
   }
 
   _drainConn(connId) {
     const c = this.conns.get(connId);
-    if (!c || c.closing) return;
-    while (c.xferQueue.length && c.running.size < c.tune.activeLimit) {
-      const id = c.xferQueue.shift();
+    if (!c || c.closing || c.canceling) return;
+    while (c.xferQueue.size && c.running.size < c.tune.activeLimit) {
+      c.xferCursor ||= c.xferQueue.values();
+      const { value: id } = c.xferCursor.next();
+      c.xferQueue.delete(id);
+      if (!c.xferQueue.size) c.xferCursor = null;
       const task = this.tasks.get(id);
       if (!task || task.paused || this._isFinished(task) || c.running.has(id)) continue;
       this._takeSlot(c, task);
@@ -290,7 +333,7 @@ class SftpManager {
       tune: config.tune,
       closedError: null,
       dirs: new Set(), // remote directories this session already created
-      xferQueue: [], // task ids waiting for a transfer slot
+      xferQueue: new Set(), // task ids waiting for a transfer slot, in FIFO order
       running: new Set(), // task ids currently holding a transfer slot
     };
     this.pending.set(connId, rec);
@@ -310,6 +353,7 @@ class SftpManager {
           connId,
           code: rec.closedError.code || 'SFTP_CLOSED',
         });
+      this.flushProgress();
       this.send('sftp:state', { type: 'disconnected', connId, code: rec.closedError.code || 'SFTP_CLOSED' });
       this.closeSession(connId);
     };
@@ -458,31 +502,36 @@ class SftpManager {
    */
   async localList(localPath) {
     const dir = localPath || os.homedir();
+    const started = Date.now();
     try {
       const names = await fs.promises.readdir(dir, { withFileTypes: true });
-      const items = await Promise.all(names.map(async (d) => {
-        let size = 0;
-        let mtime = '';
-        let mtimeMs = 0;
-        try {
-          const st = await fs.promises.stat(path.join(dir, d.name));
-          size = st.size;
-          mtime = st.mtime.toLocaleString();
-          mtimeMs = st.mtimeMs || 0;
-        } catch (_) {}
-        return {
-          name: d.name,
-          isDir: d.isDirectory(),
-          size,
-          sizeText: d.isDirectory() ? '—' : formatSize(size),
-          mtime,
-          mtimeMs,
-        };
-      }));
+      const items = new Array(names.length);
+      let next = 0;
+      const readStats = async () => {
+        while (next < names.length) {
+          const index = next++;
+          const entry = names[index];
+          let size = 0;
+          let mtime = '';
+          let mtimeMs = 0;
+          try {
+            const st = await fs.promises.stat(path.join(dir, entry.name));
+            size = st.size;
+            mtime = st.mtime.toLocaleString();
+            mtimeMs = st.mtimeMs || 0;
+          } catch (_) {}
+          const isDir = entry.isDirectory();
+          items[index] = { name: entry.name, isDir, size, sizeText: isDir ? '—' : formatSize(size), mtime, mtimeMs };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(names.length, LOCAL_STAT_CONCURRENCY) }, readStats));
       items.sort((a, b) => {
         if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
         return String(a.name).localeCompare(String(b.name));
       });
+      if (Date.now() - started >= 250) {
+        this.log?.info('sftp', 'local list done', { count: items.length, ms: Date.now() - started });
+      }
       return { path: dir, items, home: os.homedir() };
     } catch (e) {
       this.log && this.log.error('sftp', 'local list failed', { path: dir, code: e.code, message: e.message });
@@ -907,20 +956,22 @@ class SftpManager {
     const remotePath = task.targetPath;
     const size = task.size;
     const sftp = c.sftp;
-    let localFd = null;
+    let localFile = null;
     let handle = null;
     const CHUNK = c.tune.chunkBytes;
     let queued = 0;
     let inFlight = 0;
     let finished = false;
 
+    const closeLocal = () => {
+      if (localFile) {
+        task._localClose = localFile.close();
+        localFile = null;
+      }
+      return task._localClose;
+    };
     const release = () => {
-      try {
-        if (localFd != null) {
-          fs.closeSync(localFd);
-          localFd = null;
-        }
-      } catch (_) {}
+      closeLocal()?.catch(() => {});
       try {
         if (handle != null) {
           const h = handle;
@@ -932,6 +983,7 @@ class SftpManager {
     task._release = release;
 
     const fail = (err) => {
+      finished = true;
       // 取消已关掉 handle，在途回调随后带错回来；这时不能把 canceled 覆盖成 error
       if (task.status === 'canceled') {
         release();
@@ -954,31 +1006,6 @@ class SftpManager {
 
     if (task.status === 'canceled') return;
 
-    // Preflight: many Windows system files (NTUSER.DAT etc.) are EBUSY/EPERM locked
-    try {
-      const probeFd = fs.openSync(localPath, 'r');
-      try {
-        fs.readSync(probeFd, Buffer.alloc(1), 0, 1, 0);
-      } finally {
-        fs.closeSync(probeFd);
-      }
-    } catch (e) {
-      return fail(
-        Object.assign(new Error('cannot read local file: ' + `${e.code || ''} ${e.message}`.trim()), {
-          code: 'LOCAL_READ',
-        })
-      );
-    }
-    try {
-      localFd = fs.openSync(localPath, 'r');
-    } catch (e) {
-      return fail(
-        Object.assign(new Error('cannot read local file: ' + `${e.code || ''} ${e.message}`.trim()), {
-          code: 'LOCAL_READ',
-        })
-      );
-    }
-
     const pump = () => {
       if (finished) return;
       if (task.status === 'canceled') {
@@ -994,42 +1021,33 @@ class SftpManager {
         const n = Math.min(CHUNK, size - start);
         queued += n;
         const cbuf = Buffer.allocUnsafe(n);
-        let got = 0;
-        try {
-          got = fs.readSync(localFd, cbuf, 0, n, start);
-        } catch (e) {
-          finished = true;
-          // EBUSY/EPERM 之类要按「读不了本地文件」定性，界面才有中文可译；原文留给行与日志
-          return fail(Object.assign(new Error(`${e.code || ''} ${e.message}`.trim()), { code: 'LOCAL_READ' }));
-        }
-        if (got < n) {
-          // 本地文件在传输中被改小：cbuf 尾部是没写过的内存，按原长度发出去就是往远端写脏数据
-          finished = true;
-          return fail(
-            Object.assign(new Error(`local file shrank during transfer: expected ${n} bytes, read ${got}`), {
-              code: 'LOCAL_READ',
-            })
-          );
-        }
         inFlight++;
-        sftp.write(handle, cbuf, 0, n, start, (werr) => {
-          if (finished) return;
-          inFlight--;
-          if (werr) {
+        localFile.read(cbuf, 0, n, start).then(({ bytesRead }) => {
+          if (finished || task.status === 'canceled') return;
+          if (bytesRead < n) {
             finished = true;
-            return fail(werr);
+            return fail(Object.assign(new Error(`local file shrank during transfer: expected ${n} bytes, read ${bytesRead}`), { code: 'LOCAL_READ' }));
           }
-          task.transferred += n;
-          this._progress(task);
-          pump();
-        });
+          sftp.write(handle, cbuf, 0, n, start, (werr) => {
+            if (finished || task.status === 'canceled') return;
+            inFlight--;
+            if (werr) {
+              finished = true;
+              return fail(werr);
+            }
+            task.transferred += n;
+            this._progress(task);
+            pump();
+          });
+        }, (error) => {
+          if (finished || task.status === 'canceled') return;
+          finished = true;
+          fail(Object.assign(error, { code: 'LOCAL_READ' }));
+        }).catch(fail);
       }
       if (queued >= size && inFlight === 0) {
         finished = true;
-        try {
-          fs.closeSync(localFd);
-          localFd = null;
-        } catch (_) {}
+        closeLocal()?.catch(() => {});
         const closePart = (error) => {
           if (task.status === 'canceled') return;
           if (error) return fail(error);
@@ -1082,7 +1100,22 @@ class SftpManager {
       }
       pump();
     };
-    openRemote().catch(fail);
+    const open = async () => {
+      try {
+        task._openingLocal = fs.promises.open(localPath, 'r').then((file) => { localFile = file; });
+        await task._openingLocal;
+        if (task.status === 'canceled') return release();
+        // Windows 上某些文件可以打开，但读时才会返回占用错误。
+        await localFile.read(Buffer.alloc(1), 0, 1, 0);
+      } catch (error) {
+        return fail(Object.assign(new Error('cannot read local file: ' + error.message), { code: 'LOCAL_READ' }));
+      } finally {
+        task._openingLocal = null;
+      }
+      if (task.status === 'canceled') return release();
+      await openRemote();
+    };
+    open().catch(fail);
   }
 
   download({ connId, remotePath, localPath, taskId, overwrite }) {
@@ -1116,7 +1149,7 @@ class SftpManager {
     // from received bytes, so the loop/completion only trusts the real size.
     let knownSize = false;
 
-    c.sftp.stat(remotePath, (statErr, st) => {
+    c.sftp.stat(remotePath, async (statErr, st) => {
       if (!statErr && st) {
         const stSize = Number(st.size) || 0;
         task.size = stSize;
@@ -1131,15 +1164,18 @@ class SftpManager {
       let eof = false;
       let finished = false;
       let handle = null;
-      let outFd = null;
+      let localFile = null;
+
+      const closeLocal = () => {
+        if (localFile) {
+          task._localClose = localFile.close();
+          localFile = null;
+        }
+        return task._localClose;
+      };
 
       const release = () => {
-        try {
-          if (outFd != null) {
-            fs.closeSync(outFd);
-            outFd = null;
-          }
-        } catch (_) {}
+        closeLocal()?.catch(() => {});
         try {
           if (handle != null) {
             const h = handle;
@@ -1168,8 +1204,8 @@ class SftpManager {
             code: task.errorCode,
             message: task.error,
           });
-        this._progress(task);
         release();
+        this._progress(task);
       };
 
       if (task.status === 'canceled') return;
@@ -1177,15 +1213,21 @@ class SftpManager {
       // 与上传同一条口径：先写 .part，整份齐了才改名，取消不会毁掉本机既有同名文件
       task.partPath = path.join(path.dirname(localPath), task.partName);
       try {
-        outFd = fs.openSync(task.partPath, 'wx');
+        task._openingPart = fs.promises.open(task.partPath, 'wx').then((handle) => {
+          localFile = handle;
+          task._touched = true;
+        });
+        await task._openingPart;
       } catch (e) {
         return fail(
           Object.assign(new Error('cannot write local file: ' + `${e.code || ''} ${e.message}`.trim()), {
             code: 'LOCAL_WRITE',
           })
         );
+      } finally {
+        task._openingPart = null;
       }
-      task._touched = true;
+      if (task.status === 'canceled') return release();
 
       sftp.open(remotePath, 'r', (err, h) => {
         if (err) return fail(err);
@@ -1193,7 +1235,7 @@ class SftpManager {
         const shortReads = [];
         const readRange = (buffer, start, offset, pump) => {
           const remaining = buffer.length - offset;
-          sftp.read(handle, buffer, offset, remaining, start + offset, (rerr, br) => {
+          sftp.read(handle, buffer, offset, remaining, start + offset, async (rerr, br) => {
             if (finished) return;
             if (task.status === 'canceled') return release();
             if (rerr) return fail(rerr);
@@ -1206,19 +1248,21 @@ class SftpManager {
               pump();
               return;
             }
-            inFlight--;
             const length = offset + br;
             if (length > 0) {
               try {
-                const written = fs.writeSync(outFd, buffer, 0, length, start);
-                if (written !== length) throw new Error(`wrote ${written} of ${length} downloaded bytes`);
+                const { bytesWritten } = await localFile.write(buffer, 0, length, start);
+                if (bytesWritten !== length) throw new Error(`wrote ${bytesWritten} of ${length} downloaded bytes`);
               } catch (error) {
+                if (finished || task.status === 'canceled') return;
                 return fail(Object.assign(error, { code: 'LOCAL_WRITE' }));
               }
+              if (finished || task.status === 'canceled') return;
               task.transferred += length;
               if (!knownSize) task.size = task.transferred;
               this._progress(task);
             }
+            inFlight--;
             if (!knownSize) {
               queued = start + length;
               eof = !br;
@@ -1226,7 +1270,7 @@ class SftpManager {
             pump();
           });
         };
-        const pump = () => {
+        const pump = async () => {
           if (finished) return;
           if (task.status === 'canceled') {
             release();
@@ -1251,13 +1295,12 @@ class SftpManager {
           }
           if (inFlight === 0 && (eof || (knownSize && queued >= task.size))) {
             finished = true;
-            const fd = outFd;
-            outFd = null;
             try {
-              fs.closeSync(fd);
+              await closeLocal();
             } catch (error) {
               return fail(Object.assign(error, { code: 'LOCAL_WRITE' }));
             }
+            if (task.status === 'canceled') return release();
             sftp.close(handle, (ce) => {
               handle = null;
               if (ce) return fail(ce);
@@ -1288,8 +1331,7 @@ class SftpManager {
       task.speed = 0;
       if (c) {
         this._freeSlot(c, task);
-        const i = c.xferQueue.indexOf(taskId);
-        if (i >= 0) c.xferQueue.splice(i, 1);
+        c.xferQueue.delete(taskId);
         this._drainConn(task.connId);
       }
     } else {
@@ -1297,7 +1339,7 @@ class SftpManager {
       task.status = 'queued';
       if (c) {
         this._freeSlot(c, task);
-        if (c.xferQueue.indexOf(taskId) < 0) c.xferQueue.push(taskId);
+        c.xferQueue.add(taskId);
         this._drainConn(task.connId);
       } else {
         // Session is gone; nothing will schedule it, so hand the pump back directly
@@ -1342,7 +1384,8 @@ class SftpManager {
     if (c.closeCleanup) return c.closeCleanup;
     c.closing = true;
     this.onClose?.(connId);
-    c.xferQueue.length = 0;
+    c.xferQueue.clear();
+    c.xferCursor = null;
     const tasks = [...this.tasks.values()].filter((task) => task.connId === connId);
     this.log &&
       this.log.info('sftp', 'sftp closed', { assetId: c.assetId, host: c.host, port: c.port, connId });
@@ -1366,10 +1409,7 @@ class SftpManager {
     task.paused = false;
     task._resume = null;
     const c = this.conns.get(task.connId);
-    if (c) {
-      const i = c.xferQueue.indexOf(task.taskId);
-      if (i >= 0) c.xferQueue.splice(i, 1);
-    }
+    c?.xferQueue.delete(task.taskId);
     // release file handles before delete (Windows cannot unlink while fd is open)
     try {
       if (typeof task._release === 'function') task._release();
@@ -1402,19 +1442,28 @@ class SftpManager {
   async _removeTasks(tasks) {
     const needClean = [];
     const finalizing = [];
-    for (const task of tasks) {
-      if (task._placement || task._removeAfterPlacement) {
-        task._removeAfterPlacement ??= task._placement.then(async (committed) => {
-          clearTimeout(task._pruneTimer);
-          const results = committed ? [] : await this._cleanupCanceledTasks([task]);
-          this.tasks.delete(task.taskId);
-          return results;
-        });
-        finalizing.push(task._removeAfterPlacement);
-        continue;
+    const conns = new Set(tasks.map(({ connId }) => this.conns.get(connId)).filter(Boolean));
+    for (const conn of conns) conn.canceling = true;
+    try {
+      for (const task of tasks) {
+        if (task._placement || task._removeAfterPlacement) {
+          task._removeAfterPlacement ??= task._placement.then(async (committed) => {
+            clearTimeout(task._pruneTimer);
+            const results = committed ? [] : await this._cleanupCanceledTasks([task]);
+            this._forgetTask(task);
+            return results;
+          });
+          finalizing.push(task._removeAfterPlacement);
+          continue;
+        }
+        if (this._markCanceled(task)) needClean.push(task);
+        this._forgetTask(task);
       }
-      if (this._markCanceled(task)) needClean.push(task);
-      this.tasks.delete(task.taskId);
+    } finally {
+      for (const conn of conns) {
+        conn.canceling = false;
+        this._drainConn(conn.connId);
+      }
     }
     const [afterPlacement, direct] = await Promise.all([
       Promise.all(finalizing),
@@ -1448,11 +1497,11 @@ class SftpManager {
   }
 
   async _runPool(fns, limit) {
-    const pending = fns.slice();
+    let next = 0;
     const results = [];
     const worker = async () => {
-      while (pending.length) {
-        const fn = pending.shift();
+      while (next < fns.length) {
+        const fn = fns[next++];
         try {
           results.push(await fn());
         } catch (error) {
@@ -1461,7 +1510,7 @@ class SftpManager {
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(limit, pending.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(limit, fns.length) }, worker));
     return results;
   }
 
@@ -1509,23 +1558,32 @@ class SftpManager {
     }
   }
 
-  _placeLocalPart(task, onDone, onError) {
+  async _placeLocalPart(task, onDone, onError) {
+    const { promise, resolve } = Promise.withResolvers();
+    task._placement = promise;
+    let error;
     try {
-      if (task.overwrite) fs.renameSync(task.partPath, task.targetPath);
+      if (task.overwrite) await fs.promises.rename(task.partPath, task.targetPath);
       else {
         try {
-          fs.linkSync(task.partPath, task.targetPath);
+          await fs.promises.link(task.partPath, task.targetPath);
         } catch (error) {
           if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(error.code)) throw error;
-          fs.copyFileSync(task.partPath, task.targetPath, fs.constants.COPYFILE_EXCL);
+          await fs.promises.copyFile(task.partPath, task.targetPath, fs.constants.COPYFILE_EXCL);
         }
         try {
-          fs.unlinkSync(task.partPath);
+          await fs.promises.unlink(task.partPath);
         } catch (error) {
           this.log?.warn('sftp', 'download partial cleanup failed', { connId: task.connId, code: error.code });
         }
       }
-    } catch (error) {
+    } catch (cause) {
+      error = cause;
+    } finally {
+      task._placement = null;
+      resolve(!error);
+    }
+    if (error) {
       this.log && this.log.warn('sftp', 'local rename into place failed', {
         path: task.targetPath, code: error.code, message: error.message,
       });
@@ -1544,6 +1602,7 @@ class SftpManager {
     try {
       if (typeof task._release === 'function') task._release();
     } catch (_) {}
+    if (task._localClose) await task._localClose.catch(() => {});
     // 没打开过 .part（还在排队、重连等握手阶段）就没有残留可清；去删 targetPath 会毁掉覆盖前已存在的文件
     if (!task._touched || !task.partPath) return;
     const p = task.partPath;
@@ -1552,7 +1611,7 @@ class SftpManager {
     if (task.direction === 'download') {
       for (let i = 0; i < 6; i++) {
         try {
-          fs.unlinkSync(p);
+          await fs.promises.unlink(p);
           this.log && this.log.info('sftp', 'removed partial local file', { path: p });
           return true;
         } catch (e) {
@@ -1596,7 +1655,7 @@ class SftpManager {
    *  reported; a queued task's row already exists in the tree and gets its running transition
    *  through the progress event. */
   listTasks(connId) {
-    const live = [...this.tasks.values()].filter((task) => task.status !== 'queued' && task.connId === connId);
+    const live = [...(this.reportedTasks.get(connId) || [])].filter((task) => task.status !== 'queued');
     return live.map((task) => ({
       taskId: task.taskId,
       name: task.name,
@@ -1646,6 +1705,7 @@ class SftpManager {
     const ids = [...this.conns.keys()];
     return Promise.all(ids.map((id) => this.beginSessionClose(id))).then(() => {
       ids.forEach((id) => this.finishSessionClose(id));
+      this.flushProgress();
     });
   }
 }

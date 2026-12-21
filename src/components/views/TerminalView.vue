@@ -1247,11 +1247,15 @@ export default {
           return;
         }
         if (awaitingReplay) return;
-        const chunk = this.chunkToWrite(payload);
+        const ack = Number.isSafeInteger(payload?.ack) ? payload.ack : null;
+        const chunk = this.chunkToWrite(ack === null ? payload : payload.text);
         if (chunk == null) return;
         // 没在显示的终端才需要分辨「有没有新内容」：写之前记一份指纹，解析完再比
-        const mark = this.isWatched() ? null : this.activityMark();
-        if (mark) this.term.write(chunk, () => this.commitActivity(mark));
+        const mark = this.isWatched() || store.tabs.find((tab) => tab.id === this.sessionId)?.activity ? null : this.activityMark();
+        if (mark || ack !== null) this.term.write(chunk, () => {
+          if (mark) this.commitActivity(mark);
+          if (ack !== null && isCurrent()) api.sshAcknowledgeOutput(sid, ack).catch(() => {});
+        });
         else this.term.write(chunk);
       });
       this.offState = api.onSshState((ev) => {

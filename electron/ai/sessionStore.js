@@ -23,6 +23,8 @@ const { attachmentIds } = require('@/electron/ai/aiAttachments');
 const ROOT_DIR = 'ai-sessions';
 const INDEX_FILE = 'index.list';
 const INDEX_VERSION = 2;
+const LIST_BATCH = 16;
+const USAGE_CACHE_LIMIT = 4096;
 const ASSET_KEY = /^a-[a-zA-Z0-9-]{1,64}$/;
 const PROTOCOL_KEY = /^[a-z0-9-]{1,16}$/;
 const SESSION_KEY = /^ais-[a-zA-Z0-9-]{1,64}$/;
@@ -148,6 +150,8 @@ class AiSessionStore {
     this.store = store;
     this.log = log;
     this.restoringFiles = new Set();
+    this.lastArchive = null;
+    this.usageCache = new Map();
   }
 
   root(dataDir = this.store.library?.dataDir ?? this.store.dataDir()) {
@@ -184,6 +188,10 @@ class AiSessionStore {
   }
 
   async list(assetId, protocol, dataDir) {
+    return (await this.listRecords(assetId, protocol, dataDir)).map(({ summary }) => summary);
+  }
+
+  async listRecords(assetId, protocol, dataDir, includeUsage = false) {
     const dir = this.dirOf(assetId, protocol, dataDir);
     let names;
     try {
@@ -197,35 +205,41 @@ class AiSessionStore {
     }
     const cached = this._readIndex(dir);
     const files = cached ? { ...cached } : {};
+    const out = [];
     let dirty = !cached;
     // 目录里已删除的文件，对应条目一并去掉
     for (const name of Object.keys(files)) {
       if (!onDisk.has(name)) {
         delete files[name];
+        this.usageCache.delete(path.join(dir, name));
         dirty = true;
       }
     }
     // 新出现或 mtime/大小变过的文件才单独读取，其余直接复用摘要
-    for (const name of onDisk) {
-      let st;
-      try {
-        st = await fsp.stat(path.join(dir, name));
-      } catch (_) {
-        continue;
-      }
-      const prev = files[name];
-      if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) continue;
-      const rec = await this._readFileAsync(path.join(dir, name), true);
-      files[name] = { mtimeMs: st.mtimeMs, size: st.size, summary: rec ? summaryOf(rec) : null };
-      dirty = true;
+    const candidates = [...onDisk];
+    for (const name of candidates) if (!Object.hasOwn(files, name)) files[name] = undefined;
+    const order = new Map(Object.keys(files).map((name, index) => [name, index]));
+    for (let i = 0; i < candidates.length; i += LIST_BATCH) {
+      const batch = await Promise.all(candidates.slice(i, i + LIST_BATCH).map(async (name) => {
+        const file = path.join(dir, name);
+        const st = await fsp.stat(file).catch(() => null);
+        const old = files[name];
+        if (!st) return old?.summary ? { name, summary: old.summary } : null;
+        const stamp = `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+        if (old && old.mtimeMs === st.mtimeMs && old.size === st.size) {
+          return old.summary ? { name, file, stamp, summary: old.summary } : null;
+        }
+        const rec = await this._readFileAsync(file, true);
+        const summary = rec ? summaryOf(rec) : null;
+        files[name] = { mtimeMs: st.mtimeMs, size: st.size, summary };
+        dirty = true;
+        if (rec && includeUsage) this.cacheUsage(file, stamp, rec);
+        return summary ? { name, file, stamp, summary } : null;
+      }));
+      out.push(...batch.filter(Boolean));
     }
     if (dirty) this._writeIndex(dir, files);
-    const out = [];
-    for (const name of Object.keys(files)) {
-      const summary = files[name] && files[name].summary;
-      if (summary) out.push(summary);
-    }
-    out.sort((a, b) => b.updatedAt - a.updatedAt);
+    out.sort((a, b) => (b.summary.updatedAt - a.summary.updatedAt) || (order.get(a.name) - order.get(b.name)));
     return out;
   }
 
@@ -239,7 +253,7 @@ class AiSessionStore {
   write(record, dataDir) {
     const file = this.fileOf(record.assetId, record.protocol, record.id, dataDir);
     this.assertWritable(file);
-    const prev = this._readFile(file);
+    const prev = this._previousArchive(file);
     const context = normalizeContext(record.context);
     // touch=false 表示「内容没变、只换了标题」的写回（AI 自动命名）：沿用原来的 updatedAt，
     // 否则列表排序与未读标记都会被这次纯展示性的写盘搅乱。
@@ -282,8 +296,9 @@ class AiSessionStore {
     if (draftIds.length) rec.draftAttachmentIds = draftIds;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     // 先写临时文件再改名：中途崩溃不会留下半截 JSON
-    fs.writeFileSync(file + '.tmp', JSON.stringify(rec, null, 2), 'utf8');
+    fs.writeFileSync(file + '.tmp', JSON.stringify(rec), 'utf8');
     fs.renameSync(file + '.tmp', file);
+    this._rememberArchive(file, rec);
     const summary = summaryOf(rec);
     this._indexPut(path.dirname(file), path.basename(file), file, summary);
     this.log && this.log.info('ai', 'ai session archived', { file: path.basename(file), assetId: rec.assetId, messages: rec.messages.length });
@@ -416,24 +431,22 @@ class AiSessionStore {
       const protocol = name.slice(sep + 2);
       let summaries;
       try {
-        summaries = await this.list(assetId, protocol, dataDir);
+        summaries = await this.listRecords(assetId, protocol, dataDir, true);
       } catch (_) {
         continue;
       }
-      for (const sum of summaries) {
+      for (const { summary: sum, file, stamp } of summaries) {
         if (sinceMs && (sum.updatedAt || 0) < sinceMs) continue;
-        let rec;
-        try {
-          rec = await this._readFileAsync(this.fileOf(assetId, protocol, sum.id, dataDir), true);
-        } catch (_) {
-          continue;
+        if (!file || !SESSION_KEY.test(sum.id) || path.basename(file) !== sum.id + '.json') continue;
+        let cached = this.usageCache.get(file);
+        if (cached?.stamp !== stamp) {
+          const rec = await this._readFileAsync(file, true);
+          if (!rec) continue;
+          cached = this.cacheUsage(file, stamp, rec);
         }
-        if (!rec || !Array.isArray(rec.messages)) continue;
         let hit = false;
-        let tools = 0;
-        let at = 0;
-        const emitTurn = (turn, turnTools, turnAt) => {
-          if (sinceMs && turnAt && turnAt < sinceMs) return;
+        for (const { turn, tools: turnTools, at: turnAt } of cached.turns) {
+          if (sinceMs && turnAt && turnAt < sinceMs) continue;
           const key = turn.model || '';
           const b = buckets.get(key) || { model: key, turns: 0, promptTokens: 0, completionTokens: 0, tools: 0, ms: 0 };
           b.turns += 1;
@@ -450,7 +463,7 @@ class AiSessionStore {
             unknown.ms += turn.ms || 0;
           }
           hit = true;
-          const ts = turnAt || rec.updatedAt || 0;
+          const ts = turnAt || cached.updatedAt || 0;
           if (ts >= oldest) {
             const d = new Date(ts);
             const day = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -460,18 +473,6 @@ class AiSessionStore {
             cur.tout += turn.completionTokens || 0;
             dm[key] = cur;
             days.set(day, dm);
-          }
-        };
-        for (const m of rec.messages) {
-          if (m.role === 'user') {
-            // 插话没有 at，不覆盖段首提问时间；一段提问到下一个 turn 标记之间共用一个时间戳
-            if (m.at > 0 && !at) at = m.at;
-          } else if (m.role === 'step') {
-            tools += 1;
-          } else if (m.role === 'turn') {
-            emitTurn(m, tools, at);
-            tools = 0;
-            at = 0;
           }
         }
         if (hit) sessions += 1;
@@ -484,6 +485,25 @@ class AiSessionStore {
       .sort((a, b) => (a[0] < b[0] ? -1 : 1))
       .map(([d, modelsOfDay]) => ({ d, models: modelsOfDay }));
     return { sessions, unknown, models, days: dayList };
+  }
+
+  cacheUsage(file, stamp, record) {
+    const turns = [];
+    let at = 0;
+    let tools = 0;
+    for (const entry of record.messages) {
+      if (entry.role === 'user' && entry.at > 0 && !at) at = entry.at;
+      else if (entry.role === 'step') tools++;
+      else if (entry.role === 'turn') {
+        turns.push({ turn: entry, at, tools });
+        at = 0;
+        tools = 0;
+      }
+    }
+    this.usageCache.delete(file);
+    this.usageCache.set(file, { stamp, updatedAt: record.updatedAt, turns });
+    if (this.usageCache.size > USAGE_CACHE_LIMIT) this.usageCache.delete(this.usageCache.keys().next().value);
+    return this.usageCache.get(file);
   }
 
   /** 读取目录摘要缓存；缺失、损坏或版本不符一律返回 null，交调用方整目录重建。 */
@@ -528,12 +548,44 @@ class AiSessionStore {
     this._writeIndex(dir, files);
   }
 
-  _readFile(file, skipContext) {
+  _previousArchive(file) {
+    const cached = this.lastArchive;
+    if (cached?.file === file) {
+      const current = this._archiveStamp(file);
+      if (current && current === cached.stamp) return cached.metadata;
+    }
+    // 正文与上下文会整体替换，旧文件只用于继承元数据。
+    const record = this._readJson(file);
+    return record && typeof record.id === 'string' && Array.isArray(record.messages) ? record : null;
+  }
+
+  _rememberArchive(file, record) {
+    const stamp = this._archiveStamp(file);
+    const { createdAt, updatedAt, pinned, modelRef, permission, permissionRules, workflows, jobs, draft, draftAttachmentIds } = record;
+    this.lastArchive = stamp ? {
+      file, stamp, metadata: { createdAt, updatedAt, pinned, modelRef, permission, permissionRules, workflows, jobs, draft, draftAttachmentIds },
+    } : null;
+  }
+
+  _archiveStamp(file) {
     try {
-      return this._parseRecord(JSON.parse(fs.readFileSync(file, 'utf8')), skipContext);
+      const st = fs.statSync(file, { bigint: true });
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  _readJson(file) {
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch (_) {
       return null;
     }
+  }
+
+  _readFile(file) {
+    return this._parseRecord(this._readJson(file));
   }
 
   /** list 的逐文件读取走异步版，避免列历史时同步读整份文件把主进程卡住。 */

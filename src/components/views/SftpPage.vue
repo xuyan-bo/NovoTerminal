@@ -9,6 +9,7 @@
         side="local"
         :style="{ width: leftPct + '%' }"
         :items="localItems"
+        :directory="localPath"
         :path-input="localPathInput"
         :selected="localSel"
         :sort="localSort"
@@ -98,6 +99,7 @@
             <sftp-file-panel
               side="remote"
               :items="s.remoteItems"
+              :directory="s.remotePath"
               :path-input="s.remotePathInput"
               :selected="s.remoteSel"
               :sort="s.remoteSort"
@@ -176,7 +178,7 @@ import CtxMenu from '@/src/components/common/CtxMenu.vue';
 import SftpNameDialog from '@/src/components/dialogs/SftpNameDialog.vue';
 import SftpFilePanel from '@/src/components/sftp/SftpFilePanel.vue';
 import SftpTransferQueue from '@/src/components/sftp/SftpTransferQueue.vue';
-import { PARENT_ROW, joinLocal, joinRemote, localPathOf, parentLocal, parentRemote, sortItems } from '@/src/components/sftp/utils';
+import { PARENT_ROW, joinLocal, joinRemote, localPathOf, panelListingItems, parentLocal, parentRemote, sortItems } from '@/src/components/sftp/utils';
 import taskMethods from '@/src/components/sftp/taskMethods';
 import transferMethods from '@/src/components/sftp/transferMethods';
 import dragDropMethods from '@/src/components/sftp/dragDropMethods';
@@ -333,11 +335,14 @@ export default {
   async mounted() {
     this._offProgress =
       api.onSftpProgress &&
-      api.onSftpProgress((p) => {
-        if (!p || !p.taskId) return;
+      api.onSftpProgress((payload) => {
         // 进度事件带 connId：后台页签的传输也要继续更新自己的任务行
-        const s = this.sessions.find((x) => x.connId === p.connId);
-        if (s) this.queueProgress(s, p);
+        const sessions = new Map(this.sessions.map((s) => [s.connId, s]));
+        for (const progress of Array.isArray(payload) ? payload : [payload]) {
+          if (!progress?.taskId || !progress.connId) continue;
+          const session = sessions.get(progress.connId);
+          if (session) this.queueProgress(session, progress);
+        }
       });
     // 连接被服务端或网络断开：主进程只报这一条，页签状态由这里改
     this._offState =
@@ -417,7 +422,7 @@ export default {
     if (this._destroyed) return;
     this._pollTimer = setInterval(() => {
       this.sessions.forEach((s) => {
-        if (s.connId) this.syncTasks(s);
+        if (s.connId && (this.hasActiveTransfer(s) || s.tasks.some((task) => task.status === 'done'))) this.syncTasks(s);
       });
     }, 1000);
     window.addEventListener('beforeunload', this.onUnload);
@@ -515,15 +520,8 @@ export default {
     },
     async bootLocal() {
       if (!api.sftpLocalList) return;
-      try {
-        const local = unwrap(await api.sftpLocalList());
-        if (this._destroyed) return;
-        this.localHome = local.home || local.path;
-        await this.goLocal(local.path || this.localHome);
-        this.refreshClipFiles();
-      } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
-      }
+      await this.goLocal();
+      if (!this._destroyed && this.localPath) this.refreshClipFiles();
     },
     bootSession(s) {
       if (!s?.alive || !api.sftpOpen) return;
@@ -876,13 +874,13 @@ export default {
       if (this.localLoading) return;
       this.localLoading = true;
       try {
-        const r = unwrap(await api.sftpLocalList(p));
+        const r = unwrap(await api.sftpLocalList(p, true));
+        if (this._destroyed) return;
         this.localComputer = false;
         this.localPath = r.path;
         this.localPathInput = r.path;
-        if (r.home) this.localHome = r.home;
-        const items = (r.items || []).filter((x) => x.name !== '.' && x.name !== '..');
-        this.localItems = sortItems([PARENT_ROW, ...items], this.localSort);
+        this.localHome = r.home || this.localHome || r.path;
+        this.localItems = panelListingItems(r, this.localSort);
         this.localSel = [];
         this.localAnchor = '';
       } catch (e) {
@@ -917,13 +915,12 @@ export default {
       s.remoteLoading = true;
       let failed = null;
       try {
-        const r = unwrap(await api.sftpList(connId, target));
+        const r = unwrap(await api.sftpList(connId, target, true));
         if (!s.alive || s.connId !== connId) return;
         s.remotePath = r.path || target;
         s.remotePathInput = s.remotePath;
         s.directoryReady = true;
-        const items = (r.items || []).filter((x) => x.name !== '.' && x.name !== '..');
-        s.remoteItems = sortItems([PARENT_ROW, ...items], s.remoteSort);
+        s.remoteItems = panelListingItems(r, s.remoteSort);
         s.remoteSel = [];
         s.remoteAnchor = '';
       } catch (e) {

@@ -136,6 +136,12 @@
 </template>
 
 <script>
+import { init, use } from 'echarts/core';
+import { LineChart, PieChart } from 'echarts/charts';
+import { GraphicComponent, GridComponent, TooltipComponent } from 'echarts/components';
+import { CanvasRenderer } from 'echarts/renderers';
+
+use([LineChart, PieChart, GraphicComponent, GridComponent, TooltipComponent, CanvasRenderer]);
 const HISTORY = 45;
 
 export default {
@@ -348,18 +354,11 @@ export default {
           existing.dispose();
         } catch (_) {}
       }
-      this._charts[refName] = this._echarts.init(el);
+      this._charts[refName] = init(el);
       return this._charts[refName];
     },
-    async renderCharts() {
+    renderCharts() {
       if (this.state !== 'live' || !this.snapshot) return;
-      if (!this._echarts) {
-        try {
-          this._echarts = await import('echarts');
-        } catch (_) {
-          return;
-        }
-      }
       const c = this.palette();
       const axis = (formatter) => ({
         type: 'value',

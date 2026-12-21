@@ -10,6 +10,8 @@ import AiMarkdown from '@/src/components/common/AiMarkdown.vue';
 import { api } from '@/src/store';
 
 vi.mock('@/src/store', () => ({ api: { clipboardWriteText: vi.fn() } }));
+const { worker } = vi.hoisted(() => ({ worker: { postMessage: vi.fn(), terminate: vi.fn() } }));
+vi.mock('@/src/lib/markdownWorker.js?worker', () => ({ default: function MarkdownWorker() { return worker; } }));
 
 /** scoped 样式会给每个元素加 data-v-xxx，断言只关心结构，先抹掉。 */
 const render = async (text) =>
@@ -26,6 +28,34 @@ describe('AiMarkdown', () => {
 
   it('代码块保留原文', async () => {
     expect(await render('```\nls -l\n```')).toContain('<pre class="md-code">ls -l</pre>');
+  });
+
+  it('长回复只保留一个正在解析的版本，结束后提交最后一版', () => {
+    vi.stubGlobal('Worker', function Worker() {});
+    worker.postMessage.mockClear();
+    worker.terminate.mockClear();
+    const view = { ...AiMarkdown.data.call({ text: '' }), ...AiMarkdown.methods, cursor: true };
+    AiMarkdown.created.call(view);
+    try {
+      const first = 'm'.repeat(20000);
+      const last = first + 'final';
+      view.schedule(first);
+      view.schedule(first + 'intermediate');
+      view.schedule(last);
+      expect(worker.postMessage.mock.calls).toEqual([[first]]);
+      view.cursor = false;
+      view.commit();
+      worker.onmessage({ data: [{ type: 'paragraph', text: first }] });
+      expect(view.source).toBe('');
+      expect(worker.postMessage.mock.calls).toEqual([[first], [last]]);
+      worker.onmessage({ data: [{ type: 'paragraph', text: last }] });
+      expect(view.source).toBe(last);
+      expect(view.workerTokens[0].text).toBe(last);
+      expect(worker.terminate).toHaveBeenCalledOnce();
+    } finally {
+      AiMarkdown.beforeUnmount.call(view);
+      vi.unstubAllGlobals();
+    }
   });
 
   it('剪贴板返回失败时提示错误，重新复制成功后才显示已复制', async () => {

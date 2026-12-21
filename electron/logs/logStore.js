@@ -6,6 +6,9 @@ const LEVEL_ORDER = { error: 0, warn: 1, info: 2 };
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 const LOG_TOTAL_DEFAULT_BYTES = 20 * 1024 * 1024;
 const LOG_QUERY_MAX_LIMIT = 500;
+const LOG_FLUSH_MS = 40;
+const LOG_BATCH_ENTRIES = 256;
+const FILTER_YIELD_LINES = 512;
 const HEAD_PROBE_BYTES = 64;
 const SENSITIVE_KEYS = new Set([
   'password',
@@ -104,6 +107,10 @@ class LogStore {
     this.keepBackups = this._backupCount(totalBytes);
     this.onNew = onNew || (() => {});
     this._indexMap = new Map(); // file -> { size, mtime, head, starts, ends, scanPos, key, ranges, upto }
+    this._entries = [];
+    this._flushTimer = null;
+    this._writes = Promise.resolve();
+    this._moves = 0;
     this.logFile = path.join(dir, 'app.log');
     try {
       fs.mkdirSync(dir, { recursive: true });
@@ -116,6 +123,10 @@ class LogStore {
 
   /** 日志总量改变后立即按新上限淘汰多余的历史文件 */
   setTotalBytes(totalBytes) {
+    return this._afterWrites(() => this._setTotalBytes(totalBytes));
+  }
+
+  _setTotalBytes(totalBytes) {
     const n = Number(totalBytes);
     if (!Number.isFinite(n) || n <= 0) return this.totalBytes;
     this.totalBytes = n;
@@ -135,6 +146,10 @@ class LogStore {
 
   /** 日志目录跟随「存储位置」：后续写入与查询都指向新目录 */
   setDir(dir) {
+    return this._afterWrites(() => this._setDir(dir));
+  }
+
+  _setDir(dir) {
     if (!dir || dir === this.dir) return this.dir;
     this.dir = dir;
     try {
@@ -145,49 +160,44 @@ class LogStore {
     return this.dir;
   }
 
-  async moveDir(dir, migrate) {
-    const pending = [];
-    this._pendingEntries = pending;
-    try {
-      return await migrate();
-    } finally {
-      this.setDir(dir);
-      this._pendingEntries = null;
-      for (const entry of pending) this.append(entry);
-    }
+  moveDir(dir, migrate) {
+    this._moves++;
+    return this._afterWrites(async () => {
+      try {
+        return await migrate();
+      } finally {
+        this._setDir(dir);
+        this._moves--;
+      }
+    });
   }
 
   _forget() {
     this._indexMap.clear();
   }
 
-  /** 从新到旧：app.log 最新，后缀越大越旧 */
-  _files() {
-    const out = [];
-    if (fs.existsSync(this.logFile)) out.push(this.logFile);
-    for (let i = 1; i <= this.keepBackups; i++) {
-      const f = this.logFile + '.' + i;
-      if (fs.existsSync(f)) out.push(f);
-    }
-    return out;
-  }
-
-  _readRange(file, pos, len) {
+  async _readRange(file, pos, len) {
     if (len <= 0) return Buffer.alloc(0);
-    const fd = fs.openSync(file, 'r');
+    const fd = await fs.promises.open(file, 'r');
     try {
-      const buf = Buffer.alloc(len);
-      return buf.subarray(0, fs.readSync(fd, buf, 0, len, pos));
+      const buf = Buffer.allocUnsafe(len);
+      let offset = 0;
+      while (offset < len) {
+        const { bytesRead } = await fd.read(buf, offset, len - offset, pos + offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      return buf.subarray(0, offset);
     } finally {
-      fs.closeSync(fd);
+      await fd.close();
     }
   }
 
-  _readHead(file, n) {
+  async _readHead(file, n) {
     try {
-      return this._readRange(file, 0, n).toString('utf8');
+      return await this._readRange(file, 0, n);
     } catch (_) {
-      return '';
+      return Buffer.alloc(0);
     }
   }
 
@@ -195,10 +205,10 @@ class LogStore {
    * 行字节索引。追加只会让文件变长、mtime 变新、开头字节不动，三条同时成立才敢只扫
    * 尾部；轮转把旧文件改名进来、切换存储位置把历史拼接进来，都会落到整份重建分支。
    */
-  _index(file) {
+  async _index(file) {
     let st;
     try {
-      st = fs.statSync(file);
+      st = await fs.promises.stat(file);
     } catch (_) {
       this._indexMap.delete(file);
       return null;
@@ -210,17 +220,16 @@ class LogStore {
       prev.scanPos > 0 &&
       st.size > prev.size &&
       st.mtimeMs >= prev.mtime &&
-      this._readHead(file, prev.head.length) === prev.head;
+      prev.head.length > 0 &&
+      (await this._readHead(file, prev.head.length)).equals(prev.head);
     let e;
     if (grown) {
-      e = prev;
-      e.size = st.size;
-      e.mtime = st.mtimeMs;
+      e = { ...prev, size: st.size, mtime: st.mtimeMs };
     } else {
       e = {
         size: st.size,
         mtime: st.mtimeMs,
-        head: this._readHead(file, Math.min(HEAD_PROBE_BYTES, st.size)),
+        head: await this._readHead(file, Math.min(HEAD_PROBE_BYTES, st.size)),
         starts: [],
         ends: [],
         scanPos: 0,
@@ -228,22 +237,22 @@ class LogStore {
         ranges: [],
         upto: 0,
       };
-      this._indexMap.set(file, e);
     }
-    this._scan(e, file, e.scanPos);
+    try {
+      await this._scan(e, file, e.scanPos);
+    } catch (_) {
+      return grown ? prev : null;
+    }
+    this._indexMap.set(file, e);
     return e;
   }
 
   /** 只把以换行收尾的非空行记进索引：写坏了的尾巴不入账，下次查询重看，total 因此不会虚高 */
-  _scan(e, file, from) {
+  async _scan(e, file, from) {
     if (e.size <= from) return;
-    let buf;
-    try {
-      buf = this._readRange(file, from, e.size - from);
-    } catch (_) {
-      return;
-    }
+    const buf = await this._readRange(file, from, e.size - from);
     let pos = 0;
+    let scanned = 0;
     for (;;) {
       const nl = buf.indexOf(0x0a, pos);
       if (nl < 0) break;
@@ -252,12 +261,13 @@ class LogStore {
         e.ends.push(from + nl);
       }
       pos = nl + 1;
+      if (++scanned % 4096 === 0) await new Promise((resolve) => setImmediate(resolve));
     }
     e.scanPos = from + pos;
   }
 
   /** 过滤命中行号：条件不变时只测试上次之后新增的行 */
-  _matched(e, file, key, test) {
+  async _matched(e, file, key, test) {
     if (e.key !== key) {
       e.key = key;
       e.ranges = [];
@@ -268,7 +278,7 @@ class LogStore {
     const a = e.starts[e.upto];
     let buf;
     try {
-      buf = this._readRange(file, a, e.ends[len - 1] + 1 - a);
+      buf = await this._readRange(file, a, e.ends[len - 1] + 1 - a);
     } catch (_) {
       return e.ranges;
     }
@@ -278,6 +288,7 @@ class LogStore {
         entry = JSON.parse(buf.toString('utf8', e.starts[n] - a, e.ends[n] - a));
       } catch (_) {}
       if (test(entry)) e.ranges.push(n);
+      if ((n - e.upto + 1) % FILTER_YIELD_LINES === 0) await new Promise((resolve) => setImmediate(resolve));
     }
     e.upto = len;
     return e.ranges;
@@ -290,13 +301,13 @@ class LogStore {
   }
 
   /** 取升序行号对应的记录：一次读出覆盖区间，不碰其余内容 */
-  _pick(e, file, idx) {
+  async _pick(e, file, idx) {
     const out = [];
     if (!e || !idx.length) return out;
     const a = e.starts[idx[0]];
     let buf;
     try {
-      buf = this._readRange(file, a, e.ends[idx[idx.length - 1]] + 1 - a);
+      buf = await this._readRange(file, a, e.ends[idx[idx.length - 1]] + 1 - a);
     } catch (_) {
       return out;
     }
@@ -320,9 +331,6 @@ class LogStore {
       meta: sanitizeMeta(meta),
     };
     this.append(entry);
-    try {
-      this.onNew(entry);
-    } catch (_) {}
     return entry;
   }
 
@@ -340,25 +348,34 @@ class LogStore {
 
   /** 从磁盘按分页取样：默认跨文件从新到旧、文件内从尾到头，order:'asc' 整体反向，只解析当前页需要的行 */
   list(filter = {}) {
+    return this._afterWrites(() => this._list(filter));
+  }
+
+  async _list(filter) {
     const limit = Math.min(LOG_QUERY_MAX_LIMIT, Math.max(1, Math.floor(Number(filter.limit)) || 200));
     const offset = Math.max(0, Math.floor(Number(filter.offset) || 0));
     const asc = filter.order === 'asc';
-    const files = this._files();
     const level = filter.level && LEVEL_ORDER[filter.level] !== undefined ? filter.level : '';
     const needle = String(filter.keyword || '').trim().toLowerCase();
     const hasFilter = Boolean(level || needle);
     const key = level + '|' + needle;
     const test = hasFilter ? makeTester(level, needle) : null;
-    const index = files.map((f) => this._index(f));
-    const hits = files.map((f, i) => (hasFilter && index[i] ? this._matched(index[i], f, key, test) : null));
-    const count = (i) => (hits[i] ? hits[i].length : index[i] ? index[i].starts.length : 0);
-
-    const total = files.reduce((n, f, i) => n + count(i), 0);
+    const files = [];
+    let total = 0;
+    for (let i = 0; i <= this.keepBackups; i++) {
+      const file = i ? this.logFile + '.' + i : this.logFile;
+      const index = await this._index(file);
+      if (!index) continue;
+      const hits = hasFilter ? await this._matched(index, file, key, test) : null;
+      const count = hits ? hits.length : index.starts.length;
+      files.push({ file, index, hits, count });
+      total += count;
+    }
     const entries = [];
     let skip = offset;
     for (let k = 0; k < files.length && entries.length < limit; k++) {
       const i = asc ? files.length - 1 - k : k;
-      const c = count(i);
+      const { file, index, hits, count: c } = files[i];
       if (skip >= c) {
         skip -= c;
         continue;
@@ -366,7 +383,7 @@ class LogStore {
       const want = limit - entries.length;
       const from = asc ? skip : Math.max(0, c - skip - want);
       const to = asc ? Math.min(c, skip + want) : c - skip;
-      const part = this._pick(index[i], files[i], hits[i] ? hits[i].slice(from, to) : this._seq(from, to));
+      const part = await this._pick(index, file, hits ? hits.slice(from, to) : this._seq(from, to));
       if (asc) {
         for (let j = 0; j < part.length; j++) entries.push(part[j]);
       } else {
@@ -377,10 +394,14 @@ class LogStore {
     return { entries, total, offset, limit };
   }
 
-  clear() {
-    if (this._pendingEntries) {
+  async clear() {
+    if (this._moves) {
       throw Object.assign(new Error('Log files are being moved'), { code: 'LOG_CLEAR_FAILED' });
     }
+    return this._afterWrites(() => this._clear());
+  }
+
+  _clear() {
     this._forget();
     const failures = [];
     for (let i = 0; i <= this.keepBackups; i++) {
@@ -398,40 +419,80 @@ class LogStore {
   }
 
   append(entry) {
-    // 搬运期间暂停磁盘写入，避免活跃日志被旧文件覆盖或混入即将移除的源文件。
-    if (this._pendingEntries) {
-      this._pendingEntries.push(entry);
-      return;
-    }
-    let line;
     try {
-      line = JSON.stringify(entry);
+      this._entries.push({ entry, line: JSON.stringify(entry) + '\n' });
     } catch (_) {
       return;
     }
-    try {
-      if (fs.existsSync(this.logFile) && fs.statSync(this.logFile).size > this.maxBytes) {
-        this.rotate();
-      }
-    } catch (_) {}
-    try {
-      fs.appendFileSync(this.logFile, line + '\n', 'utf8');
-    } catch (e) {
-      console.error('[log] write failed', e.message);
+    if (this._entries.length >= LOG_BATCH_ENTRIES) this.flush();
+    else if (!this._flushTimer) this._flushTimer = setTimeout(() => this.flush(), LOG_FLUSH_MS);
+  }
+
+  flush() {
+    clearTimeout(this._flushTimer);
+    this._flushTimer = null;
+    if (this._entries.length) {
+      const entries = this._entries;
+      this._entries = [];
+      this._writes = this._writes.then(() => this._appendBatch(entries.map(({ line }) => line))).catch((error) => {
+        console.error('[log] write failed', error.message);
+      });
+      try {
+        this.onNew(entries.map(({ entry }) => entry));
+      } catch (_) {}
     }
+    return this._writes;
+  }
+
+  _afterWrites(operation) {
+    const result = this.flush().then(operation);
+    // 列表、轮转、清理和搬运也进同一队列，磁盘读写不会交叉。
+    this._writes = result.catch(() => {});
+    return result;
+  }
+
+  async _appendBatch(lines) {
+    let size = 0;
+    try {
+      size = (await fs.promises.stat(this.logFile)).size;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    let start = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (size > this.maxBytes) {
+        if (i > start) await fs.promises.appendFile(this.logFile, lines.slice(start, i).join(''), 'utf8');
+        const rotated = await this._rotate();
+        start = i;
+        if (!rotated) break;
+        size = 0;
+      }
+      size += Buffer.byteLength(lines[i], 'utf8');
+    }
+    await fs.promises.appendFile(this.logFile, lines.slice(start).join(''), 'utf8');
   }
 
   rotate() {
+    return this._afterWrites(() => this._rotate());
+  }
+
+  async _rotate() {
+    this._forget();
     try {
-      const last = this.logFile + '.' + this.keepBackups;
-      if (fs.existsSync(last)) fs.rmSync(last, { force: true });
-      for (let i = this.keepBackups - 1; i >= 1; i--) {
-        const from = this.logFile + '.' + i;
-        const to = this.logFile + '.' + (i + 1);
-        if (fs.existsSync(from)) fs.renameSync(from, to);
+      await fs.promises.rm(this.logFile + '.' + this.keepBackups, { force: true });
+      for (let i = this.keepBackups - 1; i >= 0; i--) {
+        const from = i ? this.logFile + '.' + i : this.logFile;
+        try {
+          await fs.promises.rename(from, this.logFile + '.' + (i + 1));
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
       }
-      if (fs.existsSync(this.logFile)) fs.renameSync(this.logFile, this.logFile + '.1');
-    } catch (_) {}
+      return true;
+    } catch (error) {
+      console.error('[log] rotation failed', error.message);
+      return false;
+    }
   }
 }
 

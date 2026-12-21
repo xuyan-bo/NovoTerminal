@@ -2,6 +2,21 @@ import { t } from '@/src/i18n';
 
 export const PARENT_ROW = { name: '..', isDir: true, isParent: true, sizeText: '—', mtime: '' };
 
+export function panelListingItems(listing, sort) {
+  const compact = ArrayBuffer.isView(listing.rows);
+  let items = listing.items || [];
+  if (compact) {
+    const rows = JSON.parse(new TextDecoder().decode(listing.rows));
+    items = rows.map(([name, isDir, size, sizeText, mtime, mtimeMs, mode]) => ({
+      name, isDir, size, sizeText, mtime, mtimeMs, mode,
+    }));
+  }
+  const rows = [PARENT_ROW, ...items.filter(({ name }) => name !== '.' && name !== '..')];
+  // 主进程已按目录优先、名称升序返回面板记录。
+  const sameLocale = listing.sortLocale === Intl.Collator().resolvedOptions().locale;
+  return compact && sameLocale && sort.key === 'name' && sort.dir === 'asc' ? rows : sortItems(rows, sort);
+}
+
 /** 传输行的失败原因由主进程给错误码，界面按 err.<CODE> 取译文；英文原文只作兜底显示。 */
 export function transferErrorText(row) {
   const code = row && row.errorCode ? 'err.' + row.errorCode : '';

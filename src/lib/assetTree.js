@@ -105,8 +105,14 @@ export function cascaderOptions(groups, omitIds = []) {
  * root.data 恒不相等，于是整棵树重建、所有节点展开态被打回 default-expanded-keys 的旧值。
  */
 export function buildAssetTree(groups) {
+  const byParent = new Map();
+  for (const group of groups || []) {
+    const parent = group.pid || '';
+    if (!byParent.has(parent)) byParent.set(parent, []);
+    byParent.get(parent).push(group);
+  }
   const build = (pid) =>
-    childFolders(groups, pid).map((g) => {
+    (byParent.get(pid) || []).map((g) => {
       const folders = build(g.id);
       return {
         key: 'f:' + g.id,

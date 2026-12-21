@@ -1,4 +1,4 @@
-import { reactive } from 'vue';
+import { reactive, toRaw } from 'vue';
 import { api, unwrap } from '@/src/api';
 import { applySettings, t } from '@/src/i18n';
 import { resolveAdvanced } from '@/src/constants';
@@ -233,11 +233,29 @@ export function sshAssets() {
   return out;
 }
 
+let recentRevision = 0;
+let refreshRevision = 0;
+let appliedRefreshRevision = 0;
+
+export function onStoreChanged(payload) {
+  if (payload?.reason === 'recent' && Array.isArray(payload.recent)) {
+    recentRevision++;
+    store.snapshot.recent = payload.recent;
+    return;
+  }
+  refresh().catch(() => {});
+}
+
 export async function refresh() {
+  const request = ++refreshRevision;
+  const recentAtRequest = recentRevision;
   // 主进程出错时返回的是 {__error}，不 unwrap 会把错误对象当成快照写进去，资产树静默变空
   const snap = unwrap(await api.getSnapshot());
-  // recent 等无关变更也会广播刷新；groups 未变时沿用旧引用，避免侧边栏资产树整棵重建
-  if (snap && JSON.stringify(snap.groups) === JSON.stringify(store.snapshot.groups)) {
+  if (request < appliedRefreshRevision) return;
+  appliedRefreshRevision = request;
+  if (snap && recentAtRequest !== recentRevision) snap.recent = store.snapshot.recent;
+  // groups 未变时沿用旧引用，避免侧边栏资产树整棵重建。
+  if (snap && JSON.stringify(snap.groups) === JSON.stringify(toRaw(store.snapshot.groups))) {
     snap.groups = store.snapshot.groups;
   }
   store.snapshot = snap;
@@ -398,7 +416,6 @@ export function closeTab(id, expectedTab) {
 
 export async function removeRecent(id, method) {
   unwrap(await api.removeRecent({ id, method }));
-  await refresh();
 }
 
 export function refreshSessionTab(id) {
@@ -1123,7 +1140,7 @@ export function assetDisplayUser(asset, credentials) {
   if (!auth) return '';
   if (auth.mode === 'inline') return auth.user || '';
   if (auth.mode !== 'credential') return '';
-  const hit = (credentials || []).find((c) => c.id === auth.credentialId);
+  const hit = credentials instanceof Map ? credentials.get(auth.credentialId) : (credentials || []).find((c) => c.id === auth.credentialId);
   return hit ? hit.user || '' : '';
 }
 

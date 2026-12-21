@@ -802,6 +802,7 @@ import { ElImageViewer, ElMessageBox } from 'element-plus';
 import { api, unwrap, store, setAiTargets, setAiSession, dropAiSession, releaseAiTarget, releaseAiTargets, retainWorkspaceTargetTransport, aiTargetRefCount, findAsset, sshAssets } from '@/src/store';
 import { t } from '@/src/i18n';
 import { AI_PERMISSIONS } from '@/src/constants';
+import { computed } from 'vue';
 import AiMarkdown from '@/src/components/common/AiMarkdown.vue';
 import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
 import AiSessionList from '@/src/components/panels/AiSessionList.vue';
@@ -1315,6 +1316,7 @@ export default {
     this._typeBufs = new Map();
     this._typeTimer = null;
     this._typeDrain = false;
+    this._rowDeps = new WeakMap();
     // 右键菜单的全局监听用稳定引用，卸载时才能精确摘除
     this._sessMenuClose = (e) => {
       const el = this.$refs.sessMenuEl;
@@ -1756,10 +1758,8 @@ export default {
       const draining = this._typeDrain;
       for (const [node, pending] of this._typeBufs) {
         if (!pending) { this._typeBufs.delete(node); continue; }
-        // 一拍至少一个字；积压多时按比例追（约 0.22s 追平）。流式阶段单拍最多 8 字，
-        // 回得再快也是「打字」而不是整段糊上去；模型已结束但还有积压时进入排空，
-        // 上限放宽到 20 字，仍是平滑追平而不是一次贴完。
-        const cap = draining ? 20 : 8;
+        // 短分片沿用逐字节奏，大量积压按比例追赶，避免收尾后还要等待整段打字。
+        const cap = draining ? Math.max(20, Math.ceil(pending.length / 12)) : Math.max(8, Math.ceil(pending.length / 24));
         const ratio = draining ? 10 : 14;
         const step = pending.length > 12 ? Math.min(cap, Math.max(2, Math.ceil(pending.length / ratio))) : 1;
         node.text += pending.slice(0, step);
@@ -4049,6 +4049,15 @@ export default {
      * 运行中的行塞一个永不相等的新对象，保证每拍都跟；非运行行把模板读到的可变字段全列进依赖。
      */
     rowMemo(row) {
+      if (row.running) return [{}];
+      let memo = this._rowDeps.get(row);
+      if (!memo) {
+        memo = computed(() => this.rowDependencies(row));
+        this._rowDeps.set(row, memo);
+      }
+      return memo.value;
+    },
+    rowDependencies(row) {
       const deps = [row, this.actCap, this.$t('ai.turnDone')];
       if (row.kind === 'user' || row.kind === 'steer') {
         deps.push(row.text, row.editing, row.editText, row.failed, row.at, row.state, row.attachments);
@@ -4056,10 +4065,6 @@ export default {
       }
       if (row.kind === 'note') {
         deps.push(row.text);
-        return deps;
-      }
-      if (row.running) {
-        deps.push({});
         return deps;
       }
       deps.push(row.ms, row.usage, row.label, row.truncated, row.clipped, row.live, row.liveStart);

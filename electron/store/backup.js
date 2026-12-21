@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { cleanSettings } = require('@/electron/store/assetStore');
+const { Worker, parentPort, workerData } = require('node:worker_threads');
 
 /** 包格式标识（同时作为 GCM 的 AAD，被认证，防止换头） */
 const MAGIC = Buffer.from('NTBK1', 'ascii');
@@ -360,6 +360,37 @@ function packBackup({ store, include, password, appVersion }) {
   return encrypt(writeZip(entries), password);
 }
 
+function runBackupWorker(operation, payload) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(__filename, { workerData: { operation, payload } });
+    worker.once('message', ({ result, error }) => {
+      if (error) reject(Object.assign(new Error(error.message), { code: error.code }));
+      else resolve(result);
+    });
+    worker.once('error', reject);
+    worker.once('exit', (code) => reject(fail('BACKUP_WORKER', `backup worker exited (${code})`)));
+  });
+}
+
+async function packBackupInWorker({ store, include, password, appVersion }) {
+  const cats = normalizeInclude(include);
+  if (!cats.length) throw fail('BACKUP_EMPTY', 'nothing selected to export');
+  const snapshot = {
+    settings: cats.includes('settings') ? store.getSettings() : null,
+    groups: cats.includes('assets') ? store.getGroups() : [],
+  };
+  const credentials = cats.includes('credentials') ? store.exportCredentials() : [];
+  const dataDir = cats.includes('ai') ? store.dataDir() : null;
+  return runBackupWorker('pack', { include: cats, snapshot, credentials, dataDir, password, appVersion });
+}
+
+async function unpackBackupInWorker({ data, password }) {
+  const result = await runBackupWorker('unpack', { data, password });
+  // Worker IPC 将 Buffer 反序列化为 Uint8Array。主进程恢复原接口，复用转移后的内存。
+  for (const entry of result.entries) entry.data = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
+  return result;
+}
+
 /** 解密 + 解包，返回 manifest 与全部条目。 */
 function unpackBackup({ data, password }) {
   const entries = readZip(decrypt(bufferize(data), password));
@@ -412,6 +443,7 @@ async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) 
   let settings;
   const settingsEntry = byName.get(SETTINGS_ENTRY);
   if (settingsEntry) {
+    const { cleanSettings } = require('@/electron/store/assetStore');
     let incoming;
     try {
       incoming = JSON.parse(settingsEntry.data.toString('utf8'));
@@ -452,7 +484,14 @@ async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) 
     for (const entry of [...attachmentEntries, ...aiEntries]) {
       const parts = entry.name.split('/');
       if (parts.some((part) => !part || part === '.' || part === '..' || /[\\:\0]/.test(part))) continue;
-      const dest = path.join(dataDir, ...parts);
+      staging ||= fs.mkdtempSync(path.join(dataDir, '.restore-'));
+      const next = path.join(staging, String(staged.length));
+      await fs.promises.writeFile(next, entry.data);
+      staged.push({ parts, next, dest: path.join(dataDir, ...parts), previous: null, session: parts[0] === AI_DIR });
+    }
+    // 临时文件写完后再校验、备份当前目标并原子替换，期间不能让其他会话写入插进来。
+    for (const item of staged) {
+      const { parts, dest, next } = item;
       let dir = dataDir;
       for (const part of parts.slice(0, -1)) {
         dir = path.join(dir, part);
@@ -463,12 +502,10 @@ async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) 
       }
       const current = fs.lstatSync(dest, { throwIfNoEntry: false });
       if (current && !current.isFile()) throw fail('BACKUP_BAD_FORMAT', 'invalid AI session file');
-      staging ||= fs.mkdtempSync(path.join(dataDir, '.restore-'));
-      const next = path.join(staging, String(staged.length));
-      const previous = current ? next + '.bak' : null;
-      if (previous) fs.copyFileSync(dest, previous);
-      fs.writeFileSync(next, entry.data);
-      staged.push({ dest, next, previous, session: parts[0] === AI_DIR });
+      if (current) {
+        item.previous = next + '.bak';
+        fs.copyFileSync(dest, item.previous);
+      }
     }
     const sessionPaths = staged.filter((item) => item.session).map((item) => path.relative(path.join(dataDir, AI_DIR), item.dest));
     if (sessionPaths.length) finishAiRestore = beforeAiRestore?.(sessionPaths);
@@ -501,7 +538,7 @@ async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) 
   } finally {
     finishAiRestore?.(committed);
     if (staging) {
-      try { fs.rmSync(staging, { recursive: true, force: true }); }
+      try { await fs.promises.rm(staging, { recursive: true, force: true }); }
       catch (error) { store.logEvent('warn', 'backup staging cleanup failed', { code: error.code }); }
     }
   }
@@ -514,8 +551,32 @@ async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) 
 
 module.exports = {
   packBackup,
+  packBackupInWorker,
   unpackBackup,
+  unpackBackupInWorker,
   restoreBackup,
   MIN_PASSWORD,
   MAX_PASSWORD,
 };
+
+if (parentPort && workerData?.operation) {
+  try {
+    const { operation, payload } = workerData;
+    if (operation === 'pack') {
+      const { snapshot, credentials, dataDir, ...options } = payload;
+      const store = { snapshot: () => snapshot, exportCredentials: () => credentials, dataDir: () => dataDir };
+      const data = packBackup({ ...options, store });
+      const result = Uint8Array.from(data);
+      parentPort.postMessage({ result }, [result.buffer]);
+    } else if (operation === 'unpack') {
+      const result = unpackBackup(payload);
+      const transfer = result.entries.map((entry) => {
+        entry.data = Uint8Array.from(entry.data);
+        return entry.data.buffer;
+      });
+      parentPort.postMessage({ result }, transfer);
+    }
+  } catch (error) {
+    parentPort.postMessage({ error: { message: error.message, code: error.code } });
+  }
+}

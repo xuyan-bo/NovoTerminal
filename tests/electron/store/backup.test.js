@@ -66,6 +66,19 @@ describe('备份包加解密封装', () => {
     expect(entries.find((e) => e.name === 'credentials.json').data.toString()).toContain('s3cret');
   });
 
+  it('后台备份与已有包格式互通，回传的条目可直接进入还原链路', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const options = { store, include: ['settings', 'assets'], password: 'fixture-only' };
+    const data = await backup.packBackupInWorker(options);
+    const fromWorker = backup.unpackBackup({ data, password: options.password });
+    const fromMain = await backup.unpackBackupInWorker({ data: backup.packBackup(options), password: options.password });
+    expect(fromMain.manifest.categories).toEqual(fromWorker.manifest.categories);
+    expect(fromMain.entries.every(({ data: content }) => Buffer.isBuffer(content))).toBe(true);
+    expect(fromMain.entries.find(({ name }) => name === 'settings.json').data)
+      .toEqual(fromWorker.entries.find(({ name }) => name === 'settings.json').data);
+  });
+
   it.each([true, false])('恢复期间的归档不会覆盖备份，会话只在恢复成功后失效 (%s)', async (success) => {
     const { backup, assetStore } = await loadModules();
     const store = await makeStore(assetStore.AssetStore);

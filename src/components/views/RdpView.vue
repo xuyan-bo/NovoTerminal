@@ -213,6 +213,7 @@ export default {
       this.$emit('connection', connected);
     },
     active(v) {
+      this._refreshClipPoll?.();
       if (v && this.session) {
         this.$nextTick(() => {
           // 隐藏时容器是 0 尺寸，缩放只能等 ResizeObserver 回调，切回来会晚一帧对齐；
@@ -652,15 +653,38 @@ export default {
       this._stopClipPoll();
       // Reset baseline so the first host change after connect is always pushed.
       this._lastClipText = '';
-      this._clipPollTimer = setInterval(() => this._syncLocalToRemote(false), 900);
+      const screen = this.$refs.screenEl;
+      const stop = () => {
+        clearInterval(this._clipPollTimer);
+        this._clipPollTimer = null;
+      };
+      const refresh = () => {
+        if (!this._clipboardEnabled || !this._canClipboard()) {
+          stop();
+          return;
+        }
+        if (!this._clipPollTimer) this._clipPollTimer = setInterval(() => this._syncLocalToRemote(false), 900);
+      };
+      this._refreshClipPoll = refresh;
+      screen.addEventListener('focusin', refresh);
+      screen.addEventListener('focusout', stop);
+      window.addEventListener('focus', refresh);
+      window.addEventListener('blur', stop);
+      this._disposeClipPoll = () => {
+        stop();
+        screen.removeEventListener('focusin', refresh);
+        screen.removeEventListener('focusout', stop);
+        window.removeEventListener('focus', refresh);
+        window.removeEventListener('blur', stop);
+      };
+      refresh();
     },
 
     _stopClipPoll() {
       this._clipSync = null;
-      if (this._clipPollTimer) {
-        clearInterval(this._clipPollTimer);
-        this._clipPollTimer = null;
-      }
+      this._disposeClipPoll?.();
+      this._disposeClipPoll = null;
+      this._refreshClipPoll = null;
     },
 
     _applyScale() {

@@ -90,7 +90,7 @@ import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
 import ClosePromptDialog from '@/src/components/dialogs/ClosePromptDialog.vue';
 import UpdateDialog from '@/src/components/dialogs/UpdateDialog.vue';
 import SshAuthDialog from '@/src/components/dialogs/SshAuthDialog.vue';
-import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from '@/src/store';
+import { store, api, refresh, onStoreChanged, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from '@/src/store';
 import { t, applySettings, elementLocale } from '@/src/i18n';
 import { applyAppearance, reapplyAppearance, watchSystemTheme } from '@/src/lib/appearance';
 import { installShortcuts } from '@/src/lib/shortcuts';
@@ -246,9 +246,7 @@ export default {
         });
       this._offStore =
         api.onStoreChanged &&
-        api.onStoreChanged(() => {
-          refresh().catch(() => {});
-        });
+        api.onStoreChanged(onStoreChanged);
       // 错开首屏渲染再出网；检查失败、没有新版、或用户已忽略该版本都不打扰
       this._updateTimer = setTimeout(() => {
         if ((store.snapshot.settings || {}).autoUpdateCheck === false) return;

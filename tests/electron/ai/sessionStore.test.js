@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,6 +27,23 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
   const write = (messages, s = store()) => s.write({
     id: 'ais-test', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
     title: '子代理回归', messages,
+  });
+
+  it('用量统计复用未变化的记录摘要，覆盖保存后更新', async () => {
+    const s = store();
+    const messages = (promptTokens) => [
+      { role: 'user', text: 'fixture', at: Date.now() },
+      { role: 'turn', ms: 100, model: 'fixture-model', promptTokens, completionTokens: 7 },
+    ];
+    write(messages(10), s);
+    const read = vi.spyOn(s, '_readFileAsync');
+    await expect(s.usageStats()).resolves.toMatchObject({ models: [{ promptTokens: 10 }] });
+    expect(read).toHaveBeenCalledOnce();
+    await expect(s.usageStats()).resolves.toMatchObject({ models: [{ promptTokens: 10 }] });
+    expect(read).toHaveBeenCalledOnce();
+    write(messages(25), s);
+    await expect(s.usageStats()).resolves.toMatchObject({ models: [{ promptTokens: 25 }] });
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('损坏的 Pi 分支不影响读取聊天记录', () => {
@@ -171,7 +188,7 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
       title: '新名字', messages: [{ role: 'user', text: '你好' }, { role: 'ai', text: '在的' }], permission: 'auto',
     });
     expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
-      permission: 'auto', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
+      pinned: true, permission: 'auto', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
     });
 
     // 脏值按白名单丢弃

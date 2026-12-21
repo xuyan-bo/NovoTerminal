@@ -245,6 +245,10 @@ module.exports = function registerSessionIpc(ctx) {
     const mgr = ownTerminal(sender, sessionId);
     return mgr.resize(sessionId, cols, rows);
   }, true);
+  handle('ssh:ack-output', (sender, sessionId, offset) => {
+    const mgr = terminalOf(sessionId);
+    if (mgr?.owns(sessionId, sender.id)) mgr.acknowledgeOutput(sessionId, offset);
+  }, true);
   handle('ssh:disconnect', (sender, sid) => {
     const mgr = terminalOf(sid);
     const pending = pendingTerminalConnects.get(sid);

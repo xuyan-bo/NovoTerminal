@@ -78,7 +78,7 @@ export default {
   queueProgress(s, p) {
     if (!s || !s.alive || !p || !p.taskId) return;
     if (this.isTaskFinished(p)) {
-      this.flushProgress(s);
+      s.progressBuffer.delete(p.taskId);
       this.mergeTask(s, p);
       return;
     }
@@ -529,16 +529,9 @@ export default {
       const list = unwrap(await api.sftpTasks(connId));
       if (!s.alive || s.connId !== connId) return;
       if (!Array.isArray(list)) return;
-      const byId = new Map(list.filter((x) => x?.taskId).map((x) => [x.taskId, x]));
-      // Folder trees are scanned incrementally: patch known rows instead of rebuilding them.
-      s.folderStates.forEach((state) => {
-        this.folderFiles(state.root).forEach((c) => {
-          const m = byId.get(c.xferId);
-          if (m && !this.isTaskFinished(c)) this.mergeTask(s, m);
-        });
-        this.scheduleRecalc(s, state.root);
-      });
-      const childIds = new Set(s.rowByXferId.keys());
+      for (const task of list) {
+        if (task && s.rowByXferId.has(task.taskId)) this.mergeTask(s, task);
+      }
       const next = [];
       const dropped = [];
       s.tasks.forEach((row) => {
@@ -550,7 +543,7 @@ export default {
           else dropped.push(row);
           return;
         }
-        if (childIds.has(row.taskId)) return;
+        if (s.rowByXferId.has(row.taskId)) return;
         if (row.status === 'done') return;
         next.push(row);
       });
