@@ -134,13 +134,15 @@ export default {
       const mainId = layoutMainRegionId();
       const contentRight = geo.left + geo.width;
       const controlsW = this.showControls ? 138 : 0;
-      const leadRight = this.leadingRight;
+      const leadRight = Math.ceil(this.leadingRight);
       return geo.leaves
         .filter((leaf) => groups.has(leaf.id) && leaf.width > 0 && Math.abs(leaf.top - geo.top) < 1.5)
         .sort((a, b) => a.left - b.left)
         .map((leaf) => {
-          const style = { left: Math.round(leaf.left) + 'px', width: leaf.width + 'px' };
-          if (leaf.left < leadRight - 0.5) style.paddingLeft = Math.ceil(leadRight - leaf.left) + 'px';
+          const leafLeft = Math.round(leaf.left);
+          // Electron 的拖窗区域包含 padding，页签段本身也必须避开模式开关。
+          const left = Math.max(leafLeft, leadRight);
+          const style = { left: left + 'px', width: Math.max(0, leaf.width - (left - leafLeft)) + 'px' };
           if (controlsW && leaf.left + leaf.width >= contentRight - 1) style.paddingRight = controlsW + 'px';
           return { id: leaf.id, node: groups.get(leaf.id), main: leaf.id === mainId, style };
         });

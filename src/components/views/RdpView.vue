@@ -506,18 +506,46 @@ export default {
 
     setupInput(canvas, session) {
       if (this._disposeInput) this._disposeInput();
+      let lastLockState;
+      let lockSyncFailed = false;
+      const syncLockKeys = (e) => {
+        const scroll = e.getModifierState('ScrollLock');
+        const num = e.getModifierState('NumLock');
+        const caps = e.getModifierState('CapsLock');
+        const state = `${scroll}:${num}:${caps}`;
+        if (state === lastLockState) return;
+        try {
+          session.synchronizeLockKeys(scroll, num, caps, false);
+          lastLockState = state;
+          lockSyncFailed = false;
+        } catch (_) {
+          if (!lockSyncFailed) {
+            lockSyncFailed = true;
+            api.logWrite?.({
+              level: 'warn', source: 'rdp', message: 'rdp lock key synchronization failed',
+              meta: { sessionId: this.liveSessionId },
+            })?.catch(() => {});
+          }
+        }
+      };
       const onKey = (down) => (e) => {
         e.preventDefault();
         e.stopPropagation();
         if (this.session !== session) return;
+        const lockKey = LOCK_KEYS.has(e.code);
+        // 普通键发送前先对齐状态，锁键自身则等 keyup 读取切换后的状态。
+        if (down && !lockKey) syncLockKeys(e);
         this._sendKey(e.code, down);
-        // keydown 时 modifier 还是切换前的值，锁键要等 keyup 再同步，否则远端永远慢一拍
-        if (!down && LOCK_KEYS.has(e.code)) this._syncLockKeys(e);
+        if (!down && lockKey) {
+          lastLockState = undefined;
+          syncLockKeys(e);
+        }
       };
       const onKeyDown = onKey(true);
       const onKeyUp = onKey(false);
       const onBlur = () => {
         if (this.session !== session) return;
+        lastLockState = undefined;
         // 失焦时不会有 keyup，锁在远端的按键要在这里放开。
         try {
           session.releaseAllInputs();
@@ -539,6 +567,7 @@ export default {
         e.preventDefault();
         canvas.focus();
         if (this.session !== session) return;
+        syncLockKeys(e);
         this._sendMouseButton(e.button, true);
       };
       const onMouseUp = (e) => {
@@ -574,19 +603,6 @@ export default {
         canvas.removeEventListener('contextmenu', onContext);
         this._disposeInput = null;
       };
-    },
-
-    _syncLockKeys(e) {
-      const session = this.session;
-      if (!session) return;
-      try {
-        session.synchronizeLockKeys(
-          e.getModifierState('ScrollLock'),
-          e.getModifierState('NumLock'),
-          e.getModifierState('CapsLock'),
-          false
-        );
-      } catch (_) {}
     },
 
     /** 与 VncView 同一条政策：只有正被看着、页面拿到焦点的会话才允许读写本机剪贴板。 */

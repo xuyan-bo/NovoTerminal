@@ -117,6 +117,46 @@ it('远端空文本会清空本机剪贴板，非文本内容保留本机状态'
   expect(view._lastClipText).toBe('');
 });
 
+it('内置 RDP 首次发送数字键前同步 Num Lock，失焦后重新同步', () => {
+  const canvas = new EventTarget();
+  const calls = [];
+  const rdp = {
+    session: {
+      synchronizeLockKeys: (...states) => calls.push(['sync', ...states]),
+      releaseAllInputs: vi.fn(),
+    },
+    _sendKey: (code, down) => calls.push(['key', code, down]),
+  };
+  const key = (type, code, numLock) => {
+    const event = new Event(type, { cancelable: true });
+    event.code = code;
+    event.getModifierState = (modifier) => modifier === 'NumLock' && numLock;
+    canvas.dispatchEvent(event);
+  };
+  RdpView.methods.setupInput.call(rdp, canvas, rdp.session);
+
+  key('keydown', 'Numpad1', true);
+  key('keydown', 'Numpad2', true);
+  key('keydown', 'NumLock', true);
+  key('keyup', 'NumLock', false);
+  canvas.dispatchEvent(new Event('blur'));
+  key('keydown', 'Numpad3', true);
+  rdp._disposeInput();
+  key('keydown', 'Numpad4', true);
+
+  expect(calls).toEqual([
+    ['sync', false, true, false, false],
+    ['key', 'Numpad1', true],
+    ['key', 'Numpad2', true],
+    ['key', 'NumLock', true],
+    ['key', 'NumLock', false],
+    ['sync', false, false, false, false],
+    ['sync', false, true, false, false],
+    ['key', 'Numpad3', true],
+  ]);
+  expect(rdp.session.releaseAllInputs).toHaveBeenCalledOnce();
+});
+
 it('RDP 运行失败后释放输入、代理状态订阅和尺寸观察器', async () => {
   const running = Promise.withResolvers();
   const disposeInput = vi.fn();
