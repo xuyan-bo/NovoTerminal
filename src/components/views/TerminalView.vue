@@ -18,7 +18,7 @@
           <svg-icon :name="isFullscreen ? 'fullscreen-out' : 'fullscreen-in'" />
         </button>
       </el-tooltip>
-      <el-tooltip v-if="methodId === 'ssh'" :content="$t('sftp.openTip')" placement="top">
+      <el-tooltip v-if="methodId === 'ssh' && !temporary" :content="$t('sftp.openTip')" placement="top">
         <button
           type="button"
           class="gear-icon-btn"
@@ -52,7 +52,7 @@
     <div class="ssh-body">
       <div class="ssh-term-main">
         <button
-          v-if="solePanel && methodId === 'ssh'"
+          v-if="solePanel && methodId === 'ssh' && !temporary"
           type="button"
           class="monitor-toggle"
           :class="{ active: monitorOpen }"
@@ -194,6 +194,7 @@ export default {
   props: {
     sessionId: { type: String, required: true },
     assetId: { type: String, required: true },
+    temporary: { type: Boolean, default: false },
     methodId: { type: String, default: 'ssh' },
     /** Set when this instance should re-host an already open session instead of connecting. */
     attachSessionId: { type: String, default: '' },
@@ -251,7 +252,7 @@ export default {
     },
     /** 「启用助手」开关已取消：助手恒可用，旧配置里存过 enabled:false 的也按开启处理。 */
     aiEnabled() {
-      return true;
+      return !this.temporary;
     },
     /** 全局终端配色：设置保存或其它窗口广播回来后，靠它触发终端重贴主题 */
     terminalTheme() {
@@ -264,6 +265,7 @@ export default {
     },
     /** 右键菜单里的 AI 项只在配置了模型服务时出现。 */
     aiConfigured() {
+      if (this.temporary) return false;
       const ai = (store.snapshot.settings || {}).ai;
       if (!ai || !Array.isArray(ai.services)) return false;
       return ai.services.some((s) => s && Array.isArray(s.models) && s.models.length > 0);
@@ -721,6 +723,7 @@ export default {
       else if (item.action === 'clear') this.clearScreen();
       else if (item.action === 'find') this.openFind();
       else if (item.action === 'aiTranslate' || item.action === 'aiExplain') {
+        if (this.temporary) return;
         const text = this._ctxSel || '';
         if (!text.trim()) return;
         const point = this._ctxPoint || { x: 0, y: 0 };
@@ -1303,7 +1306,7 @@ export default {
         const rows = (this.term && this.term.rows) || 32;
         const rehosted = unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows, replayId }));
         if (!isCurrent()) return;
-        if (rehosted.ai) {
+        if (rehosted.ai && !this.temporary) {
           this.aiEver = true;
           if (rehosted.ai.pending) {
             this.aiOpen = true;
@@ -1317,7 +1320,7 @@ export default {
         if (!isCurrent()) return;
         // The previous host may have left a monitor runner polling for its now-dead window.
         if (!this.monitorOpen) this.stopMonitor();
-        refresh().catch(() => {});
+        if (!this.temporary) refresh().catch(() => {});
         if (this.active && this.term) this.term.focus();
       } catch (e) {
         if (!isCurrent()) return;
@@ -1397,7 +1400,7 @@ export default {
         this._sentRows = rows;
         this.status = 'ready';
         this.statusDetail = '';
-        refresh().catch(() => {});
+        if (!this.temporary) refresh().catch(() => {});
         this.scheduleRemoteResize();
         // 视图实例被「刷新」重建时同样要复原面板：偏好按 tabId 存在主进程，不该因为换实例而丢失
         this.applyMonitorUi();
@@ -1433,6 +1436,7 @@ export default {
      * 复原它才不用用户每次重开面板、重付一次探测与采集启动的代价。
      */
     async applyMonitorUi() {
+      if (this.temporary) return;
       if (this._monitorUiRestored) return;
       if (!this._monitorUiPromise) {
         this._monitorUiPromise = api.monitorUiGet
@@ -1462,6 +1466,7 @@ export default {
     },
 
     toggleMonitor() {
+      if (this.temporary) return;
       if (this.monitorOpen) {
         this.closeMonitor();
         return;
@@ -1482,6 +1487,7 @@ export default {
     },
 
     toggleAi() {
+      if (this.temporary) return;
       this.aiOpen = !this.aiOpen;
       // 面板一旦创建就常驻：回合在主进程里继续跑，收起只藏起来，重开时接上同一份历史
       this.aiEver = true;
@@ -1667,6 +1673,7 @@ export default {
     },
 
     async openSftp() {
+      if (this.temporary) return;
       if (!api.sftpOpenWindow) {
         this.$message.error(t('msg.needElectron'));
         return;

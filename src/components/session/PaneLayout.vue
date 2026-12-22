@@ -55,6 +55,7 @@
           v-show="node.active === tid"
           :session-id="tid"
           :asset-id="tabField(tid, 'assetId')"
+          :temporary="!!tabField(tid, 'temporary')"
           :method-id="tabField(tid, 'methodId')"
           :title="viewTitle(tid)"
           :active="visible && store.activeTab === tid"

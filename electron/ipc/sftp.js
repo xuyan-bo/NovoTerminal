@@ -164,14 +164,7 @@ module.exports = function registerSftpIpc(ctx) {
     if (rec.ownerId !== sender.id) throw sftpNotOwner();
     return connId;
   };
-  const sftpTaskOwner = (sender, ids) => {
-    const list = (Array.isArray(ids) ? ids : [ids]).filter((x) => typeof x === 'string' && x.length > 0);
-    list.forEach((id) => {
-      const task = sftpManager.tasks.get(id);
-      if (task) sftpConnOwner(sender, task.connId);
-    });
-    return list;
-  };
+  const sftpTaskOwner = (sender, ids) => sftpManager.ownedTasks(sender.id, ids);
   const sftpRemotePath = (p) => {
     if (p != null && typeof p !== 'string') throw sftpBadPath();
     return typeof p === 'string' ? p : '';
@@ -215,7 +208,7 @@ module.exports = function registerSftpIpc(ctx) {
       try {
         const result = await sftpManager.openSession({ assetId: hit.asset.id, auth: used, ...sshRequestContext(sender) });
         if (sender.isDestroyed()) {
-          sftpManager.closeSession(result.connId);
+          await sftpManager.closeSession(result.connId);
           throw Object.assign(new Error('SFTP connection canceled'), { code: 'SFTP_CANCELED' });
         }
         recordRecent(hit.asset, 'sftp', result.port);
@@ -294,10 +287,10 @@ module.exports = function registerSftpIpc(ctx) {
     const connId = sftpConnOwner(sender, req && req.connId);
     return sftpManager.download({ connId, remotePath: sftpRemotePath(req.remotePath), localPath: sftpLocalPath(req.localPath), taskId: req.taskId, overwrite: req.overwrite === true });
   }, true);
-  handle('sftp:pause', (sender, taskId, pause) => sftpManager.pauseTask(sftpTaskOwner(sender, taskId)[0], !!pause), true);
-  handle('sftp:cancel', (sender, taskId) => sftpManager.markCanceled(sftpTaskOwner(sender, taskId)[0]), true);
-  handle('sftp:pause-batch', (sender, ids, pause) => sftpManager.pauseTasks(sftpTaskOwner(sender, ids), !!pause), true);
-  handle('sftp:cancel-batch', (sender, ids) => sftpManager.cancelTasks(sftpTaskOwner(sender, ids)), true);
+  handle('sftp:pause', async (sender, taskId, pause) => sftpManager.pauseTask((await sftpTaskOwner(sender, taskId))[0], !!pause), true);
+  handle('sftp:cancel', async (sender, taskId) => sftpManager.markCanceled((await sftpTaskOwner(sender, taskId))[0]), true);
+  handle('sftp:pause-batch', async (sender, ids, pause) => sftpManager.pauseTasks(await sftpTaskOwner(sender, ids), !!pause), true);
+  handle('sftp:cancel-batch', async (sender, ids) => sftpManager.cancelTasks(await sftpTaskOwner(sender, ids)), true);
   handle('sftp:tasks', (sender, connId) => sftpManager.listTasks(sftpConnOwner(sender, connId)), true);
   handle('sftp:close', (sender, connId) => {
     const rec = sftpManager.conns.get(connId);

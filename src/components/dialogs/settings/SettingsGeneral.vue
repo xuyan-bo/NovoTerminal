@@ -12,6 +12,9 @@
       @update:model-value="$emit('update:auto-update-check', $event)"
     />
   </el-form-item>
+  <el-form-item :label="$t('settings.sshProtocol')">
+    <el-button :loading="registeringSsh" @click="registerSshProtocol">{{ $t('settings.sshProtocolRegister') }}</el-button>
+  </el-form-item>
 
   <div class="set-group-title">{{ $t('settings.groupLanguage') }}</div>
   <el-form-item :label="$t('settings.lang')" prop="lang">
@@ -105,7 +108,7 @@
 </template>
 
 <script>
-import { api, unwrap } from '@/src/store';
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
 import { t } from '@/src/i18n';
 import { LOG_TOTAL_MIN_MB, LOG_TOTAL_MAX_MB } from '@/src/constants';
 
@@ -138,6 +141,7 @@ export default {
     return {
       systemProxy: null,
       testing: false,
+      registeringSsh: false,
     };
   },
   computed: {
@@ -175,6 +179,18 @@ export default {
     this.stopProxyRefresh();
   },
   methods: {
+    async registerSshProtocol() {
+      if (this.registeringSsh) return;
+      this.registeringSsh = true;
+      try {
+        unwrap(await api.registerSshProtocol());
+        this.$message.success(t('settings.sshProtocolRegistered'));
+      } catch (error) {
+        this.$message.error(connectionErrorMessage(error));
+      } finally {
+        this.registeringSsh = false;
+      }
+    },
     patch(part) {
       this.$emit('update:network', { ...this.network, ...part });
     },

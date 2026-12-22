@@ -18,10 +18,11 @@ class SshSessionManager {
     rec?.output.flush();
     this.send('ssh:state', { ...payload, sessionId, type }, rec && rec.ownerId);
     const meta = { sessionId, host: payload.host || (rec && rec.host), port: payload.port || (rec && rec.port) };
-    if (!this.log) return;
-    if (type === 'ready') this.log.info('ssh', 'ssh connected', meta);
-    if (type === 'ended') this.log.info('ssh', 'ssh closed', meta);
-    if (type === 'error') this.log.error('ssh', 'ssh error', { ...meta, code: payload.code });
+    const log = rec?.log || this.log;
+    if (!log) return;
+    if (type === 'ready') log.info('ssh', 'ssh connected', meta);
+    if (type === 'ended') log.info('ssh', 'ssh closed', meta);
+    if (type === 'error') log.error('ssh', 'ssh error', { ...meta, code: payload.code });
   }
 
   async connect(req) {
@@ -35,6 +36,7 @@ class SshSessionManager {
     const adv = resolveAdvanced(method.advanced || req.advanced);
     const dimension = (value, fallback) => Number.isInteger(value) && value > 0 && value <= 1000 ? value : fallback;
     const rec = {
+      temporary: !!req.temporary, log: req.log || this.log,
       ownerId: req.ownerId, assetId: req.assetId, host: asset.host, port: Number(method.port) || 22,
       cols: dimension(req.cols, 120), rows: dimension(req.rows, 32), adv,
       connection: null, stream: null, x11: null, ready: false, shellTimer: null, closedError: null,
@@ -57,7 +59,7 @@ class SshSessionManager {
     const canceled = () => Object.assign(new Error('SSH connection canceled'), { code: 'SSH_CANCELED' });
     try {
       if (adv.x11Forward) {
-        const x11 = await createX11Forwarder({ display: adv.x11Display, log: this.log, sessionId });
+        const x11 = await createX11Forwarder({ display: adv.x11Display, log: rec.log, sessionId });
         if (this.sessions.get(sessionId) !== rec) {
           x11.close();
           throw canceled();
@@ -69,7 +71,7 @@ class SshSessionManager {
         host: rec.host, port: rec.port, username: auth.username || '',
         password: auth.password,
         privateKey: auth.privateKey || '', passphrase: auth.passphrase || '',
-        advanced: adv, verifyHostKey: req.verifyHostKey, promptKeyboard: req.promptKeyboard, log: this.log,
+        advanced: adv, verifyHostKey: req.verifyHostKey, promptKeyboard: req.promptKeyboard, log: rec.log,
       });
       const outputStreams = [];
       const write = (decoder, data) => {
@@ -205,7 +207,7 @@ class SshSessionManager {
     }
     const bytes = binary ? Buffer.from(data, 'latin1') : iconv.encode(data, rec.adv.charset);
     if (!binary && iconv.decode(bytes, rec.adv.charset, { stripBOM: false }) !== data) {
-      this.log && this.log.warn('ssh', 'terminal input cannot be encoded', { sessionId, charset: rec.adv.charset });
+      rec.log && rec.log.warn('ssh', 'terminal input cannot be encoded', { sessionId, charset: rec.adv.charset });
       throw Object.assign(new Error('Input cannot be represented in ' + rec.adv.charset), { code: 'SSH_ENCODING' });
     }
     rec.stream.write(bytes);

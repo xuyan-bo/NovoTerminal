@@ -31,7 +31,7 @@ import { formatTime } from '@/src/i18n';
 /** 只消费日志里已经持久化的技术事件，不新增采集 */
 const SOURCES = new Set(['ssh', 'telnet', 'sftp', 'session', 'rdp', 'vnc']);
 /** 看板自身组件的后台连接（资产性能监控轮询）不算用户会话，按日志来源标记排除 */
-const IGNORED_ORIGINS = new Set(['home-monitor']);
+const IGNORED_ORIGINS = new Set(['home-monitor', 'external-ssh']);
 const PAGE_SIZE = 500;
 /** 每批展示的条数：首屏与每次滚动触底后各加载一批 */
 const BATCH = 20;
@@ -120,7 +120,8 @@ export default {
       }, 400);
     },
     auditRow(entry, key) {
-      if (!SOURCES.has(entry.source) || IGNORED_ORIGINS.has(entry.meta?.origin)) return null;
+      if (!SOURCES.has(entry.source) || IGNORED_ORIGINS.has(entry.meta?.origin)
+        || String(entry.meta?.tabId || '').startsWith('ssh-external-')) return null;
       const kind = classify(entry);
       if (!kind) return null;
       const { host, port } = entry.meta || {};

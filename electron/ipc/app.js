@@ -19,6 +19,14 @@ module.exports = function registerAppIpc(ctx) {
   } = ctx;
   let uploadingBackground = false;
   let updateCheckSequence = 0;
+  handle('app:register-ssh-protocol', (sender) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (!app.isPackaged) throw Object.assign(new Error('Install NovoTerminal before registering SSH links'), { code: 'SSH_PROTOCOL_INSTALL' });
+    const ok = app.setAsDefaultProtocolClient('ssh');
+    logger[ok ? 'info' : 'warn']('app', 'ssh protocol registration completed', { ok });
+    if (!ok) throw Object.assign(new Error('Unable to register SSH links'), { code: 'SSH_PROTOCOL_REGISTER' });
+    return { ok: true };
+  }, true);
   // preload 首帧前同步读取，只回主题，不带任何输入
   ipcMain.on('app:initial-theme', (event) => {
     event.returnValue = resolveInitialTheme();

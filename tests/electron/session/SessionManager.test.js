@@ -4,6 +4,7 @@ import Module from 'node:module';
 import net from 'node:net';
 
 const require = Module.createRequire(import.meta.url);
+const { ExternalSsh } = require('@/electron/session/ExternalSsh');
 const platform = Object.getOwnPropertyDescriptor(process, 'platform');
 const execFile = vi.fn();
 const spawn = vi.fn();
@@ -73,6 +74,7 @@ it('Wayland 上未收到真实落点的拖拽不会查询屏幕坐标或创建�
   }
   const handlers = new Map();
   registerSessionIpc({
+    externalSsh: new ExternalSsh(),
     handle: (channel, fn) => handlers.set(channel, fn),
     detachedGroups: new Map(), groupOf: () => null, liveState: {},
     canQueryGlobalCursor: () => false, logger: { info: vi.fn() },
@@ -88,6 +90,7 @@ it('独立窗口重排拒绝重复页签并保留原成员', () => {
   const sender = {};
   const group = { tabIds: ['one', 'two'], window: { isDestroyed: () => false, webContents: sender } };
   registerSessionIpc({
+    externalSsh: new ExternalSsh(),
     handle: (channel, fn) => handlers.set(channel, fn),
     detachedGroups: new Map([['group', group]]),
   });
@@ -128,6 +131,7 @@ it.each(['ssh', 'telnet'])('关闭等待凭证的 %s 会话后不再启动连接
   const recordRecent = vi.fn();
   const resolveAuthForWindow = vi.fn(() => auth.promise);
   registerSessionIpc({
+    externalSsh: new ExternalSsh(),
     handle: (channel, fn) => handlers.set(channel, fn),
     store: { findAsset: () => ({ asset: { id: 'fixture', host: 'fixture.invalid', methods: { [methodId]: {} } } }) },
     sshSessions: manager, telnetSessions: manager, resolveAuthForWindow, recordRecent,
@@ -305,6 +309,7 @@ it.each([
   const detachedTabs = new Map([[tab.id, tab]]);
   const opening = Promise.withResolvers();
   register({
+    externalSsh: new ExternalSsh(),
     handle: (name, fn) => handlers.set(name, fn),
     liveState: {}, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     detachedGroups: groups, tabGroup: membership, detachedTabs, tabbarRects: new Map(),

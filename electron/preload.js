@@ -101,6 +101,13 @@ const api = {
   },
 
   sessionTest: (req) => ipcRenderer.invoke('session:test', req),
+  registerSshProtocol: () => ipcRenderer.invoke('app:register-ssh-protocol'),
+  externalSshTake: () => ipcRenderer.invoke('session:external-take'),
+  onExternalSshPending: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('session:external-pending', handler);
+    return () => ipcRenderer.removeListener('session:external-pending', handler);
+  },
   sessionConnect: (req) => ipcRenderer.invoke('session:connect', req),
   sessionAuth: (req) => ipcRenderer.invoke('session:auth', req),
   sessionAuthReply: (requestId, answer) => ipcRenderer.invoke('session:auth-reply', requestId, answer),

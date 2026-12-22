@@ -58,6 +58,9 @@
   "build": {
     "appId": "com.novoterminal.app",
     "productName": "NovoTerminal",
+    "protocols": [
+      { "name": "Secure Shell", "schemes": ["ssh"] }
+    ],
     "extraMetadata": {
       "description": "NovoTerminal"
     },

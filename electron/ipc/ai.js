@@ -20,7 +20,7 @@ const { searchWeb } = require('@/electron/ai/webSearch');
 
 module.exports = function registerAiIpc(ctx) {
   const {
-    handle, logger, store, aiAssistant, ownSsh, liveState,
+    handle, logger, store, aiAssistant, ownSsh, liveState, sshSessions,
   } = ctx;
   /**
    * AI 会话归属判定：普通会话仍要求「这条 SSH 会话归本窗口」；
@@ -28,6 +28,9 @@ module.exports = function registerAiIpc(ctx) {
    * 事件本来就不带 ownerId，广播给全部窗口，各自的面板按 sessionId 过滤。
    */
   const ownAi = (sender, sessionId) => {
+    if (sshSessions.sessions.get(sessionId)?.temporary) {
+      throw Object.assign(new Error('AI is unavailable for temporary sessions'), { code: 'SSH_EXTERNAL_ISOLATED' });
+    }
     if (sessionId && sessionId !== 'ai-workspace') ownSsh(sender, sessionId);
   };
   // ---- AI 助手：一切动作都以「是否拥有这条 SSH 会话」为权限边界 ----

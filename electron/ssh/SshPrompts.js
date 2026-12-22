@@ -26,7 +26,7 @@ class SshPrompts {
         try {
           if (!sender.isDestroyed()) sender.send('ssh:auth-cancel', { requestId });
         } catch (error) {
-          this.log?.warn('ssh', 'auth cancellation notice failed', { ownerId: sender.id, code: error.code });
+          this.log?.warn('ssh', 'auth cancellation notice failed', { ownerId: sender.id, code: error.code, origin: details.origin });
         }
       };
       const onAbort = () => finish(null);
@@ -44,7 +44,7 @@ class SshPrompts {
         });
       } catch (error) {
         finish(null);
-        this.log?.warn('ssh', 'auth request delivery failed', { ownerId: sender.id, code: error.code });
+        this.log?.warn('ssh', 'auth request delivery failed', { ownerId: sender.id, code: error.code, origin: details.origin });
       }
     });
   }

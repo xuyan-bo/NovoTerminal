@@ -16,6 +16,7 @@ function isCopyRequestId(value) {
 module.exports = function registerSessionIpc(ctx) {
   const {
     handle, logger, store, sessions, sshSessions, telnetSessions, vncSessions, rdpSessions,
+    externalSsh, externalSshLog, takeExternalSsh,
     sshMonitor, sshPrompts, authRequests, sshRequestContext, resolveAuthForWindow, ownSsh, aiAssistant,
     isMainWindow, liveState, recordRecent, sendToHost, sendGroup, sendHostTabState, groupSnapshot, groupOf,
     sessionHostWindow, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort, restoreDockTargets, canQueryGlobalCursor,
@@ -23,6 +24,7 @@ module.exports = function registerSessionIpc(ctx) {
     SSH_AUTH_RETRY, SESSION_WIN, isDev, detachedGroups, detachedTabs, tabGroup, tabbarRects,
     windowChrome, bindWindowChrome,
   } = ctx;
+  handle('session:external-take', (sender) => takeExternalSsh(sender), true);
   handle('session:test', (sender, req) => {
     const methodId = String((req && req.method && req.method.protocol) || '');
     // 表单里的资产还没落库，凭证按草稿形状解析：主凭证优先，方式自定义覆盖
@@ -100,7 +102,11 @@ module.exports = function registerSessionIpc(ctx) {
     if (!req || (req.methodId !== 'ssh' && req.methodId !== 'telnet')) {
       throw Object.assign(new Error('Invalid terminal method'), { code: 'SSH_METHOD' });
     }
-    const hit = store.findAsset(req.assetId);
+    const external = req.methodId === 'ssh' && externalSsh.get(req.assetId);
+    const hit = external || store.findAsset(req.assetId);
+    if (external && sessionHostWindow(`ssh-${external.asset.id}-ssh`)?.webContents !== sender) {
+      throw Object.assign(new Error('External session is not hosted by this window'), { code: 'SSH_OWNER' });
+    }
     if (!hit) throw new Error('asset not found');
     const ensureActive = () => {
       if (signal.aborted || sender.isDestroyed()) {
@@ -141,8 +147,10 @@ module.exports = function registerSessionIpc(ctx) {
       ensureActive();
       try {
         result = await sshSessions.connect({
-          ...sshRequestContext(sender), requestId: req.requestId,
-          assetId: hit.asset.id,
+          ...sshRequestContext(sender, external ? externalSshLog : logger), requestId: req.requestId,
+          assetId: external ? '' : hit.asset.id,
+          temporary: !!external,
+          log: external ? externalSshLog : logger,
           asset: { host: hit.asset.host },
           auth: used,
           method: { id: 'ssh', port, advanced: method.advanced },
@@ -161,7 +169,7 @@ module.exports = function registerSessionIpc(ctx) {
         if (!reaskable || attempt >= SSH_AUTH_RETRY || signal.aborted || sender.isDestroyed()) throw error;
         const again = await askAgain('rejected');
         if (!again || again.needsPrompt) throw error;
-        logger.warn('ssh', 'ssh authentication rejected, asking again', { host: hit.asset.host, port, attempt });
+        (external ? externalSshLog : logger).warn('ssh', 'ssh authentication rejected, asking again', { host: hit.asset.host, port, attempt });
         used = again;
       }
     }
@@ -174,7 +182,7 @@ module.exports = function registerSessionIpc(ctx) {
       sshSessions.disconnect(result.sessionId);
       throw Object.assign(new Error('SSH connection canceled'), { code: 'SSH_CANCELED' });
     }
-    recordRecent(hit.asset, 'ssh', port);
+    if (!external) recordRecent(hit.asset, 'ssh', port);
     return result;
   }
   /**
@@ -258,6 +266,9 @@ module.exports = function registerSessionIpc(ctx) {
   }, true);
   handle('monitor:start', (sender, sessionId, intervalSec) => {
     ownSsh(sender, sessionId);
+    if (sshSessions.sessions.get(sessionId)?.temporary) {
+      throw Object.assign(new Error('Monitoring is unavailable for temporary sessions'), { code: 'SSH_EXTERNAL_ISOLATED' });
+    }
     return sshMonitor.start(sessionId, intervalSec);
   }, true);
   handle('monitor:stop', (sender, sessionId) => {
@@ -294,6 +305,7 @@ module.exports = function registerSessionIpc(ctx) {
     if (pending) pending.canceled = true;
     detachedTabs.delete(id);
     monitorUi.delete(id);
+    externalSsh.forgetTab(id);
     return { ok: true };
   }, true);
 
@@ -415,6 +427,7 @@ module.exports = function registerSessionIpc(ctx) {
       title: String(req.title || ''),
       icon: String(req.icon || ''),
       assetId: String(req.assetId || ''),
+      temporary: !!externalSsh.get(String(req.assetId || '')),
       methodId: String(req.methodId || kind),
       host: String(req.host || ''),
       port: req.port === undefined || req.port === null ? '' : String(req.port),
@@ -500,7 +513,7 @@ module.exports = function registerSessionIpc(ctx) {
       options.y = Math.max(dropArea.y, Math.min(dropAt.y - height / 2, dropArea.y + dropArea.height - height));
     }
     const gid = 'w' + (++detachedGroupSeq);
-    const group = { id: gid, window: new BrowserWindow(options), tabIds: [], ready: false, confirming: false, dead: false, reason: '' };
+    const group = { id: gid, window: new BrowserWindow(options), tabIds: [], ready: false, confirming: false, dead: false, reason: '', temporary: !!tab.temporary };
     detachedGroups.set(gid, group);
 
     const detached = group.window;
@@ -516,13 +529,15 @@ module.exports = function registerSessionIpc(ctx) {
       tabbarRects.delete(wcId);
       if (liveState.dockRaise?.source === detached) restoreDockTargets();
       // 还留在这里的页签是跟着窗口一起没的；搬走的页签早已从 tabIds 里摘掉。
+      const temporary = group.temporary;
       for (const tabId of group.tabIds) {
         tabGroup.delete(tabId);
         detachedTabs.delete(tabId);
         monitorUi.delete(tabId);
+        externalSsh.forgetTab(tabId);
         sendToHost('session:closed', { tabId });
       }
-      logger.info('session', 'detached window closed', { groupId: gid, reason: group.reason || 'window', tabs: group.tabIds.length });
+      (temporary ? externalSshLog : logger).info('session', 'detached window closed', { groupId: gid, reason: group.reason || 'window', tabs: group.tabIds.length });
     });
     /**
      * 关窗先问该窗口：只有它知道每个页签的连接状态，所以拦截 close 并把页签清单交给页面答复；
@@ -549,7 +564,7 @@ module.exports = function registerSessionIpc(ctx) {
     });
     detached.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       if (!isMainFrame) return;
-      logger.error('session', 'detached window did-fail-load', { groupId: gid, code, desc, url });
+      (group.temporary ? externalSshLog : logger).error('session', 'detached window did-fail-load', { groupId: gid, code, desc, url });
       // 初始加载失败由 loadSessionRoute 的 await 捕获并清理；这里只兜底尚未就绪的那一档。
       // 就绪后的偶发失败只记日志，不再销毁窗口，避免一次瞬态失败把已经正常的窗口杀掉。
       if (!group.ready && !detached.isDestroyed()) detached.destroy();
@@ -735,6 +750,7 @@ module.exports = function registerSessionIpc(ctx) {
     tabGroup.delete(tabId);
     detachedTabs.delete(tabId);
     monitorUi.delete(tabId);
+    externalSsh.forgetTab(tabId);
     sendGroup(group);
     sendToHost('session:closed', { tabId });
     closeGroupIfEmpty(group);
@@ -776,9 +792,10 @@ module.exports = function registerSessionIpc(ctx) {
     if (!group.confirming) return { ok: true, closed: false };
     group.confirming = false;
     if (req && req.confirmed === true) {
+      const temporary = group.tabIds.length > 0 && group.tabIds.every((id) => detachedTabs.get(id)?.temporary);
       group.reason = 'window';
       group.window.close();
-      logger.info('session', 'detached window closed after confirm', { groupId: group.id, tabs: group.tabIds.length });
+      (temporary ? externalSshLog : logger).info('session', 'detached window closed after confirm', { groupId: group.id, tabs: group.tabIds.length });
       return { ok: true, closed: true };
     }
     logger.info('session', 'detached window close refused', { groupId: group.id, live: (req && req.liveCount) || 0 });

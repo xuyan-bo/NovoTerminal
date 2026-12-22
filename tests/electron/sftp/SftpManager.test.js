@@ -28,12 +28,136 @@ beforeEach(() => {
       lstat: vi.fn((name, cb) => cb(Object.assign(new Error('missing'), { code: 2 }))),
     },
   };
+  conn.transferSftp = conn.sftp;
   manager.conns.set(conn.connId, conn);
 });
 
 afterEach(() => {
   vi.useRealTimers();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('补充传输请求让出事件循环，同一任务只安排一次，取消会撤销安排', async () => {
+  const task = manager._startTask({ connId: conn.connId, name: 'file', direction: 'download' });
+  const pump = vi.fn();
+  manager._schedulePump(task, pump);
+  manager._schedulePump(task, pump);
+  expect(pump).not.toHaveBeenCalled();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(pump).toHaveBeenCalledOnce();
+  manager._schedulePump(task, pump);
+  await manager.markCanceled(task.taskId);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(pump).toHaveBeenCalledOnce();
+});
+
+it('多个任务共用网络窗口，释放请求只唤醒等待任务一次', async () => {
+  const pump = vi.fn();
+  const tasks = Array.from({ length: 5 }, (_, i) => manager._startTask({ connId: conn.connId, name: `file-${i}`, direction: 'upload' }));
+  const requests = tasks.slice(0, 4).map((task) => manager._takeTransferRequest(conn, task, pump));
+  expect(requests.every(Boolean)).toBe(true);
+  expect(manager._takeTransferRequest(conn, tasks[4], pump)).toBeNull();
+  expect(conn.flow.active).toBe(4);
+  requests[0].finish(false);
+  requests[0].finish(false);
+  expect(conn.flow.active).toBe(3);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(pump).toHaveBeenCalledOnce();
+  for (const request of requests.slice(1)) request.finish(false);
+  expect(conn.flow.active).toBe(0);
+});
+
+it('小文件按实际字节共享窗口，窗口收缩后仍保持多文件并发', () => {
+  const tasks = Array.from({ length: 16 }, (_, i) => manager._startTask({ connId: conn.connId, name: `small-${i}`, direction: 'upload' }));
+  const first = manager._takeTransferRequest(conn, tasks[0], () => {}, 1024);
+  conn.flow.limit = 1;
+  const requests = [first, ...tasks.slice(1).map((task) => manager._takeTransferRequest(conn, task, () => {}, 1024))];
+  expect(requests.every(Boolean)).toBe(true);
+  expect(conn.flow.active).toBe(16);
+  expect(conn.flow.activeBytes).toBe(16 * 1024);
+  for (const request of requests) request.finish(false);
+  expect(conn.flow.activeBytes).toBe(0);
+});
+
+it('小文件不能持续插队饿住等待完整数据块的大文件', () => {
+  const small = manager._startTask({ connId: conn.connId, name: 'small', direction: 'upload' });
+  const large = manager._startTask({ connId: conn.connId, name: 'large', direction: 'upload' });
+  const another = manager._startTask({ connId: conn.connId, name: 'another', direction: 'upload' });
+  const request = manager._takeTransferRequest(conn, small, () => {}, 1024);
+  conn.flow.limit = 1;
+  expect(manager._takeTransferRequest(conn, large, () => {}, 32 * 1024)).toBeNull();
+  expect(manager._takeTransferRequest(conn, another, () => {}, 1024)).toBeNull();
+  request.finish(false);
+  const next = manager._takeTransferRequest(conn, large, () => {}, 32 * 1024);
+  expect(next).toBeTruthy();
+  next.finish(false);
+  const last = manager._takeTransferRequest(conn, another, () => {}, 1024);
+  expect(last).toBeTruthy();
+  last.finish(false);
+});
+
+it('低延迟链路增长窗口，排队延迟上升时收缩窗口', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(100000);
+  const task = manager._startTask({ connId: conn.connId, name: 'file', direction: 'upload' });
+  const pump = vi.fn();
+  const round = (rtt) => {
+    const limit = conn.flow?.limit || 4;
+    const requests = Array.from({ length: limit }, () => manager._takeTransferRequest(conn, task, pump));
+    requests.forEach((request) => request.start());
+    vi.advanceTimersByTime(rtt);
+    requests.forEach((request) => request.finish(true));
+    vi.advanceTimersByTime(50);
+  };
+  for (let i = 0; i < 20; i++) round(10);
+  expect(conn.flow.limit).toBeGreaterThan(16);
+  const before = conn.flow.limit;
+  for (let i = 0; i < 5; i++) round(200);
+  expect(conn.flow.limit).toBeLessThan(before);
+  expect(conn.flow.active).toBe(0);
+});
+
+it('取消等待网络窗口的任务不会因其他任务完成而重新启动', async () => {
+  const task = manager._startTask({ connId: conn.connId, name: 'waiting', direction: 'upload' });
+  const other = manager._startTask({ connId: conn.connId, name: 'running', direction: 'upload' });
+  const pump = vi.fn();
+  const requests = Array.from({ length: 4 }, () => manager._takeTransferRequest(conn, other, () => {}));
+  expect(manager._takeTransferRequest(conn, task, pump)).toBeNull();
+  await manager.markCanceled(task.taskId);
+  for (const request of requests) request.finish(false);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(pump).not.toHaveBeenCalled();
+});
+
+it.each([33 * 1024, 64 * 1024, 1024 * 1024])('磁盘块大小 %s 保持生效，网络请求分片后上传内容完整', async (chunkBytes) => {
+  conn.tune.chunkBytes = chunkBytes;
+  const content = Buffer.alloc(160 * 1024 + 17, 71);
+  fs.writeFileSync(localPath, content);
+  const writes = [];
+  conn.sftp.open.mockImplementation((name, flags, cb) => cb(null, name));
+  conn.sftp.write.mockImplementation((_handle, buffer, offset, length, position, cb) => {
+    writes.push({ position, data: Buffer.from(buffer.subarray(offset, offset + length)) });
+    setImmediate(cb);
+  });
+  conn.sftp.rename = vi.fn((_from, _to, cb) => cb());
+  const open = fs.promises.open;
+  const reads = [];
+  const stub = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+    const file = await open(...args);
+    const read = file.read.bind(file);
+    file.read = (...args) => { reads.push(args[2]); return read(...args); };
+    return file;
+  });
+  try {
+    const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/target' });
+    await vi.waitFor(() => expect(manager.tasks.get(taskId).status).toBe('done'));
+    expect(reads).toContain(Math.min(chunkBytes, content.length));
+    expect(writes.every(({ data }) => data.length <= 32 * 1024)).toBe(true);
+    expect(Buffer.concat(writes.sort((a, b) => a.position - b.position).map(({ data }) => data))).toEqual(content);
+  } finally {
+    stub.mockRestore();
+    await manager.closeSession(conn.connId);
+  }
 });
 
 it.each([3, 4, 'EACCES'])('新建文件查询失败时保留原文件并停止打开 (%s)', async (code) => {

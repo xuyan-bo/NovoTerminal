@@ -7,6 +7,8 @@ let folderSeq = 0;
 
 // 文件夹子任务的并发提交数：与主进程默认传输槽位一致，既不串行也不压垮单个 SFTP channel
 const FOLDER_SUBMIT_CONCURRENCY = 16;
+const FOLDER_SCAN_CONCURRENCY = 8;
+const FOLDER_PENDING_LIMIT = 64;
 
 export default {
   /**
@@ -64,22 +66,49 @@ export default {
     if (!jobs || !jobs.length) return;
     const state = this.folderState(s, root.taskId);
     if (!state) return;
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < jobs.length) {
-        if (state.canceled || !s.alive) return;
-        const job = jobs[cursor++];
-        await this.waitForResume(state);
-        if (state.canceled || !s.alive) return;
-        if (!job.row.dropped) {
-          await job.run();
-          this.scheduleRecalc(s, root);
+    const connId = s.connId;
+    state.pendingXfers ||= new Set();
+    state.submitQueue ||= [];
+    state.submitHead ||= 0;
+    state.submitActive ||= 0;
+    const pending = new Promise((resolve, reject) => {
+      let remaining = jobs.length;
+      const finish = () => { if (--remaining === 0) resolve(); };
+      for (const job of jobs) state.submitQueue.push({ ...job, finish, reject });
+    });
+    state.submitPump ||= () => {
+      const active = () => !state.canceled && s.alive && s.connId === connId;
+      if (!active()) {
+        while (state.submitHead < state.submitQueue.length) state.submitQueue[state.submitHead++].finish();
+      } else if (!state.paused) {
+        while (state.submitHead < state.submitQueue.length
+          && state.submitActive < FOLDER_SUBMIT_CONCURRENCY
+          && state.pendingXfers.size + state.submitActive < FOLDER_PENDING_LIMIT) {
+          const job = state.submitQueue[state.submitHead];
+          state.submitQueue[state.submitHead++] = null;
+          state.submitActive++;
+          (async () => {
+            try {
+              await Promise.resolve();
+              if (active() && !job.row.dropped) await job.run();
+            } catch (error) {
+              job.reject(error);
+            } finally {
+              state.submitActive--;
+              job.finish();
+              if (active()) this.scheduleRecalc(s, job.row);
+              state.submitPump();
+            }
+          })();
         }
       }
+      if (state.submitHead === state.submitQueue.length) {
+        state.submitQueue.length = 0;
+        state.submitHead = 0;
+      }
     };
-    await Promise.all(
-      Array.from({ length: Math.min(FOLDER_SUBMIT_CONCURRENCY, jobs.length) }, worker)
-    );
+    state.submitPump();
+    await pending;
   },
   async submitFolderFile(s, root, state, row, direction) {
     const connId = s.connId;
@@ -117,6 +146,11 @@ export default {
       row.status = 'error';
       row.error = error.message || String(error);
       row.errorCode = error.code || '';
+      if (taskId) {
+        state.pendingXfers?.delete(taskId);
+        state.submitPump?.();
+      }
+      this.scheduleRecalc(s, row);
     }
   },
   /** 同一路径可能已经在某棵文件夹树里传：进度事件会按 source|target 命中那一行，两条任务不能各建一份。 */
@@ -226,7 +260,7 @@ export default {
     this.registerFolderRoot(s, root);
     // 先建远端根目录，否则子文件上传会 ENOENT；mkdirp 容忍已存在的目录
     if (!(await this.ensureFolderRoot(s, root, api.sftpMkdirp(s.connId, remoteRoot)))) return;
-    await this.scanFolderUpload(s, root);
+    await this.scanFolder(s, root, 'upload');
     this.finishFolderScan(s, root);
   },
 
@@ -249,67 +283,78 @@ export default {
     }
   },
 
-  /** Breadth-first: list one directory, publish it to the queue, then start its files. */
-  async scanFolderUpload(s, root) {
+  async scanFolder(s, root, direction) {
     const state = this.folderState(s, root.taskId);
     if (!state) return;
     const connId = s.connId;
+    const upload = direction === 'upload';
     const active = () => !state.canceled && s.alive && s.connId === connId;
     const queue = [{ row: root, source: root.sourcePath, target: root.targetPath }];
-    while (queue.length) {
-      while (active() && state.paused) await this.waitForResume(state);
-      if (!active()) return;
-      const cur = queue.shift();
-      let entries = [];
-      try {
-        const listing = unwrap(await api.sftpLocalList(cur.source));
-        entries = (listing.items || []).filter((x) => x.name !== '.' && x.name !== '..');
-      } catch (e) {
+    let cursor = 0;
+    let scanning = 0;
+    let discoveredFiles = 0;
+    let errors = 0;
+    const started = Date.now();
+    await new Promise((resolve, reject) => {
+      const visit = async (cur) => {
+        while (active() && state.paused) await this.waitForResume(state);
         if (!active()) return;
-        cur.row.status = 'error';
-        cur.row.error = e.message || String(e);
-        cur.row.errorCode = e.code || '';
-        this.markDirScanned(s, root.taskId, cur.row);
-        this.scheduleRecalc(s, root);
-        continue;
-      }
-      // The task may have been removed while the listing was in flight.
-      if (!active()) return;
-      const rows = this.addDiscoveredChildren(s, root, cur.row, entries, 'upload', (x) => ({
-        sourcePath: joinLocal(cur.source, x.name),
-        targetPath: joinRemote(cur.target, x.name, s.windowsPaths),
-        size: Number(x.size) || 0,
-      }));
-      this.markDirScanned(s, root.taskId, cur.row);
-      this.scheduleRecalc(s, root);
-      const files = [];
-      for (let i = 0; i < entries.length; i++) {
-        if (!active()) return;
-        const row = rows[i];
-        if (entries[i].isDir) {
+        try {
+          if (cur.row !== root) {
+            unwrap(await (upload
+              ? api.sftpMkdirp(connId, cur.target)
+              : api.sftpLocalMkdir(cur.parentTarget, cur.row.name)));
+          }
+          if (!active()) return;
           while (active() && state.paused) await this.waitForResume(state);
           if (!active()) return;
-          try {
-            unwrap(await api.sftpMkdirp(connId, row.targetPath));
-          } catch (e) {
-            if (!active()) return;
-            row.status = 'error';
-            row.error = e.message || String(e);
-            row.errorCode = e.code || '';
-            this.markDirScanned(s, root.taskId, row);
-            this.scheduleRecalc(s, root);
-            continue;
+          const listing = unwrap(await (upload ? api.sftpLocalList(cur.source) : api.sftpList(connId, cur.source)));
+          if (!active()) return;
+          const entries = (listing.items || []).filter((entry) => !entry.isParent && entry.name !== '.' && entry.name !== '..');
+          const rows = this.addDiscoveredChildren(s, root, cur.row, entries, direction, (entry) => ({
+            sourcePath: upload ? joinLocal(cur.source, entry.name) : joinRemote(cur.source, entry.name, s.windowsPaths),
+            targetPath: upload ? joinRemote(cur.target, entry.name, s.windowsPaths) : joinLocal(cur.target, entry.name),
+            size: Number(entry.size) || 0,
+          }));
+          this.markDirScanned(s, root.taskId, cur.row);
+          this.scheduleRecalc(s, cur.row);
+          const files = [];
+          for (let i = 0; i < entries.length; i++) {
+            const row = rows[i];
+            if (entries[i].isDir) queue.push({ row, source: row.sourcePath, target: row.targetPath, parentTarget: cur.target });
+            else {
+              discoveredFiles++;
+              files.push({ row, run: () => this.submitFolderFile(s, root, state, row, direction) });
+            }
           }
-          queue.push({ row, source: row.sourcePath, target: row.targetPath });
-          continue;
+          pump();
+          await this.submitFolderBatch(s, root, files);
+        } catch (error) {
+          if (!active()) return;
+          errors++;
+          cur.row.status = 'error';
+          cur.row.error = error.message || String(error);
+          cur.row.errorCode = error.code || '';
+          this.markDirScanned(s, root.taskId, cur.row);
+          this.scheduleRecalc(s, cur.row);
         }
-        files.push({
-          row,
-          run: () => this.submitFolderFile(s, root, state, row, 'upload'),
-        });
-      }
-      await this.submitFolderBatch(s, root, files);
-    }
+      };
+      const pump = () => {
+        while (active() && scanning < FOLDER_SCAN_CONCURRENCY && cursor < queue.length) {
+          const cur = queue[cursor];
+          queue[cursor++] = null;
+          scanning++;
+          visit(cur).catch(reject).finally(() => { scanning--; pump(); });
+        }
+        if (!scanning && (!active() || cursor === queue.length)) resolve();
+      };
+      pump();
+    });
+    api.logWrite?.({
+      level: errors ? 'warn' : 'info', source: 'sftp',
+      message: active() ? 'sftp folder scan finished' : 'sftp folder scan stopped',
+      meta: { connId, direction, sourcePath: root.sourcePath, targetPath: root.targetPath, files: discoveredFiles, directories: cursor, errors, ms: Date.now() - started },
+    })?.catch(() => {});
   },
 
   /** Folder download: same incremental scan against the remote listing. */
@@ -332,73 +377,10 @@ export default {
     });
     this.registerFolderRoot(s, root);
     if (!(await this.ensureFolderRoot(s, root, api.sftpLocalMkdir(localDir, folderName)))) return;
-    await this.scanFolderDownload(s, root);
+    await this.scanFolder(s, root, 'download');
     this.finishFolderScan(s, root);
   },
 
-  async scanFolderDownload(s, root) {
-    const state = this.folderState(s, root.taskId);
-    if (!state) return;
-    const connId = s.connId;
-    const active = () => !state.canceled && s.alive && s.connId === connId;
-    const queue = [{ row: root, source: root.sourcePath, target: root.targetPath }];
-    while (queue.length) {
-      while (active() && state.paused) await this.waitForResume(state);
-      if (!active()) return;
-      const cur = queue.shift();
-      let entries = [];
-      try {
-        const listing = unwrap(await api.sftpList(connId, cur.source));
-        entries = (listing.items || []).filter(
-          (x) => !x.isParent && x.name !== '.' && x.name !== '..'
-        );
-      } catch (e) {
-        if (!active()) return;
-        cur.row.status = 'error';
-        cur.row.error = e.message || String(e);
-        cur.row.errorCode = e.code || '';
-        this.markDirScanned(s, root.taskId, cur.row);
-        this.scheduleRecalc(s, root);
-        continue;
-      }
-      // The task may have been removed while the listing was in flight.
-      if (!active()) return;
-      const rows = this.addDiscoveredChildren(s, root, cur.row, entries, 'download', (x) => ({
-        sourcePath: joinRemote(cur.source, x.name, s.windowsPaths),
-        targetPath: joinLocal(cur.target, x.name),
-        size: Number(x.size) || 0,
-      }));
-      this.markDirScanned(s, root.taskId, cur.row);
-      this.scheduleRecalc(s, root);
-      const files = [];
-      for (let i = 0; i < entries.length; i++) {
-        if (!active()) return;
-        const row = rows[i];
-        if (entries[i].isDir) {
-          while (active() && state.paused) await this.waitForResume(state);
-          if (!active()) return;
-          try {
-            unwrap(await api.sftpLocalMkdir(cur.target, entries[i].name));
-          } catch (e) {
-            if (!active()) return;
-            row.status = 'error';
-            row.error = e.message || String(e);
-            row.errorCode = e.code || '';
-            this.markDirScanned(s, root.taskId, row);
-            this.scheduleRecalc(s, root);
-            continue;
-          }
-          queue.push({ row, source: row.sourcePath, target: row.targetPath });
-          continue;
-        }
-        files.push({
-          row,
-          run: () => this.submitFolderFile(s, root, state, row, 'download'),
-        });
-      }
-      await this.submitFolderBatch(s, root, files);
-    }
-  },
   startUpload(s, localPath, remotePath) {
     return this.startFileTransfer(s, 'upload', localPath, remotePath);
   },

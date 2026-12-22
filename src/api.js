@@ -172,6 +172,15 @@ const mockBridge = new Proxy({
       async sessionDetach() {
         return { __error: true, message: t('msg.previewDetach'), code: 'NO_BRIDGE' };
       },
+      async externalSshTake() {
+        return { assets: [], errors: [] };
+      },
+      async registerSshProtocol() {
+        return { __error: true, message: t('msg.needElectron'), code: 'NO_BRIDGE' };
+      },
+      onExternalSshPending() {
+        return () => {};
+      },
       async sessionCloseAnswer() {
         return { ok: false, code: 'NO_BRIDGE' };
       },

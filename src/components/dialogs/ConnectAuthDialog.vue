@@ -23,7 +23,7 @@
         label-width="76px"
         @submit.prevent="submit"
       >
-        <el-form-item :label="$t('asset.authPick')">
+        <el-form-item v-if="!active.temporary" :label="$t('asset.authPick')">
           <el-radio-group v-model="form.mode" @change="onModeChange">
             <el-radio value="inline">{{ $t('asset.mainInline') }}</el-radio>
             <el-radio value="credential">{{ $t('auth.selectCredential') }}</el-radio>
@@ -47,7 +47,7 @@
             </el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label-width="0" class="remember-row">
+        <el-form-item v-if="!active.temporary" label-width="0" class="remember-row">
           <el-tooltip :content="$t('auth.rememberTip')" placement="top">
             <el-icon class="remember-tip" aria-hidden="true"><InfoFilled /></el-icon>
           </el-tooltip>
@@ -129,8 +129,9 @@ export default {
   created() {
     this._offRequest = api.onAuthRequest && api.onAuthRequest((req) => {
       // 已经有请求在展示时不能清掉正在输入的表单，队列靠 finish/cancel 逐条交接
-      if (!this.requests.length) this.resetForm();
+      const first = !this.requests.length;
       this.requests.push(req);
+      if (first) this.resetForm();
     });
     this._offCancel = api.onAuthCancel && api.onAuthCancel(({ requestId }) => {
       const wasActive = this.active && this.active.requestId === requestId;
@@ -147,6 +148,7 @@ export default {
   methods: {
     resetForm() {
       this.form = emptyForm();
+      this.form.user = this.active?.user || '';
       this.$nextTick(() => {
         if (this.$refs.form) this.$refs.form.clearValidate();
       });

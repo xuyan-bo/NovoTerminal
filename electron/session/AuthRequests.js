@@ -49,7 +49,7 @@ class AuthRequests {
         try {
           if (!sender.isDestroyed()) sender.send('session:auth-cancel', { requestId });
         } catch (error) {
-          this.log?.warn('ssh', 'auth cancellation notice failed', { ownerId: sender.id, code: error.code });
+          this.log?.warn('ssh', 'auth cancellation notice failed', { ownerId: sender.id, code: error.code, origin: details.temporary ? 'external-ssh' : undefined });
         }
       };
       const onAbort = () => finish(null);
@@ -62,10 +62,12 @@ class AuthRequests {
           title: text(details.title, 256),
           hint: text(details.hint, 512),
           kinds: Array.isArray(details.kinds) ? details.kinds.slice(0, 4) : ['password'],
+          temporary: !!details.temporary,
+          user: text(details.user, USER_MAX),
         });
       } catch (error) {
         finish(null);
-        this.log?.warn('ssh', 'auth request delivery failed', { ownerId: sender.id, code: error.code });
+        this.log?.warn('ssh', 'auth request delivery failed', { ownerId: sender.id, code: error.code, origin: details.temporary ? 'external-ssh' : undefined });
       }
     });
   }

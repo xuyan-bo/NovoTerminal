@@ -24,6 +24,14 @@ beforeEach(() => {
   language.value = 'zh';
 });
 
+it('外部临时会话连接、失败与拆分窗关闭都不进入首页动态', () => {
+  const widget = createWidget();
+  expect(widget.auditRow(entry('external', { meta: { origin: 'external-ssh' } }), 'external')).toBeNull();
+  expect(widget.auditRow(entry('failed', { message: 'ssh error', meta: { origin: 'external-ssh' } }), 'failed')).toBeNull();
+  expect(widget.auditRow(entry('closed', { source: 'session', message: 'session tab closed', meta: { tabId: 'ssh-external-fixture-ssh' } }), 'closed')).toBeNull();
+  expect(widget.auditRow(entry('saved'), 'saved')).not.toBeNull();
+});
+
 it('断开日志归入断开，时间和内容相同的新日志按 ID 保留', async () => {
   api.logList.mockResolvedValue({
     total: 3,

@@ -45,6 +45,62 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
+it('创建子目录不会挡住当前目录文件，子目录可同时扫描', async () => {
+  const root = { taskId: 'root', isFolder: true, sourcePath: 'C:/source', targetPath: '/target', children: [] };
+  view.registerFolderRoot(session, root);
+  view.sftpOverwritePolicy = () => 'replace';
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  api.sftpMkdirp.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  api.sftpLocalList.mockResolvedValue({ items: [] }).mockResolvedValueOnce({ items: [
+    { name: 'a', isDir: true }, { name: 'b', isDir: true }, { name: 'file', size: 1 },
+  ] });
+  api.sftpUpload.mockResolvedValue({});
+  const scanning = view.scanFolder(session, root, 'upload');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(api.sftpMkdirp).toHaveBeenCalledTimes(2);
+  expect(api.sftpUpload).toHaveBeenCalledOnce();
+  first.resolve({ ok: true });
+  second.resolve({ ok: true });
+  await scanning;
+});
+
+it('批量提交限制已接受但未完成的任务，完成后补充，取消会解除等待', async () => {
+  const root = { taskId: 'root', isFolder: true, children: [] };
+  view.registerFolderRoot(session, root);
+  const state = view.folderState(session, root.taskId);
+  view.allowFolderTarget = async () => false;
+  api.sftpUpload.mockResolvedValue({});
+  const rows = Array.from({ length: 100 }, (_, i) => ({ taskId: String(i), rootId: 'root', status: 'queued', sourcePath: `source/${i}`, targetPath: `target/${i}` }));
+  const pending = view.submitFolderBatch(session, root, rows.map((row) => ({ row, run: () => view.submitFolderFile(session, root, state, row, 'upload') })));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(api.sftpUpload).toHaveBeenCalledTimes(64);
+  view.mergeTask(session, { taskId: rows[0].xferId, status: 'done' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(api.sftpUpload).toHaveBeenCalledTimes(65);
+  view.forgetFolderTree(session, root.taskId);
+  await pending;
+});
+
+it('进度汇总只重算变动目录及祖先，不遍历其他已扫描分支', async () => {
+  const root = { taskId: 'root', isFolder: true, children: [] };
+  view.registerFolderRoot(session, root);
+  const dirs = view.addDiscoveredChildren(session, root, root, Array.from({ length: 100 }, (_, i) => ({ name: `dir-${i}`, isDir: true })), 'upload', (entry) => ({ sourcePath: `source/${entry.name}`, targetPath: `target/${entry.name}` }));
+  for (const dir of dirs) {
+    view.addDiscoveredChildren(session, root, dir, [{ name: 'file', size: 10 }], 'upload', () => ({ sourcePath: `${dir.sourcePath}/file`, targetPath: `${dir.targetPath}/file`, size: 10 }));
+    view.markDirScanned(session, root.taskId, dir);
+  }
+  await vi.advanceTimersByTimeAsync(400);
+  const recalc = vi.spyOn(view, 'recalcFolder');
+  const row = dirs[0].children[0];
+  view.bindTransfer(session, row, 'changed');
+  view.mergeTask(session, { taskId: 'changed', status: 'running', transferred: 5 });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(recalc).toHaveBeenCalledTimes(2);
+  expect(root.transferred).toBe(5);
+  expect(root.size).toBe(1000);
+});
+
 it('完成事件只覆盖自身的待处理进度，其他任务仍然合批', async () => {
   const first = { taskId: 'first', status: 'running' };
   const second = { taskId: 'second', status: 'running' };
@@ -340,9 +396,9 @@ it('系统文件拖入期间换连接时忽略晚到的文件类型结果', asyn
 });
 
 it('上传和下载文件夹暂停后等待恢复才创建子目录', async () => {
-  for (const [method, list, mkdir] of [
-    ['scanFolderUpload', 'sftpLocalList', 'sftpMkdirp'],
-    ['scanFolderDownload', 'sftpList', 'sftpLocalMkdir'],
+  for (const [direction, list, mkdir] of [
+    ['upload', 'sftpLocalList', 'sftpMkdirp'],
+    ['download', 'sftpList', 'sftpLocalMkdir'],
   ]) {
     const pending = Promise.withResolvers();
     api[list].mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [] });
@@ -351,9 +407,9 @@ it('上传和下载文件夹暂停后等待恢复才创建子目录', async () =
     view.folderState = () => state;
     view.markDirScanned = vi.fn();
     view.scheduleRecalc = vi.fn();
-    view.addDiscoveredChildren = () => [{ sourcePath: '/fixture/new', targetPath: '/target/new' }];
+    view.addDiscoveredChildren = () => [{ name: 'new', sourcePath: '/fixture/new', targetPath: '/target/new' }];
 
-    const scanning = view[method](session, { taskId: 'root', sourcePath: '/fixture', targetPath: '/target' });
+    const scanning = view.scanFolder(session, { taskId: 'root', sourcePath: '/fixture', targetPath: '/target' }, direction);
     state.paused = true;
     pending.resolve({ items: [{ name: 'new', isDir: true }] });
     await vi.advanceTimersByTimeAsync(300);

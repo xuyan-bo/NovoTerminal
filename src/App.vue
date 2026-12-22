@@ -90,7 +90,7 @@ import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
 import ClosePromptDialog from '@/src/components/dialogs/ClosePromptDialog.vue';
 import UpdateDialog from '@/src/components/dialogs/UpdateDialog.vue';
 import SshAuthDialog from '@/src/components/dialogs/SshAuthDialog.vue';
-import { store, api, refresh, onStoreChanged, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from '@/src/store';
+import { store, api, refresh, onStoreChanged, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents, connectAsset, connectionErrorMessage, unwrap } from '@/src/store';
 import { t, applySettings, elementLocale } from '@/src/i18n';
 import { applyAppearance, reapplyAppearance, watchSystemTheme } from '@/src/lib/appearance';
 import { installShortcuts } from '@/src/lib/shortcuts';
@@ -203,6 +203,9 @@ export default {
     },
   },
   created() {
+    this._externalReading = false;
+    this._externalDirty = false;
+    this._externalDisposed = false;
     this._onHash = () => {
       const q = parseHashRoute('sftp');
       this.isSftpRoute = !!q;
@@ -221,6 +224,8 @@ export default {
       if (saved >= MIN_SIDEBAR_W && saved <= MAX_SIDEBAR_W) this.sidebarWidth = saved;
     } catch (_) {}
     if (!this.isSftpRoute && !this.isGroupRoute) {
+      this._offExternalSsh = api.onExternalSshPending?.(() => this.consumeExternalSsh());
+      this.$nextTick(this.consumeExternalSsh);
       if (store.snapshot.settings) applySettings(store.snapshot.settings);
       this._off = api.onSessionState && api.onSessionState((payload) => this.onSession(payload));
       this._offDetached =
@@ -278,6 +283,8 @@ export default {
     });
   },
   beforeUnmount() {
+    this._externalDisposed = true;
+    if (this._offExternalSsh) this._offExternalSsh();
     if (this._onHash) window.removeEventListener('hashchange', this._onHash);
     if (this._offShortcuts) this._offShortcuts();
     if (this._updateTimer) clearTimeout(this._updateTimer);
@@ -293,6 +300,28 @@ export default {
     if (this._offSystemTheme) this._offSystemTheme();
   },
   methods: {
+    async consumeExternalSsh() {
+      if (this._externalDisposed) return;
+      this._externalDirty = true;
+      if (this._externalReading) return;
+      this._externalReading = true;
+      try {
+        while (this._externalDirty) {
+          this._externalDirty = false;
+          const result = unwrap(await api.externalSshTake());
+          if (this._externalDisposed) return;
+          for (const code of result.errors) this.$message.error(connectionErrorMessage({ code }));
+          for (const asset of result.assets) {
+            store.workspaceMode = 'traditional';
+            await connectAsset(asset, { ...asset.methods.ssh, id: 'ssh' });
+          }
+        }
+      } catch (error) {
+        if (!this._externalDisposed) this.$message.error(connectionErrorMessage(error));
+      } finally {
+        this._externalReading = false;
+      }
+    },
     toggleWorkspaceMode(repeat) {
       if (this.isSftpRoute || this.isGroupRoute) return false;
       if (!repeat) this.workspaceMode = this.workspaceMode === 'ai' ? 'traditional' : 'ai';
