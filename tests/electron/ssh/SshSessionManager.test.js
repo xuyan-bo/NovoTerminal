@@ -4,6 +4,17 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
+it('单次超大输出完整发送，但历史仅保留上限内的尾部且不截断字符', () => {
+  const TerminalOutput = require('@/electron/session/TerminalOutput');
+  const send = vi.fn();
+  const output = new TerminalOutput(send);
+  const text = 'old' + '😀' + 'x'.repeat(512 * 1024 - 1);
+  output.push(text);
+  expect(send.mock.calls[0][0].text).toBe(text);
+  expect(output.chars).toBeLessThanOrEqual(512 * 1024);
+  expect(output.replay().join('')).toBe('x'.repeat(512 * 1024 - 1));
+});
+
 it('终端积压到上限后暂停读取，只在消费确认或换宿主后恢复', () => {
   const TerminalOutput = require('@/electron/session/TerminalOutput');
   const send = vi.fn();

@@ -16,6 +16,7 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -29,8 +30,58 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
     title: '子代理回归', messages,
   });
 
+  it.each(['constructor', '__proto__', 'toString'])('用量统计把模型 %s 当作普通键，不污染原型', async (model) => {
+    const s = store();
+    const prototype = Object.getOwnPropertyDescriptors(Object.prototype);
+    const ctor = Object.getOwnPropertyDescriptors(Object);
+    try {
+      write([{ role: 'user', text: 'fixture', at: Date.now() },
+        { role: 'turn', model, promptTokens: 12, completionTokens: 3 }], s);
+      const usage = await s.usageStats();
+      expect(usage.models).toMatchObject([{ model, promptTokens: 12, completionTokens: 3 }]);
+      expect(Object.hasOwn(usage.days[0].models, model)).toBe(true);
+      expect(usage.days[0].models[model]).toEqual({ tin: 12, tout: 3 });
+      const transported = structuredClone(usage);
+      expect(Object.hasOwn(transported.days[0].models, model)).toBe(true);
+      expect(transported.days[0].models[model]).toEqual({ tin: 12, tout: 3 });
+      expect(Object.getOwnPropertyDescriptors(Object.prototype)).toEqual(prototype);
+      expect(Object.getOwnPropertyDescriptors(Object)).toEqual(ctor);
+    } finally {
+      for (const key of ['tin', 'tout']) {
+        if (!Object.hasOwn(prototype, key)) delete Object.prototype[key];
+        if (!Object.hasOwn(ctor, key)) delete Object[key];
+        delete Object.prototype.toString[key];
+      }
+    }
+  });
+
+  it('删除会话后立即释放用量缓存，统计不再保留该会话', async () => {
+    const s = store();
+    write([{ role: 'user', text: 'fixture', at: Date.now() }, { role: 'turn', model: 'fixture', promptTokens: 10 }], s);
+    await s.usageStats();
+    const file = s.fileOf('a-1', 'ssh', 'ais-test');
+    expect(s.usageCache.has(file)).toBe(true);
+    s.remove('a-1', 'ssh', 'ais-test');
+    expect(s.usageCache.has(file)).toBe(false);
+    expect((await s.usageStats()).sessions).toBe(0);
+  });
+
   it('用量统计复用未变化的记录摘要，覆盖保存后更新', async () => {
     const s = store();
+    const file = s.fileOf('a-1', 'ssh', 'ais-test');
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const statSync = fs.statSync;
+    const stat = fs.promises.stat;
+    vi.spyOn(fs, 'statSync').mockImplementation((target, options) => {
+      const result = statSync(target, options);
+      if (target === file && !options?.bigint) Object.assign(result, { mtimeMs: 1, ctimeMs: 1 });
+      return result;
+    });
+    vi.spyOn(fs.promises, 'stat').mockImplementation(async (target, options) => {
+      const result = await stat(target, options);
+      if (target === file && !options?.bigint) Object.assign(result, { mtimeMs: 1, ctimeMs: 1 });
+      return result;
+    });
     const messages = (promptTokens) => [
       { role: 'user', text: 'fixture', at: Date.now() },
       { role: 'turn', ms: 100, model: 'fixture-model', promptTokens, completionTokens: 7 },

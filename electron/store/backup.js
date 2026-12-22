@@ -164,38 +164,64 @@ function readZip(buf) {
   const min = Math.max(0, buf.length - 22 - 0xffff);
   let eocd = -1;
   for (let i = buf.length - 22; i >= min; i -= 1) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
+    if (buf.readUInt32LE(i) === 0x06054b50 && i + 22 + buf.readUInt16LE(i + 20) === buf.length) {
       eocd = i;
       break;
     }
   }
   if (eocd < 0) throw fail('BACKUP_BAD_FORMAT', 'zip end record not found');
   const count = buf.readUInt16LE(eocd + 10);
-  let ptr = buf.readUInt32LE(eocd + 16);
+  const centralStart = buf.readUInt32LE(eocd + 16);
+  const centralEnd = centralStart + buf.readUInt32LE(eocd + 12);
+  if (buf.readUInt16LE(eocd + 4) || buf.readUInt16LE(eocd + 6)
+    || buf.readUInt16LE(eocd + 8) !== count || centralEnd > eocd) {
+    throw fail('BACKUP_BAD_FORMAT', 'invalid zip directory range');
+  }
+  let ptr = centralStart;
   const out = [];
+  const names = new Set();
   for (let i = 0; i < count; i += 1) {
-    if (ptr + 46 > buf.length || buf.readUInt32LE(ptr) !== 0x02014b50) {
+    if (ptr + 46 > centralEnd || buf.readUInt32LE(ptr) !== 0x02014b50) {
       throw fail('BACKUP_BAD_FORMAT', 'corrupt central directory');
     }
     const method = buf.readUInt16LE(ptr + 10);
     const compSize = buf.readUInt32LE(ptr + 20);
+    const rawSize = buf.readUInt32LE(ptr + 24);
+    const expectedCrc = buf.readUInt32LE(ptr + 16);
     const nameLen = buf.readUInt16LE(ptr + 28);
     const extraLen = buf.readUInt16LE(ptr + 30);
     const commentLen = buf.readUInt16LE(ptr + 32);
     const localOff = buf.readUInt32LE(ptr + 42);
+    const next = ptr + 46 + nameLen + extraLen + commentLen;
+    if (next > centralEnd || localOff + 30 > centralStart || buf.readUInt32LE(localOff) !== 0x04034b50) {
+      throw fail('BACKUP_BAD_FORMAT', 'invalid zip entry range');
+    }
     const name = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
+    if (names.has(name) || (buf.readUInt16LE(ptr + 8) & 1) || buf.readUInt16LE(localOff + 8) !== method) {
+      throw fail('BACKUP_BAD_FORMAT', 'invalid zip entry');
+    }
+    names.add(name);
     // 数据起点按本地头的名字/扩展长度算，可能与中央目录不同
     const lNameLen = buf.readUInt16LE(localOff + 26);
     const lExtraLen = buf.readUInt16LE(localOff + 28);
     const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > centralStart) throw fail('BACKUP_BAD_FORMAT', 'invalid zip payload range');
     const comp = buf.subarray(dataStart, dataStart + compSize);
     let data;
     if (method === 0) data = Buffer.from(comp);
-    else if (method === 8) data = zlib.inflateRawSync(comp);
+    else if (method === 8) {
+      try {
+        data = zlib.inflateRawSync(comp, { maxOutputLength: Math.max(1, rawSize) });
+      } catch (_) {
+        throw fail('BACKUP_BAD_FORMAT', 'invalid compressed entry');
+      }
+    }
     else throw fail('BACKUP_BAD_FORMAT', 'unsupported compression method ' + method);
+    if (data.length !== rawSize || crc32(data) !== expectedCrc) throw fail('BACKUP_BAD_FORMAT', 'zip entry checksum mismatch');
     out.push({ name, data });
-    ptr += 46 + nameLen + extraLen + commentLen;
+    ptr = next;
   }
+  if (ptr !== centralEnd) throw fail('BACKUP_BAD_FORMAT', 'invalid zip directory size');
   return out;
 }
 

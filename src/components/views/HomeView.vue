@@ -113,7 +113,7 @@
 </template>
 
 <script>
-import { defineAsyncComponent } from 'vue';
+import { defineAsyncComponent, markRaw } from 'vue';
 import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
 import { api, dashboard, monitoredAssets, saveDashboard } from '@/src/store';
 import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
@@ -138,7 +138,7 @@ const WIDGET_COMPONENTS = {
 
 // 无原型的对象：备份还原进来的布局 id 可能是 constructor 之类，取 WIDGETS[id] 不该拿到 Object 本身
 const WIDGETS = Object.assign(Object.create(null), Object.fromEntries(
-  Object.entries(DASH_WIDGETS).map(([id, def]) => [id, { ...def, comp: WIDGET_COMPONENTS[id] }])
+  Object.entries(DASH_WIDGETS).map(([id, def]) => [id, { ...def, comp: markRaw(WIDGET_COMPONENTS[id]) }])
 ));
 
 export default {

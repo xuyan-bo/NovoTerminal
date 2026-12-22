@@ -41,24 +41,34 @@ export default {
       pickingEditor: false,
     };
   },
+  created() {
+    this._editorPickId = 0;
+  },
+  beforeUnmount() {
+    this.reset();
+  },
   methods: {
     /** 浏览只收可执行程序，主进程选完即判；输入框只读，遗留或导入的坏值仍由点「编辑文件」那次如实报错。 */
     async browseEditor() {
+      if (this.pickingEditor || this.saving || this.browsingDataPath) return;
       if (!api.browseFileEditor) {
         this.$message.warning(t('msg.needElectron'));
         return;
       }
+      const request = ++this._editorPickId;
+      const current = () => request === this._editorPickId;
       this.pickingEditor = true;
       try {
         const r = unwrap(await api.browseFileEditor());
-        if (r && r.path) this.$emit('update:file-editor', r.path);
+        if (r && r.path && current()) this.$emit('update:file-editor', r.path);
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (current()) this.$message.error(connectionErrorMessage(e));
       } finally {
-        this.pickingEditor = false;
+        if (current()) this.pickingEditor = false;
       }
     },
     reset() {
+      this._editorPickId++;
       this.pickingEditor = false;
     },
   },

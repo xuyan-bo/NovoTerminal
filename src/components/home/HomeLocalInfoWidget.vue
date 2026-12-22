@@ -123,7 +123,7 @@ export default {
       const days = Math.floor(total / 86400);
       const h = String(Math.floor((total % 86400) / 3600)).padStart(2, '0');
       const m = String(Math.floor((total % 3600) / 60)).padStart(2, '0');
-      return (days ? days + '天 ' : '') + `${h}:${m}`;
+      return (days ? this.$t('monitor.uptimeDays', { n: days }) + ' ' : '') + `${h}:${m}`;
     },
   },
   watch: {
@@ -137,6 +137,10 @@ export default {
   },
   created() {
     this._charts = {};
+    this._pollId = 0;
+    this._polling = null;
+    this._pollFailed = false;
+    this._disposed = false;
   },
   mounted() {
     if (this.visible) this.startTimers();
@@ -146,8 +150,8 @@ export default {
     }
   },
   beforeUnmount() {
-    clearInterval(this._pollTimer);
-    clearInterval(this._tickTimer);
+    this._disposed = true;
+    this.stopTimers();
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = null;
     if (this._ro) {
@@ -165,7 +169,7 @@ export default {
   },
   methods: {
     startTimers() {
-      if (this._pollTimer) return;
+      if (this._disposed || this._pollTimer) return;
       this.poll();
       this._pollTimer = setInterval(this.poll, 2000);
       this._tickTimer = setInterval(() => {
@@ -173,14 +177,21 @@ export default {
       }, 1000);
     },
     stopTimers() {
+      this._pollId += 1;
+      this._polling = null;
       clearInterval(this._pollTimer);
       this._pollTimer = null;
       clearInterval(this._tickTimer);
       this._tickTimer = null;
     },
     async poll() {
+      if (this._disposed || !this.visible || this._polling !== null) return;
+      const requestId = ++this._pollId;
+      this._polling = requestId;
       try {
         const r = unwrap(await api.homeLocalInfo());
+        if (this._disposed || !this.visible || requestId !== this._pollId) return;
+        this._pollFailed = false;
         this.cpuPercent = Math.max(0, Math.min(100, Number(r.cpuPercent) || 0));
         this.memPercent = r.totalMemGB
           ? Math.max(0, Math.min(100, ((r.totalMemGB - r.freeMemGB) / r.totalMemGB) * 100))
@@ -190,9 +201,18 @@ export default {
         while (this.cpuHist.length > HISTORY) this.cpuHist.shift();
         this.memHist.push(this.memPercent);
         while (this.memHist.length > HISTORY) this.memHist.shift();
-        this.$nextTick(this.renderAll);
-      } catch (_) {
-        // 浏览器预览没有桥接：保留占位，不伪造数据
+        this.$nextTick(() => {
+          if (!this._disposed && this.visible && requestId === this._pollId) this.renderAll();
+        });
+      } catch (error) {
+        if (this._disposed || requestId !== this._pollId || this._pollFailed) return;
+        this._pollFailed = true;
+        api.logWrite?.({
+          level: 'warn', source: 'home', message: 'local resource poll failed',
+          meta: { code: error.code, message: error.message },
+        })?.catch(() => {});
+      } finally {
+        if (this._polling === requestId) this._polling = null;
       }
     },
     palette() {
@@ -312,12 +332,12 @@ export default {
     },
     queueRender() {
       // 隐藏时容器尺寸为零，重画没有意义；回首页 ResizeObserver 会再触发一次
-      if (!this.visible) return;
+      if (this._disposed || !this.visible) return;
       // 缩放时容器查询先改环的尺寸，下一帧重画才能拿到新直径
       if (this._raf) return;
       this._raf = requestAnimationFrame(() => {
         this._raf = null;
-        this.renderAll();
+        if (!this._disposed && this.visible) this.renderAll();
       });
     },
   },

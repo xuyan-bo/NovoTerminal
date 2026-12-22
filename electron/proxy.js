@@ -153,7 +153,8 @@ async function chromiumManualFetch(net, session, input, init) {
 function appFetch(input, init) {
   if (process.versions.electron && process.type === 'browser') {
     const { net, session } = require('electron');
-    if (init?.redirect === 'manual') return chromiumManualFetch(net, session.defaultSession, input, init);
+    const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined);
+    if (redirect === 'manual') return chromiumManualFetch(net, session.defaultSession, input, init);
     return session.defaultSession.fetch(input, init);
   }
   return fetch(input, init);

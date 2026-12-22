@@ -1,8 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api } from '@/src/store';
 import HomeAuditWidget from '@/src/components/home/HomeAuditWidget.vue';
+import { createSSRApp } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 
 vi.mock('@/src/store', () => ({ api: { logList: vi.fn() }, store: {}, unwrap: (value) => value }));
+const { language } = vi.hoisted(() => ({ language: { value: 'zh' } }));
+vi.mock('@/src/i18n', () => ({ formatTime: () => language.value + ':time' }));
 
 const entry = (id, fields = {}) => ({ id, time: 2, source: 'ssh', message: 'ssh connected', ...fields });
 
@@ -15,7 +19,10 @@ function createWidget() {
   return widget;
 }
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  language.value = 'zh';
+});
 
 it('断开日志归入断开，时间和内容相同的新日志按 ID 保留', async () => {
   api.logList.mockResolvedValue({
@@ -27,6 +34,26 @@ it('断开日志归入断开，时间和内容相同的新日志按 ID 保留', 
   expect(widget.rows.map(({ key, act }) => [key, act])).toEqual([
     ['first', 'home.w.aConn'], ['second', 'home.w.aConn'], ['third', 'home.w.aClose'],
   ]);
+});
+
+it('语言切换更新已载入的审计标签，不重新扫描日志', async () => {
+  const widget = createWidget();
+  widget.$t = (key) => language.value + ':' + key;
+  widget.rows = [widget.auditRow(entry('fixture'), 'fixture')];
+  const cached = widget.rows;
+  const render = () => {
+    const app = createSSRApp({ ...HomeAuditWidget, data: () => ({ ...HomeAuditWidget.data(), rows: cached }) });
+    app.config.globalProperties.$t = widget.$t;
+    return renderToString(app);
+  };
+  const before = await render();
+  expect(before).toContain('zh:home.w.aConn');
+  expect(before).toContain('zh:time');
+  language.value = 'en';
+  const after = await render();
+  expect(after).toContain('en:home.w.aConn');
+  expect(after).toContain('en:time');
+  expect(api.logList).not.toHaveBeenCalled();
 });
 
 it('旧格式的日志仍能区分同毫秒同主机的不同目标', async () => {

@@ -5,7 +5,7 @@ import SftpPage from '@/src/components/views/SftpPage.vue';
 vi.mock('@/src/store', () => ({
   api: {
     sftpLocalUnlink: vi.fn(), sftpUnlink: vi.fn(), sftpPickLocalDir: vi.fn(),
-    sftpList: vi.fn(), sftpOpen: vi.fn(), sftpClose: vi.fn(), sftpLocalList: vi.fn(), sftpChmod: vi.fn(),
+    sftpList: vi.fn(), sftpOpen: vi.fn(), sftpClose: vi.fn(), sftpLocalList: vi.fn(), sftpChmod: vi.fn(), sftpDrives: vi.fn(),
   },
   unwrap: (value) => value,
   connectionErrorMessage: (error) => error.message,
@@ -28,6 +28,20 @@ beforeEach(() => {
     $confirm: async () => {}, $message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
     goLocal: vi.fn(), syncTasks: vi.fn(), downloadPaths: vi.fn(),
   };
+});
+
+it.each([false, true])('盘符列表在页面销毁后不再回写或提示错误（失败 %s）', async (failed) => {
+  const response = Promise.withResolvers();
+  api.sftpDrives.mockReturnValue(response.promise);
+  view.localItems = [{ name: 'original' }];
+  view.localSort = { key: 'name', dir: 'asc' };
+  const pending = view.loadDrives();
+  view._destroyed = true;
+  if (failed) response.reject(new Error('fixture error'));
+  else response.resolve([{ name: 'C:', path: 'C:/', isDrive: true }]);
+  await pending;
+  expect(view.localItems).toEqual([{ name: 'original' }]);
+  expect(view.$message.error).not.toHaveBeenCalled();
 });
 
 it('打开文件面板时只读取一次本地主目录并保留显示字段', async () => {

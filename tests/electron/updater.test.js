@@ -51,6 +51,48 @@ function loadUpdater(root, electron, spawn) {
   }
 }
 
+it.each(['version changed', 'launch failed', 'stage failed'])('Linux 安装准备后失败会保留原件并清理暂存包 (%s)', async (reason) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-update-stage-'));
+  const target = path.join(root, 'NovoTerminal.AppImage');
+  fs.writeFileSync(target, 'original');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const previousImage = process.env.APPIMAGE;
+  const quit = vi.fn();
+  const spawn = vi.fn(() => {
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+    queueMicrotask(() => child.emit('error', new Error('launch failed')));
+    return child;
+  });
+  let copy;
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    process.env.APPIMAGE = target;
+    const updater = loadUpdater(root, { app: { isPackaged: true, quit }, net: { fetch: async () => new Response('installer') } }, spawn);
+    updater.selectVersion('2.0.0');
+    await updater.downloadInstaller({ url: 'mock:installer', name: 'update.AppImage' }, '2.0.0');
+    const copyFile = fs.promises.copyFile;
+    copy = vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce(async (...args) => {
+      await copyFile(...args);
+      if (reason === 'version changed') updater.selectVersion('3.0.0');
+      if (reason === 'stage failed') throw Object.assign(new Error('copy failed'), { code: 'EACCES' });
+    });
+    const expected = { 'version changed': 'UPDATE_VERSION_CHANGED', 'launch failed': 'UPDATE_LAUNCH_FAILED', 'stage failed': 'UPDATE_NO_PERMISSION' };
+    await expect(updater.install('2.0.0')).rejects.toMatchObject({
+      code: expected[reason],
+    });
+    if (reason !== 'launch failed') expect(spawn).not.toHaveBeenCalled();
+    expect(fs.existsSync(target + '.new')).toBe(false);
+    expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    expect(quit).not.toHaveBeenCalled();
+  } finally {
+    copy?.mockRestore();
+    Object.defineProperty(process, 'platform', platform);
+    if (previousImage === undefined) delete process.env.APPIMAGE;
+    else process.env.APPIMAGE = previousImage;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('Windows 安装器启动失败时返回错误并保留应用，重试确认启动后只退出一次', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-updater-'));
   const quit = vi.fn();

@@ -55,17 +55,21 @@ function redactToolOutput(text) {
 }
 
 /** Log entries are technical facts (host/port/code/duration) — never credentials. */
-function sanitizeMeta(meta) {
+function sanitizeMeta(meta, ancestors = new WeakSet()) {
   if (meta == null) return undefined;
   const t = typeof meta;
   if (t === 'string') return redactToolOutput(meta);
   if (t === 'number' || t === 'boolean') return meta;
-  if (Array.isArray(meta)) return meta.map(sanitizeMeta);
   if (t === 'object') {
-    const out = {};
-    for (const k of Object.keys(meta)) {
-      out[k] = SENSITIVE_KEYS.has(String(k).toLowerCase()) ? '[redacted]' : sanitizeMeta(meta[k]);
+    if (ancestors.has(meta)) return '[circular]';
+    ancestors.add(meta);
+    const out = Array.isArray(meta) ? meta.map((value) => sanitizeMeta(value, ancestors)) : {};
+    if (!Array.isArray(meta)) {
+      for (const k of Object.keys(meta)) {
+        out[k] = SENSITIVE_KEYS.has(String(k).toLowerCase()) ? '[redacted]' : sanitizeMeta(meta[k], ancestors);
+      }
     }
+    ancestors.delete(meta);
     return out;
   }
   return undefined;
@@ -327,7 +331,7 @@ class LogStore {
       time: Date.now(),
       level: LEVEL_ORDER[level] !== undefined ? level : 'info',
       source: source || 'sys',
-      message: scrubCliSecrets(message == null ? '' : String(message)),
+      message: redactToolOutput(message == null ? '' : String(message)),
       meta: sanitizeMeta(meta),
     };
     this.append(entry);

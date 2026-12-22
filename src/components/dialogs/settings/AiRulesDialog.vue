@@ -295,31 +295,52 @@ export default {
       immediate: true,
       handler(v) {
         if (v) this.prepare();
+        else {
+          this.editing = null;
+          this._applyToken = null;
+        }
       },
     },
   },
+  created() {
+    this._applyToken = null;
+    this._disposed = false;
+  },
+  beforeUnmount() {
+    this._disposed = true;
+    this.editing = null;
+    this._applyToken = null;
+  },
   methods: {
     prepare() {
+      this._applyToken = null;
       this.draft = cloneRules(this.rules);
       this.search = '';
       this.editing = null;
       this.builtinOpen = false;
     },
     onVisibleChange(v) {
-      this.$emit('update:modelValue', v);
+      if (v) this.$emit('update:modelValue', true);
+      else this.close();
     },
     close() {
+      this.editing = null;
+      this._applyToken = null;
       this.$emit('update:modelValue', false);
     },
     apply() {
+      if (this._disposed || !this.modelValue || this._applyToken) return;
       if (this.editing) {
-        this.saveEditor().then((ok) => {
-          if (ok) {
+        const token = {};
+        this._applyToken = token;
+        return this.saveEditor().then((ok) => {
+          if (ok && this.modelValue && !this._disposed && this._applyToken === token) {
             this.$emit('apply', cloneRules(this.draft));
             this.close();
           }
+        }).finally(() => {
+          if (this._applyToken === token) this._applyToken = null;
         });
-        return;
       }
       this.$emit('apply', cloneRules(this.draft));
       this.close();
@@ -394,9 +415,11 @@ export default {
       const form = this.$refs.editorForm;
       const editing = this.editing;
       if (!form || !editing) return Promise.resolve(false);
+      const values = { ...editing };
       return new Promise((resolve) => {
         form.validate((valid) => {
-          if (!valid || this.editing !== editing) return resolve(false);
+          if (!valid || this._disposed || !this.modelValue || this.editing !== editing
+            || Object.keys(values).some((key) => editing[key] !== values[key])) return resolve(false);
           const resource = String(editing.resource || '').trim();
           const base = { action: editing.action, resource, effect: editing.effect };
           if (this.isPathAction(editing.action) && editing.assetId) base.assetId = editing.assetId;

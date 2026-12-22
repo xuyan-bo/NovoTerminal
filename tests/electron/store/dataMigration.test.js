@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { compileFunction } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const { LogStore } = require('@/electron/logs/logStore');
@@ -25,6 +26,24 @@ afterEach(async () => {
   await logStore.flush();
   vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('迁移枚举支持包含十五万个文件的子目录，保持原有遍历顺序', async () => {
+  const filename = require.resolve('@/electron/store/dataMigration');
+  const listFiles = compileFunction(fs.readFileSync(filename, 'utf8') + '\nreturn listFiles;',
+    ['require', 'module'], { filename })(require, { exports: {} });
+  const file = (name) => ({ name, isDirectory: () => false, isFile: () => true });
+  const entries = Array.from({ length: 150000 }, (_, index) => file(String(index)));
+  vi.spyOn(fs.promises, 'readdir').mockImplementation(async (dir) => dir === root
+    ? [{ name: 'nested', isDirectory: () => true }, file('last')]
+    : entries);
+  const errors = [];
+  const result = await listFiles(root, errors);
+  expect(result).toHaveLength(150001);
+  expect(result[0]).toBe(path.join('nested', '0'));
+  expect(result[149999]).toBe(path.join('nested', '149999'));
+  expect(result[150000]).toBe('last');
+  expect(errors).toEqual([]);
 });
 
 it.each(['ai-sessions', 'ai-uploads', 'backgrounds', 'logs'])('附带目录 %s 下的目标不会遗失新库文件', async (side) => {

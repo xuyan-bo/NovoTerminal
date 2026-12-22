@@ -595,6 +595,8 @@ export default {
     },
   },
   created() {
+    this._permissionRequestId = 0;
+    this._searchTestId = 0;
     // 模板里引用的静态界限值：普通实例字段，不需要 Vue 观测
     this.AI_LIMITS = AI_LIMITS;
     this.CTX_OUT_PRESETS = AI_CTX_OUT_PRESETS;
@@ -605,9 +607,15 @@ export default {
     this._ruleBaseKeys = new Set();
     if (this.seed) this.applySeed(this.seed);
   },
+  beforeUnmount() {
+    this.reset();
+  },
   methods: {
     /** 用已落盘的 settings.ai 重建整个 AI 分区：草稿、弹框与悬停提示一并归零。 */
     applySeed(raw) {
+      this._permissionRequestId++;
+      this._searchTestId++;
+      this.searchTesting = false;
       const ai = raw || {};
       const services = (Array.isArray(ai.services) ? ai.services : []).map(cleanService);
       const ref = ai.defaultRef;
@@ -639,6 +647,8 @@ export default {
     },
     /** 「完全访问」跳过所有审批，与面板内切换共用同一条风险确认；取消就不改级别。 */
     setAiPermission(id) {
+      const request = ++this._permissionRequestId;
+      const ai = this.ai;
       if (id !== 'full' || this.ai.permission === 'full') {
         this.ai.permission = id;
         return;
@@ -647,7 +657,9 @@ export default {
         confirmButtonText: t('ai.fullOk'),
         cancelButtonText: t('msg.cancel'),
         type: 'warning',
-      }).then(() => { this.ai.permission = 'full'; }).catch(() => {});
+      }).then(() => {
+        if (this.ai === ai && request === this._permissionRequestId) ai.permission = 'full';
+      }).catch(() => {});
     },
     /** 弹窗「应用」只写回设置草稿，落盘仍由设置底部「保存」统一提交。 */
     onRulesApply(rules) {
@@ -774,6 +786,9 @@ export default {
         this.$message.warning(t('settings.ai.searchTestNeedKey'));
         return;
       }
+      const search = this.ai.search;
+      const request = ++this._searchTestId;
+      const current = () => this.ai.search === search && request === this._searchTestId;
       this.searchTesting = true;
       const started = Date.now();
       try {
@@ -785,11 +800,11 @@ export default {
           freshness: this.ai.search.freshness,
           query: SEARCH_TEST_QUERIES[this.ai.search.provider] || 'hello world',
         }));
-        this.$message.success(t('settings.ai.testOk', { ms: Date.now() - started }));
+        if (current()) this.$message.success(t('settings.ai.testOk', { ms: Date.now() - started }));
       } catch (e) {
-        this.$message.error(this.aiErrorText(e));
+        if (current()) this.$message.error(this.aiErrorText(e));
       } finally {
-        this.searchTesting = false;
+        if (current()) this.searchTesting = false;
       }
     },
     /** 删除按钮的 hover 提示：popconfirm 的 reference 里包 tooltip 会互相抢触发，改用虚拟触发绑到按钮 DOM */
@@ -1039,6 +1054,8 @@ export default {
     },
     /** 切换搜索服务商就清掉自填地址：自建代理只对配置时的那家有意义，残留会指向错误的端点。 */
     onSearchProviderChange() {
+      this._searchTestId++;
+      this.searchTesting = false;
       this.ai.search.baseUrl = '';
     },
     /** 保存前收尾：开着的模型编辑弹框一并提交（原行内编辑也是点保存即生效），手输框残留的 ID 必须先生效或清空。 */
@@ -1069,6 +1086,8 @@ export default {
     },
     /** 清掉本次留下的临时状态：这些都是「点了但没保存」的东西，重开弹窗时不能带进来。 */
     reset() {
+      this._permissionRequestId++;
+      this._searchTestId++;
       this.rulesOpen = false;
       this.modelDrag = { svcId: '', from: -1, to: -1 };
       this.searchKey = { visible: false, checking: false };

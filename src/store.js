@@ -912,6 +912,22 @@ export function layoutMainRegionId() {
   return layoutMainRegion()?.id || '';
 }
 
+export function layoutSetSplitRatio(node, ratio) {
+  if (!Number.isFinite(ratio)) return false;
+  const target = toRaw(node);
+  const pending = [store.layout];
+  while (pending.length) {
+    const split = pending.pop();
+    if (split?.type !== 'split') continue;
+    if (toRaw(split) === target) {
+      split.ratio = Math.max(0.15, Math.min(0.85, ratio));
+      return true;
+    }
+    pending.push(split.a, split.b);
+  }
+  return false;
+}
+
 function placeDroppedTab({ tabId, regionId, beforeId, zone }) {
   if (!store.layout) return;
   const target = findRegion(store.layout, regionId) || layoutMainRegion();

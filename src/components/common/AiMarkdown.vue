@@ -28,13 +28,15 @@ export default {
     cursor: { type: Boolean, default: false },
   },
   data() {
+    const text = this.text || '';
+    const deferred = text.length >= WORKER_THRESHOLD && typeof Worker === 'function';
     return {
-      // source 落后 text 一小拍：静态消息初始即全文，流式消息按 parseGap 追
-      source: this.text,
+      // 短消息立即显示，长文本由 Worker 解析后提交。
+      source: deferred ? '' : text,
       workerTokens: null,
       copiedKey: null,
       parseTimer: null,
-      pendingText: null,
+      pendingText: deferred ? text : null,
       parsedAt: 0,
       copyTimer: null,
     };
@@ -57,6 +59,9 @@ export default {
     this._markdownWorker = null;
     this._parsing = null;
     this._workerFailed = false;
+  },
+  mounted() {
+    if (this.pendingText !== null) this.commit();
   },
   beforeUnmount() {
     if (this.parseTimer) clearTimeout(this.parseTimer);

@@ -241,6 +241,7 @@ export default {
   },
   created() {
     this._clientBrowseId = 0;
+    this._clientProbeId = 0;
   },
   methods: {
     fieldLabel(f) {
@@ -274,6 +275,7 @@ export default {
     },
     onClientChange() {
       this._clientBrowseId++;
+      this._clientProbeId++;
       this.form.clientPath = '';
       this.probing = false;
       this.clearFieldErrors(['client', 'clientPath']);
@@ -294,10 +296,15 @@ export default {
       if (this.probing) return;
       const id = String(this.form.client || '');
       if (!id || !api.rdpProbeClient) return;
+      const form = this.form;
+      const dlg = this.dlg;
+      const request = ++this._clientProbeId;
+      const current = () => this.visible && this.dlg === dlg && this.form === form
+        && form.client === id && request === this._clientProbeId;
       this.probing = true;
       try {
         const res = unwrap(await api.rdpProbeClient(id));
-        if (this.form.client !== id) return;
+        if (!current()) return;
         if (res && res.ok && res.path) {
           this.form.clientPath = res.path;
           this.clearFieldErrors('clientPath');
@@ -306,10 +313,10 @@ export default {
           this.$message.warning(t('adv.rdp.clientPath.detectMissing'));
         }
       } catch (e) {
-        if (this.form.client !== id) return;
+        if (!current()) return;
         this.$message.warning(t('adv.rdp.clientPath.detectMissing'));
       } finally {
-        this.probing = false;
+        if (current()) this.probing = false;
       }
     },
     async runClientBrowse() {

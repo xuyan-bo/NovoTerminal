@@ -16,6 +16,10 @@ import {
 import { t } from '@/src/i18n';
 import taskMethods from '@/src/components/sftp/taskMethods';
 
+it.each(['constructor', '__proto__', 'file.constructor', 'file.__proto__'])('文件名 %s 不会命中图标映射的继承属性', (name) => {
+  expect(fileIcon(name)).toBe('file');
+});
+
 it('紧凑目录记录保留名称、时间和权限，列排序保持原规则', () => {
   const listing = {
     rows: new TextEncoder().encode(JSON.stringify([

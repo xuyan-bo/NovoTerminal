@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ElMessageBox } from 'element-plus';
-import { installShortcuts, IS_MAC } from '@/src/lib/shortcuts';
+import { currentBindings, installShortcuts, IS_MAC } from '@/src/lib/shortcuts';
 import {
   api, applyDetached, applyGroupTabs, closeTab, focusSessionTab, layoutRegionOfTab,
   layoutSplitTab, openTab, setHostedGroup, store,
@@ -50,6 +50,22 @@ it('关闭中间页签后快捷键只关闭当前可见的下一枚', () => {
   expect(store.activeTab).toBe('c');
   press('KeyW', true);
   expect(api.sshDisconnect.mock.calls).toEqual([['b'], ['c']]);
+});
+
+it('快捷键配置未变化时复用解析结果，嵌套编辑和整体替换后立即生效', () => {
+  const previous = store.snapshot.settings;
+  try {
+    store.snapshot.settings = { shortcuts: { 'sidebar.toggle': ['Ctrl+Alt+Q'] } };
+    const first = currentBindings();
+    expect(currentBindings()).toBe(first);
+    store.snapshot.settings.shortcuts['sidebar.toggle'][0] = 'Ctrl+Alt+Z';
+    expect(currentBindings()['sidebar.toggle']).toEqual(['Ctrl+Alt+Z']);
+    expect(currentBindings()).not.toBe(first);
+    store.snapshot.settings = { shortcuts: { 'sidebar.toggle': ['Ctrl+Alt+X'] } };
+    expect(currentBindings()['sidebar.toggle']).toEqual(['Ctrl+Alt+X']);
+  } finally {
+    store.snapshot.settings = previous;
+  }
 });
 
 it('旧关闭确认不能关闭复用相同 ID 的新会话', async () => {

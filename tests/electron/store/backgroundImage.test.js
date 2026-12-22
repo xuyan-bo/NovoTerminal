@@ -8,6 +8,21 @@ import { prepareBackgroundUpload, MAX_BYTES } from '@/electron/store/backgroundI
 describe('prepareBackgroundUpload', () => {
   const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
 
+  it('超大 Base64 在分配解码缓冲区之前拒绝', () => {
+    const dataUrl = 'data:image/png;base64,' + 'A'.repeat(Math.ceil(MAX_BYTES / 3) * 4 + 16);
+    const decode = vi.spyOn(Buffer, 'from');
+    let error;
+    let calls;
+    try {
+      try { prepareBackgroundUpload({ dataUrl }); } catch (caught) { error = caught; }
+      calls = decode.mock.calls.filter((args) => args[1] === 'base64').length;
+    } finally {
+      decode.mockRestore();
+    }
+    expect(error).toMatchObject({ code: 'BG_TOO_LARGE' });
+    expect(calls).toBe(0);
+  });
+
   it('parses the data URL that the renderer sends', () => {
     const out = prepareBackgroundUpload({ name: 'wall.PNG', dataUrl: pngDataUrl });
     expect(out.ext).toBe('.png');

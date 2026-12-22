@@ -1,15 +1,20 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { api, store, updateGroup, updateCredential, applyGroupTabs } from '@/src/store';
+import { api, store, updateGroup, updateCredential, applyGroupTabs, layoutSetSplitRatio } from '@/src/store';
 import AssetDialog from '@/src/components/dialogs/AssetDialog.vue';
 import BackupDialog from '@/src/components/dialogs/BackupDialog.vue';
 import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
 import CredentialDialog from '@/src/components/dialogs/CredentialDialog.vue';
 import SettingsGeneral from '@/src/components/dialogs/settings/SettingsGeneral.vue';
+import SettingsData from '@/src/components/dialogs/settings/SettingsData.vue';
+import SettingsAbout from '@/src/components/dialogs/settings/SettingsAbout.vue';
 import GroupDialog from '@/src/components/dialogs/GroupDialog.vue';
 import MethodAuthDialog from '@/src/components/dialogs/MethodAuthDialog.vue';
 import MethodAdvancedDialog from '@/src/components/dialogs/MethodAdvancedDialog.vue';
 import SettingsAi from '@/src/components/dialogs/settings/SettingsAi.vue';
 import SettingsAppearance from '@/src/components/dialogs/settings/SettingsAppearance.vue';
+import AiRulesDialog from '@/src/components/dialogs/settings/AiRulesDialog.vue';
+import PaneLayout from '@/src/components/session/PaneLayout.vue';
+import { reactive, watch } from 'vue';
 import SessionWindow from '@/src/components/views/SessionWindow.vue';
 import AiAssistantPanel from '@/src/components/panels/AiAssistantPanel.vue';
 
@@ -17,16 +22,18 @@ vi.mock('@/src/store', () => ({
   api: {
     aiWorkspaceDraft: vi.fn(), aiSessionList: vi.fn(), aiSend: vi.fn(),
     sessionAuthReply: vi.fn(), backupImport: vi.fn(), verifySystemAuth: vi.fn(), browseCredentialKey: vi.fn(),
-    proxyTest: vi.fn(), clipboardWriteText: vi.fn(), rdpPickClientBinary: vi.fn(),
-    aiModels: vi.fn(), uploadBackgroundImage: vi.fn(), onSessionGroup: vi.fn(), sessionGroupTabs: vi.fn(),
+    proxyTest: vi.fn(), clipboardWriteText: vi.fn(), rdpPickClientBinary: vi.fn(), rdpProbeClient: vi.fn(),
+    aiModels: vi.fn(), aiSearchTest: vi.fn(), browseFileEditor: vi.fn(), uploadBackgroundImage: vi.fn(), onSessionGroup: vi.fn(), sessionGroupTabs: vi.fn(),
   },
   store: {},
   unwrap: (value) => value,
   refresh: vi.fn(),
+  checkForUpdates: vi.fn(),
   updateAsset: vi.fn(),
   updateGroup: vi.fn(),
   updateCredential: vi.fn(),
   applyGroupTabs: vi.fn(),
+  layoutSetSplitRatio: vi.fn(),
   setHostedGroup: vi.fn(),
   connectionErrorMessage: (error) => error.message,
 }));
@@ -35,7 +42,258 @@ function makeView(component, fields) {
   return { ...component.methods, $message: { error: vi.fn(), warning: vi.fn(), success: vi.fn() }, ...fields };
 }
 
+it('递归分屏只让根实例深度监听整棵布局树', () => {
+  const previous = store.layout;
+  store.layout = reactive({ type: 'split', ratio: 0.5 });
+  const root = vi.fn();
+  const child = vi.fn();
+  const stops = [
+    watch(() => PaneLayout.computed.layoutTree.call({ root: true }), root, { deep: true, flush: 'sync' }),
+    watch(() => PaneLayout.computed.layoutTree.call({ root: false }), child, { deep: true, flush: 'sync' }),
+  ];
+  try {
+    store.layout.ratio = 0.6;
+    expect(root).toHaveBeenCalledOnce();
+    expect(child).not.toHaveBeenCalled();
+  } finally {
+    stops.forEach((stop) => stop());
+    store.layout = previous;
+  }
+});
+
+it('分屏拖动中卸载会清除鼠标监听并恢复原有全局样式', () => {
+  const document = Object.assign(new EventTarget(), { body: { style: { cursor: 'crosshair', userSelect: 'text' } } });
+  vi.stubGlobal('document', document);
+  layoutSetSplitRatio.mockReturnValue(true);
+  const view = makeView(PaneLayout, {
+    root: false, node: { type: 'split', dir: 'row', ratio: 0.5 },
+    $el: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) },
+  });
+  PaneLayout.created.call(view);
+  try {
+    view.startDivider({ button: 0, preventDefault() {} });
+    PaneLayout.beforeUnmount.call(view);
+    document.dispatchEvent(Object.assign(new Event('mousemove'), { clientX: 80 }));
+    expect(view.node.ratio).toBe(0.5);
+    expect(layoutSetSplitRatio).not.toHaveBeenCalled();
+    expect(document.body.style).toEqual({ cursor: 'crosshair', userSelect: 'text' });
+  } finally {
+    document.dispatchEvent(new Event('mouseup'));
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['close', 'reopen', 'unmount', 'change input'])('AI 规则校验迟到时不应用过期的修改 (%s)', async (change) => {
+  let validate;
+  const view = makeView(AiRulesDialog, {
+    ...AiRulesDialog.data(), modelValue: true, rules: [], $emit: vi.fn(),
+    $refs: { editorForm: { validate: (callback) => { validate = callback; } } },
+  });
+  AiRulesDialog.created.call(view);
+  view.editing = { mode: 'add', action: 'shell', resource: 'fixture', effect: 'ask' };
+  const pending = view.apply();
+  if (change === 'unmount') AiRulesDialog.beforeUnmount.call(view);
+  else if (change === 'change input') view.editing.resource = 'changed';
+  else {
+    view.close();
+    view.modelValue = false;
+    if (change === 'reopen') {
+      view.modelValue = true;
+      view.prepare();
+    }
+  }
+  validate(true);
+  await pending;
+  await Promise.resolve();
+  expect(view.draft).toEqual([]);
+  expect(view.$emit.mock.calls.some(([event]) => event === 'apply')).toBe(false);
+});
+
+it('AI 规则重复点击应用只提交一次，并保留正常校验与关闭行为', async () => {
+  let validate;
+  const form = { validate: vi.fn((callback) => { validate = callback; }) };
+  const view = makeView(AiRulesDialog, {
+    ...AiRulesDialog.data(), modelValue: true, rules: [], $emit: vi.fn(), $refs: { editorForm: form },
+  });
+  AiRulesDialog.created.call(view);
+  view.editing = { mode: 'add', action: 'shell', resource: 'fixture', effect: 'ask' };
+  const pending = view.apply();
+  view.apply();
+  expect(form.validate).toHaveBeenCalledOnce();
+  validate(true);
+  await pending;
+  expect(view.draft).toMatchObject([{ action: 'shell', resource: 'fixture', effect: 'ask' }]);
+  expect(view.$emit.mock.calls.map(([event]) => event)).toEqual(['apply', 'update:modelValue']);
+});
+
+it('代理测试防止重复请求，失效的旧结果不会覆盖当前加载状态或弹出提示', async () => {
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  api.proxyTest.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const view = makeView(SettingsGeneral, { ...SettingsGeneral.data(), active: true, network: { proxyMode: 'manual' } });
+  SettingsGeneral.created.call(view);
+  const old = view.test();
+  const duplicate = view.test();
+  expect(api.proxyTest).toHaveBeenCalledTimes(1);
+  SettingsGeneral.watch.network.handler.call(view);
+  view.network = { proxyMode: 'none' };
+  const current = view.test();
+  first.resolve({ ok: true, reachable: true, status: 200 });
+  await Promise.all([old, duplicate]);
+  expect(view.testing).toBe(true);
+  expect(view.$message.success).not.toHaveBeenCalled();
+  second.resolve({ ok: true, reachable: true, status: 200 });
+  await current;
+  expect(view.testing).toBe(false);
+  expect(view.$message.success).toHaveBeenCalledOnce();
+});
+
+it.each(['inactive', 'unmount'])('代理测试的迟到错误在 %s 后不再提示', async (change) => {
+  const response = Promise.withResolvers();
+  api.proxyTest.mockReturnValue(response.promise);
+  const view = makeView(SettingsGeneral, { ...SettingsGeneral.data(), active: true, network: { proxyMode: 'none' } });
+  SettingsGeneral.created.call(view);
+  const pending = view.test();
+  if (change === 'inactive') {
+    view.active = false;
+    SettingsGeneral.watch.active.call(view, false);
+  } else SettingsGeneral.beforeUnmount.call(view);
+  response.reject(new Error('old failure'));
+  await pending;
+  expect(view.testing).toBe(false);
+  expect(view.$message.error).not.toHaveBeenCalled();
+});
+
+it.each(['replace', 'reset', 'choose again'])('旧完全访问确认不改变新的设置意图 (%s)', async (change) => {
+  const confirm = Promise.withResolvers();
+  const view = makeView(SettingsAi, { ...SettingsAi.data(), $confirm: () => confirm.promise });
+  SettingsAi.created.call(view);
+  view.setAiPermission('full');
+  if (change === 'replace') view.applySeed({ permission: 'ask' });
+  else if (change === 'reset') view.reset();
+  else view.setAiPermission('auto');
+  const expected = view.ai.permission;
+  confirm.resolve();
+  await confirm.promise;
+  expect(view.ai.permission).toBe(expected);
+});
+
+it.each([true, false])('当前完全访问确认仍按用户答复生效 (%s)', async (confirmed) => {
+  const answer = Promise.withResolvers();
+  const view = makeView(SettingsAi, { ...SettingsAi.data(), $confirm: () => answer.promise });
+  SettingsAi.created.call(view);
+  const previous = view.ai.permission;
+  view.setAiPermission('full');
+  if (confirmed) answer.resolve();
+  else answer.reject(new Error('canceled'));
+  await answer.promise.catch(() => {});
+  expect(view.ai.permission).toBe(confirmed ? 'full' : previous);
+});
+
+it.each([false, true])('重置设置后旧搜索测试不覆盖新请求的提示和加载状态 (%s)', async (failed) => {
+  const previous = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  api.aiSearchTest.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+  const view = makeView(SettingsAi, { ...SettingsAi.data() });
+  SettingsAi.created.call(view);
+  view.ai.search = { provider: 'tavily', apiKey: 'fixture-only' };
+  const old = view.testSearch();
+  view.reset();
+  const next = view.testSearch();
+  try {
+    if (failed) previous.reject(new Error('previous request failed'));
+    else previous.resolve({});
+    await old;
+    expect(view.searchTesting).toBe(true);
+    expect(view.$message.success).not.toHaveBeenCalled();
+    expect(view.$message.error).not.toHaveBeenCalled();
+  } finally {
+    current.resolve({});
+    await next;
+  }
+  expect(view.searchTesting).toBe(false);
+  expect(view.$message.success).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])('重置设置后旧编辑器选择不写入新草稿 (%s)', async (failed) => {
+  const previous = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  api.browseFileEditor.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+  const view = makeView(SettingsData, { ...SettingsData.data(), $emit: vi.fn() });
+  SettingsData.created.call(view);
+  const old = view.browseEditor();
+  view.reset();
+  const next = view.browseEditor();
+  try {
+    if (failed) previous.reject(new Error('previous picker failed'));
+    else previous.resolve({ path: 'previous-editor' });
+    await old;
+    expect(view.$emit).not.toHaveBeenCalled();
+    expect(view.$message.error).not.toHaveBeenCalled();
+    expect(view.pickingEditor).toBe(true);
+  } finally {
+    current.resolve({ path: 'current-editor' });
+    await next;
+  }
+  expect(view.$emit).toHaveBeenCalledExactlyOnceWith('update:file-editor', 'current-editor');
+  expect(view.pickingEditor).toBe(false);
+});
+
+it('切换搜索服务商后忽略旧测试结果', async () => {
+  const response = Promise.withResolvers();
+  api.aiSearchTest.mockReturnValueOnce(response.promise);
+  const view = makeView(SettingsAi, { ...SettingsAi.data() });
+  SettingsAi.created.call(view);
+  view.ai.search = { provider: 'tavily', apiKey: 'fixture-only', baseUrl: 'https://fixture.invalid' };
+  const testing = view.testSearch();
+  view.ai.search.provider = 'brave';
+  view.onSearchProviderChange();
+  response.resolve({});
+  await testing;
+  expect(view.searchTesting).toBe(false);
+  expect(view.ai.search.baseUrl).toBe('');
+  expect(view.$message.success).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('数据设置卸载后忽略编辑器选择结果 (%s)', async (failed) => {
+  const response = Promise.withResolvers();
+  api.browseFileEditor.mockReturnValueOnce(response.promise);
+  const view = makeView(SettingsData, { ...SettingsData.data(), $emit: vi.fn() });
+  SettingsData.created.call(view);
+  const picking = view.browseEditor();
+  SettingsData.beforeUnmount.call(view);
+  if (failed) response.reject(new Error('picker closed'));
+  else response.resolve({ path: 'previous-editor' });
+  await picking;
+  expect(view.$emit).not.toHaveBeenCalled();
+  expect(view.$message.error).not.toHaveBeenCalled();
+});
+
 beforeEach(() => vi.clearAllMocks());
+
+it.each([false, true])('关于页重置后旧更新检查不覆盖新检查状态 (%s)', async (failed) => {
+  const { checkForUpdates } = await import('@/src/store');
+  const previous = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  checkForUpdates.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+  const view = makeView(SettingsAbout, { ...SettingsAbout.data() });
+  SettingsAbout.created.call(view);
+  const old = view.checkUpdate();
+  view.reset();
+  const next = view.checkUpdate();
+  try {
+    if (failed) previous.reject(new Error('old check failed'));
+    else previous.resolve({ hasUpdate: false, current: '1.0.0' });
+    await old;
+    expect(view.checkingUpdate).toBe(true);
+    expect(view.$message.error).not.toHaveBeenCalled();
+    expect(view.$message.success).not.toHaveBeenCalled();
+  } finally {
+    current.resolve({ hasUpdate: true });
+    await next;
+  }
+  expect(view.checkingUpdate).toBe(false);
+});
 
 it('纯草稿未认领会话 ID 时也能持久化清空', async () => {
   const view = makeView(AiAssistantPanel, {
@@ -200,6 +458,7 @@ it('切换凭证时晚到的私钥选择结果不覆盖当前草稿', async () =
 it('代理探针返回 HTTP 失败时显示状态码', async () => {
   api.proxyTest.mockResolvedValue({ ok: true, reachable: false, status: 503 });
   const view = makeView(SettingsGeneral, { network: { proxyMode: 'manual' } });
+  SettingsGeneral.created.call(view);
   await view.test();
   expect(view.$message.success).not.toHaveBeenCalled();
   expect(view.$message.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('HTTP 503'));
@@ -237,6 +496,35 @@ it('改选 RDP 客户端后忽略旧文件选择结果', async () => {
   pending.resolve({ ok: true, path: 'old-client' });
   await picking;
   expect(view.form.clientPath).toBeUndefined();
+});
+
+it.each([false, true])('RDP 旧探测不影响同类型的新表单和加载状态（失败 %s）', async (failed) => {
+  const previous = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  api.rdpProbeClient.mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+  const view = makeView(MethodAdvancedDialog, {
+    visible: true, dlg: {}, form: { client: 'xfreerdp' }, clearFieldErrors: vi.fn(),
+  });
+  MethodAdvancedDialog.created.call(view);
+  const old = view.runClientProbe();
+  view.dlg = {};
+  view.form = { client: 'xfreerdp' };
+  view.probing = false;
+  const next = view.runClientProbe();
+  try {
+    if (failed) previous.reject(new Error('previous probe failed'));
+    else previous.resolve({ ok: true, path: 'previous-client' });
+    await old;
+    expect(view.form.clientPath).toBeUndefined();
+    expect(view.probing).toBe(true);
+    expect(view.$message.success).not.toHaveBeenCalled();
+    expect(view.$message.warning).not.toHaveBeenCalled();
+  } finally {
+    current.resolve({ ok: true, path: 'current-client' });
+    await next;
+  }
+  expect(view.form.clientPath).toBe('current-client');
+  expect(view.probing).toBe(false);
 });
 
 it('模型列表只写入请求所属的选择器', async () => {

@@ -6,6 +6,7 @@
  * onkeyevent 都发生在目标/冒泡阶段，命中快捷键时这里 stopPropagation 掉，
  * 它们就收不到该按键，远端会话也不会被误输入。
  */
+import { computed } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { t } from '@/src/i18n';
 import { api } from '@/src/api';
@@ -170,9 +171,13 @@ export function resolveBindings(saved) {
   return out;
 }
 
-export function currentBindings() {
+const resolvedBindings = computed(() => {
   const settings = (store.snapshot && store.snapshot.settings) || {};
   return resolveBindings(settings.shortcuts);
+});
+
+export function currentBindings() {
+  return resolvedBindings.value;
 }
 
 /* ---------------- 按键 → 组合键字符串 ---------------- */

@@ -871,7 +871,7 @@ export default {
     async goLocal(p) {
       // On Windows, '/' in the local panel means "all drives", not a filesystem root.
       if (p === '/' && api.platform === 'win32') return this.loadDrives();
-      if (this.localLoading) return;
+      if (this._destroyed || this.localLoading) return;
       this.localLoading = true;
       try {
         const r = unwrap(await api.sftpLocalList(p, true));
@@ -884,16 +884,17 @@ export default {
         this.localSel = [];
         this.localAnchor = '';
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
       } finally {
         this.localLoading = false;
       }
     },
     async loadDrives() {
-      if (this.localLoading) return;
+      if (this._destroyed || this.localLoading) return;
       this.localLoading = true;
       try {
         const drives = unwrap(await api.sftpDrives()) || [];
+        if (this._destroyed) return;
         this.localComputer = true;
         this.localPath = '/';
         this.localPathInput = '/';
@@ -901,7 +902,7 @@ export default {
         this.localSel = [];
         this.localAnchor = '';
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
       } finally {
         this.localLoading = false;
       }

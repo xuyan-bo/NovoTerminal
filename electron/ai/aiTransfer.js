@@ -109,7 +109,7 @@ function touchIdle(key, rec) {
   if (rec.timer.unref) rec.timer.unref();
 }
 
-async function openSftp(host, signal) {
+async function openSftp(host, signal, log) {
   const client = host && host.target && host.target.client;
   if (!client) return Promise.reject(xferError('AI_XFER_NO_CHANNEL', 'no live ssh channel'));
   checkCanceled(signal);
@@ -138,13 +138,25 @@ async function openSftp(host, signal) {
             fail(xferError('AI_XFER_NO_SFTP', 'sftp unavailable: ' + err.message));
             return;
           }
+          let drop;
+          let failed = false;
+          sftp.on?.('error', (error) => {
+            if (failed) return;
+            failed = true;
+            log?.warn('ai', 'ai sftp channel failed', { sessionId: host.sessionId, host: host.host, code: error.code, message: error.message });
+            drop?.();
+            try {
+              if (sftp.destroy) sftp.destroy();
+              else sftp.end();
+            } catch (_) {}
+          });
           if (!claim()) {
             try { sftp.end(); } catch (_) {}
             return;
           }
           channelOpened(client);
           const rec = { sftp, users: 0, timer: null };
-          const drop = () => {
+          drop = () => {
             if (handles.get(client) !== rec) return;
             clearTimeout(rec.timer);
             handles.delete(client);

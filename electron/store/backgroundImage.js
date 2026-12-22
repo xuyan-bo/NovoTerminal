@@ -32,7 +32,11 @@ function prepareBackgroundUpload(payload) {
   let ext = '';
 
   if (typeof p.dataUrl === 'string' && p.dataUrl) {
-    const matchedDataUrl = DATA_URL_RE.exec(p.dataUrl.trim());
+    const dataUrl = p.dataUrl.trim();
+    if (dataUrl.length > Math.ceil(MAX_BYTES / 3) * 4 + 'data:image/jpeg;base64,'.length) {
+      throw fail('background image too large', 'BG_TOO_LARGE');
+    }
+    const matchedDataUrl = DATA_URL_RE.exec(dataUrl);
     if (!matchedDataUrl) throw fail('unsupported background image', 'BG_TYPE');
     bytes = Buffer.from(matchedDataUrl[2], 'base64');
     ext = '.' + matchedDataUrl[1].toLowerCase();

@@ -128,6 +128,8 @@ class PowerShellChannel {
   }
 
   onEnd(error) {
+    if (!this.alive) return;
+    const channel = this.channel;
     this.alive = false;
     this.channel = null;
     const waiter = this.pending;
@@ -143,6 +145,10 @@ class PowerShellChannel {
       });
     }
     try { this.decoder.end(); } catch (_) {}
+    if (error) {
+      try { channel.close(); } catch (_) {}
+      try { channel.destroy(); } catch (_) {}
+    }
   }
 }
 

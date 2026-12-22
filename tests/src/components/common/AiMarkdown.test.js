@@ -30,6 +30,26 @@ describe('AiMarkdown', () => {
     expect(await render('```\nls -l\n```')).toContain('<pre class="md-code">ls -l</pre>');
   });
 
+  it.each([false, true])('初次载入长历史正文也使用 Worker，失败时同步回落 (%s)', (failed) => {
+    vi.stubGlobal('Worker', function Worker() {});
+    worker.postMessage.mockReset();
+    if (failed) worker.postMessage.mockImplementationOnce(() => { throw new Error('worker unavailable'); });
+    const text = 'history '.repeat(3000);
+    const view = { ...AiMarkdown.data.call({ text }), ...AiMarkdown.methods, cursor: false };
+    AiMarkdown.created.call(view);
+    try {
+      expect(view.source.length).toBe(0);
+      AiMarkdown.mounted.call(view);
+      expect(worker.postMessage).toHaveBeenCalledExactlyOnceWith(text);
+      if (!failed) worker.onmessage({ data: [{ type: 'paragraph', text }] });
+      expect(view.source).toBe(text);
+    } finally {
+      AiMarkdown.beforeUnmount.call(view);
+      worker.postMessage.mockReset();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('长回复只保留一个正在解析的版本，结束后提交最后一版', () => {
     vi.stubGlobal('Worker', function Worker() {});
     worker.postMessage.mockClear();

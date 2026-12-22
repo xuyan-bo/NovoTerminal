@@ -147,15 +147,20 @@ export default {
     selectedNames() {
       return new Set(this.selected);
     },
+    dragRow() {
+      if (this.dragName === null) return null;
+      const index = this.items.findIndex((file) => file.name === this.dragName);
+      return index >= 0 ? { file: this.items[index], index } : null;
+    },
     renderedRows() {
       const first = Math.min(this.items.length, Math.max(0, Math.floor(this.scrollTop / this.rowHeight) - OVERSCAN));
       const end = Math.ceil((this.scrollTop + this.listHeight) / this.rowHeight) + OVERSCAN;
       const rows = this.items.slice(first, end).map((file, offset) => ({ file, index: first + offset }));
-      if (this.dragName !== null) {
-        const index = this.items.findIndex((file) => file.name === this.dragName);
+      const dragged = this.dragRow;
+      if (dragged) {
         // 保留原生拖放的起手节点，滚动移出可视范围后仍会收到 dragend。
-        if (index >= 0 && index < first) rows.unshift({ file: this.items[index], index });
-        if (index >= end) rows.push({ file: this.items[index], index });
+        if (dragged.index < first) rows.unshift(dragged);
+        if (dragged.index >= end) rows.push(dragged);
       }
       return rows;
     },

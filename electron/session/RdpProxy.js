@@ -381,15 +381,25 @@ function tryRDPHandshake(host, port, x224Request, tls12only, register) {
       tcpSocket.destroy();
       reject(new Error('Connection timed out'));
     });
-    tcpSocket.once('data', (x224Response) => {
-      if (x224Response.length === 0) {
+    const onTcpClose = () => reject(new Error('RDP server closed during X.224 handshake'));
+    tcpSocket.once('close', onTcpClose);
+    let response = Buffer.alloc(0);
+    const onResponse = (chunk) => {
+      response = Buffer.concat([response, chunk]);
+      if (response.length < 4) return;
+      const length = response.readUInt16BE(2);
+      if (response[0] !== 3 || response[1] !== 0 || length < 11) {
+        reject(new Error('Invalid RDP X.224 response'));
         tcpSocket.destroy();
-        reject(new Error('RDP server closed without X.224 response'));
         return;
       }
+      if (response.length < length) return;
+      const x224Response = response.subarray(0, length);
       tcpSocket.removeAllListeners('error');
-      tcpSocket.removeAllListeners('data');
+      tcpSocket.removeListener('data', onResponse);
+      tcpSocket.removeListener('close', onTcpClose);
       tcpSocket.setTimeout(0);
+      if (response.length > length) tcpSocket.unshift(response.subarray(length));
       const tlsOpts = {
         socket: tcpSocket,
         // RDP 不使用 SNI，mstsc 也不发；带上主机名会让按名字拒绝的对端直接重置握手
@@ -419,7 +429,12 @@ function tryRDPHandshake(host, port, x224Request, tls12only, register) {
         clearTimeout(tlsTimer);
         reject(new Error(`TLS handshake failed: ${err.message}`));
       });
-    });
+      tlsSocket.once('close', () => {
+        clearTimeout(tlsTimer);
+        reject(new Error('TLS connection closed during handshake'));
+      });
+    };
+    tcpSocket.on('data', onResponse);
   });
 }
 

@@ -146,6 +146,13 @@ export default {
     },
   },
   watch: {
+    network: {
+      deep: true,
+      handler() { this.invalidateProxyTest(); },
+    },
+    active(value) {
+      if (!value) this.invalidateProxyTest();
+    },
     showSystemProxy(show) {
       this.stopProxyRefresh();
       this.systemProxy = null;
@@ -158,9 +165,13 @@ export default {
     this.LOG_TOTAL_MAX_MB = LOG_TOTAL_MAX_MB;
     this._proxyRefresh = null;
     this._proxyTimer = null;
+    this._proxyTestId = 0;
+    this._disposed = false;
     if (this.showSystemProxy) this.startProxyRefresh();
   },
   beforeUnmount() {
+    this._disposed = true;
+    this.invalidateProxyTest();
     this.stopProxyRefresh();
   },
   methods: {
@@ -190,17 +201,28 @@ export default {
       this.systemProxy = system;
       this._proxyTimer = setTimeout(() => this.loadSystemProxy(signal), PROXY_REFRESH_MS);
     },
+    invalidateProxyTest() {
+      this._proxyTestId += 1;
+      this.testing = false;
+    },
     async test() {
-      if (!api.proxyTest) return;
+      if (!api.proxyTest || this._disposed || this.active === false || this.testing) return;
+      const requestId = ++this._proxyTestId;
+      const network = this.network;
+      const config = { ...network };
+      const current = () => requestId === this._proxyTestId && !this._disposed && this.active !== false
+        && network === this.network && Object.keys(config).every((key) => network[key] === config[key]);
       this.testing = true;
       try {
-        const r = unwrap(await api.proxyTest(this.network));
+        const r = unwrap(await api.proxyTest(config));
+        if (!current()) return;
         if (r?.ok && r.reachable) this.$message.success(t('settings.proxyTestOk', { status: r.status }));
         else this.$message.error(t('settings.proxyTestFail', { msg: r?.message || r?.code || (r?.status ? `HTTP ${r.status}` : '') }));
       } catch (e) {
+        if (!current()) return;
         this.$message.error(t('settings.proxyTestFail', { msg: e.message || '' }));
       } finally {
-        this.testing = false;
+        if (requestId === this._proxyTestId) this.testing = false;
       }
     },
   },

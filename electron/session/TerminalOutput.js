@@ -21,8 +21,16 @@ class TerminalOutput {
   }
 
   push(text) {
-    this.chunks.push(text);
-    this.chars += text.length;
+    let history = text;
+    if (history.length > TAIL_LIMIT) {
+      history = history.slice(-TAIL_LIMIT);
+      const first = history.charCodeAt(0);
+      if (first >= 0xdc00 && first <= 0xdfff) history = history.slice(1);
+      // 复制尾部，避免字符串切片继续持有整块超大输出。
+      history = structuredClone(history);
+    }
+    this.chunks.push(history);
+    this.chars += history.length;
     while (this.chars > TAIL_LIMIT && this.head < this.chunks.length - 1) {
       this.chars -= this.chunks[this.head].length;
       this.chunks[this.head++] = undefined;

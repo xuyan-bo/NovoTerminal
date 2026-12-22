@@ -2,11 +2,67 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { Duplex } from 'node:stream';
+import fs from 'node:fs';
+import net from 'node:net';
+import tls from 'node:tls';
+import { compileFunction } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const { RdpProxy } = require('@/electron/session/RdpProxy');
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function handshakeFixture() {
+  vi.useFakeTimers();
+  const tcp = Object.assign(new EventEmitter(), { write: vi.fn(), setTimeout: vi.fn(), destroy: vi.fn(), unshift: vi.fn() });
+  const secure = Object.assign(new EventEmitter(), { getPeerCertificate: () => ({}), destroy: vi.fn() });
+  vi.spyOn(net, 'createConnection').mockReturnValue(tcp);
+  const connect = vi.spyOn(tls, 'connect').mockReturnValue(secure);
+  const filename = require.resolve('@/electron/session/RdpProxy');
+  const handshake = compileFunction(fs.readFileSync(filename, 'utf8') + '\nreturn tryRDPHandshake;',
+    ['require', 'module'], { filename })(require, { exports: {} });
+  return { tcp, secure, connect, handshake };
+}
+
+it('RDP 代理收到完整 X.224 响应后才启动 TLS，并保留同包尾部数据', async () => {
+  const { tcp, connect, handshake } = handshakeFixture();
+  const packet = Buffer.from([3, 0, 0, 19, 14, 0xd0, 0, 0, 0, 0, 0, 2, 0, 8, 0, 2, 0, 0, 0]);
+  const pending = handshake('fixture.invalid', 3389, Buffer.from('fixture'), false);
+  tcp.emit('data', packet.subarray(0, 11));
+  expect(connect).not.toHaveBeenCalled();
+  const tail = Buffer.from('tail');
+  tcp.emit('data', Buffer.concat([packet.subarray(11), tail]));
+  expect(connect).toHaveBeenCalledOnce();
+  expect(tcp.unshift).toHaveBeenCalledExactlyOnceWith(tail);
+  connect.mock.calls[0][1]();
+  await expect(pending).resolves.toMatchObject({ x224Response: packet });
+});
+
+it('RDP 代理等待 X.224 时对端关闭会结束握手', async () => {
+  const { tcp, handshake } = handshakeFixture();
+  let failure;
+  const pending = handshake('fixture.invalid', 3389, Buffer.from('fixture'), false).catch((error) => { failure = error; });
+  tcp.emit('close');
+  await Promise.resolve();
+  expect(failure).toBeInstanceOf(Error);
+  await pending;
+});
+
+it('RDP 代理在 TLS 就绪前关闭时结束握手并释放超时计时器', async () => {
+  vi.useFakeTimers();
+  const { tcp, secure, handshake } = handshakeFixture();
+  let failure;
+  const pending = handshake('fixture.invalid', 3389, Buffer.from('fixture'), false).catch((error) => { failure = error; });
+  tcp.emit('data', Buffer.from([3, 0, 0, 11, 6, 0xd0, 0, 0, 0, 0, 0]));
+  secure.emit('close');
+  await Promise.resolve();
+  expect(failure).toBeInstanceOf(Error);
+  expect(vi.getTimerCount()).toBe(0);
+  await pending;
+});
 
 it('WebSocket 未发送首帧时结束等待并释放连接', async () => {
   vi.useFakeTimers();

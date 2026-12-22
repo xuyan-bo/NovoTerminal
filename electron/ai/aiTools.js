@@ -2462,7 +2462,7 @@ function createTools(ctx) {
   /** 打开某台资产的 SFTP 子系统；失败时给一句能指导下一步的话，而不是裸错误码。 */
   async function sftpOf(host) {
     try {
-      const lease = await openSftp(host, signal);
+      const lease = await openSftp(host, signal, log);
       callScope.getStore().leases.push(lease);
       return { sftp: lease.sftp };
     } catch (err) {

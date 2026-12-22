@@ -14,9 +14,69 @@ const mockToolDefinitions = (...names) => names.map((name) => ({
 }));
 const { AiManager } = require('@/electron/ai/aiManager');
 const { AiSessionStore } = require('@/electron/ai/sessionStore');
-const { stageImages, stageTexts } = require('@/electron/ai/aiAttachments');
+const { stageImages, stagePaths, stageTexts } = require('@/electron/ai/aiAttachments');
 const { AiContext, compactionSettings } = require('@/electron/ai/aiContext');
 const { normalize } = require('@/electron/ai/aiSettings');
+
+it.each([['large.txt', 2], ['large.png', 5]])('附件 %s 超过大小上限时不读取文件内容', (name, maxMb) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-attach-limit-'));
+  const source = path.join(dir, name);
+  const fd = fs.openSync(source, 'w');
+  fs.ftruncateSync(fd, maxMb * 1024 * 1024 + 1);
+  fs.closeSync(fd);
+  const read = vi.spyOn(fs, 'readFileSync');
+  const readChunk = vi.spyOn(fs, 'readSync');
+  try {
+    expect(stagePaths([source], dir)).toEqual({ files: [], failed: [{ name, code: 'AI_ATTACH_TOO_LARGE' }] });
+    expect(read).not.toHaveBeenCalled();
+    expect(readChunk).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    readChunk.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('附件在大小检查后增长时，读取仍受上限约束且释放句柄', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-attach-growth-'));
+  const source = path.join(dir, 'growing.txt');
+  const fd = fs.openSync(source, 'w');
+  fs.ftruncateSync(fd, 3 * 1024 * 1024);
+  fs.closeSync(fd);
+  const stat = vi.spyOn(fs, 'fstatSync').mockReturnValueOnce({ size: 1 });
+  const read = vi.spyOn(fs, 'readSync');
+  const close = vi.spyOn(fs, 'closeSync');
+  try {
+    expect(stagePaths([source], dir)).toEqual({ files: [], failed: [{ name: 'growing.txt', code: 'AI_ATTACH_TOO_LARGE' }] });
+    expect(read.mock.results.reduce((sum, result) => sum + result.value, 0)).toBe(2 * 1024 * 1024 + 1);
+    expect(close).toHaveBeenCalledOnce();
+    expect(fs.existsSync(path.join(dir, 'ai-uploads'))).toBe(false);
+  } finally {
+    stat.mockRestore();
+    read.mockRestore();
+    close.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('附件分块短读不丢内容，正常文本仍完整暂存', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-attach-read-'));
+  const source = path.join(dir, 'fixture.txt');
+  fs.writeFileSync(source, '完整文本 fixture');
+  const read = fs.readSync;
+  const stub = vi.spyOn(fs, 'readSync').mockImplementation((fd, buffer, offset, length, position) =>
+    read(fd, buffer, offset, Math.min(length, 3), position));
+  try {
+    const result = stagePaths([source], dir);
+    stub.mockRestore();
+    expect(result.failed).toEqual([]);
+    expect(result.files).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, 'ai-uploads', result.files[0].storedName), 'utf8')).toBe('完整文本 fixture');
+  } finally {
+    stub.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it.each([true, false])('AI 回合跟随原库身份归档（是否切到另一库 %s）', async (switching) => {
   const filename = require.resolve('@/electron/ai/aiManager');

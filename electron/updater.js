@@ -202,15 +202,26 @@ async function runInstall(version) {
   // 路径通过位置参数传入，避免拼接引号。
   const staged = `${target}.new`;
   try {
-    // 安装包有上百 MB，异步复制避免复制期间卡住主进程
-    await fsp.copyFile(file, staged);
-    await fsp.chmod(staged, 0o755);
-  } catch (e) {
-    throw Object.assign(new Error('cannot write next to the AppImage: ' + e.message), { code: 'UPDATE_NO_PERMISSION' });
+    try {
+      // 安装包有上百 MB，异步复制避免复制期间卡住主进程
+      await fsp.copyFile(file, staged);
+      await fsp.chmod(staged, 0o755);
+    } catch (e) {
+      throw Object.assign(new Error('cannot write next to the AppImage: ' + e.message), { code: 'UPDATE_NO_PERMISSION' });
+    }
+    if (version !== selectedVersion) {
+      throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
+    }
+    // 替换失败时也要把旧版拉起来，不能把用户晾在"应用已退出"的状态
+    const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; if mv -f "$3" "$2"; then chmod +x "$2"; else rm -f "$3"; fi; nohup "$2" >/dev/null 2>&1 &';
+    await startInstaller('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], file);
+  } catch (error) {
+    logger?.warn('update', 'installer staging aborted', { version, code: error.code });
+    await fsp.rm(staged, { force: true }).catch((cleanupError) => {
+      logger?.warn('update', 'installer staging cleanup failed', { version, code: cleanupError.code });
+    });
+    throw error;
   }
-  // 替换失败时也要把旧版拉起来，不能把用户晾在"应用已退出"的状态
-  const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; if mv -f "$3" "$2"; then chmod +x "$2"; else rm -f "$3"; fi; nohup "$2" >/dev/null 2>&1 &';
-  await startInstaller('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], file);
   return { file: target };
 }
 

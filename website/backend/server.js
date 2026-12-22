@@ -137,14 +137,18 @@ function readBody(req, limit = 8192) {
 
 function createLimiter(limit) {
   const hits = new Map();
+  let nextSweep = 0;
   return {
     allow(ip) {
       const now = Date.now();
-      for (const [key, item] of hits) {
-        if (item.reset <= now) hits.delete(key);
+      if (now >= nextSweep) {
+        for (const [key, item] of hits) {
+          if (item.reset <= now) hits.delete(key);
+        }
+        nextSweep = now + RATE_WINDOW;
       }
       const item = hits.get(ip);
-      if (!item) {
+      if (!item || item.reset <= now) {
         hits.set(ip, { count: 1, reset: now + RATE_WINDOW });
         return true;
       }
@@ -272,7 +276,7 @@ ${renderPagination(tab, page, totalPages)}
 </html>`;
 }
 
-function serveStatic(req, res, pathname) {
+async function serveStatic(req, res, pathname) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     send(res, 405, 'Method Not Allowed');
     return;
@@ -288,17 +292,46 @@ function serveStatic(req, res, pathname) {
       return;
     }
     let file = target;
-    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) file = path.join(DIST, 'index.html');
-    if (!fs.existsSync(file)) {
+    const stat = (name) => fs.promises.stat(name).catch((error) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+      throw error;
+    });
+    let info = await stat(file);
+    if (!info?.isFile()) {
+      file = path.join(DIST, 'index.html');
+      info = await stat(file);
+    }
+    if (!info?.isFile()) {
       send(res, 404, '官网尚未构建，请先执行 npm run site:build', {
         'Content-Type': 'text/plain; charset=utf-8',
       });
       return;
     }
     const ext = path.extname(file).toLowerCase();
-    send(res, 200, req.method === 'HEAD' ? '' : fs.readFileSync(file), {
+    const headers = {
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    };
+    if (req.method === 'HEAD') {
+      send(res, 200, '', { ...headers, 'Content-Length': info.size });
+      return;
+    }
+    const stream = fs.createReadStream(file);
+    const stop = () => stream.destroy();
+    res.once('close', stop);
+    stream.once('close', () => res.removeListener('close', stop));
+    stream.once('error', (error) => {
+      if (res.destroyed) return;
+      console.error('site static file failed', error.code);
+      if (!res.headersSent) send(res, 400, 'Bad Request');
+      else res.destroy();
+    });
+    stream.once('open', () => {
+      if (res.destroyed) return stream.destroy();
+      res.writeHead(200, headers);
+      stream.pipe(res);
     });
   } catch {
     send(res, 400, 'Bad Request');
@@ -349,7 +382,11 @@ async function handleRequest(req, res) {
   }
 
   if (pathname === '/logs' || pathname === '/logs/visits' || pathname === '/logs/downloads') {
-    if (req.method !== 'GET' || !checkAuth(req, res)) return;
+    if (req.method !== 'GET') {
+      send(res, 405, 'Method Not Allowed', { Allow: 'GET' });
+      return;
+    }
+    if (!checkAuth(req, res)) return;
     const tab = pathname === '/logs/downloads' ? 'downloads'
       : pathname === '/logs/visits' ? 'visits'
         : url.searchParams.get('tab') === 'downloads' ? 'downloads' : 'visits';
@@ -369,7 +406,7 @@ async function handleRequest(req, res) {
     return;
   }
 
-  serveStatic(req, res, pathname);
+  return serveStatic(req, res, pathname);
 }
 
 const server = http.createServer((req, res) => {

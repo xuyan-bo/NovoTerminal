@@ -98,6 +98,7 @@ import {
   layoutMainRegionId,
   layoutRegionOfTab,
   layoutRegionTabs,
+  layoutSetSplitRatio,
   reportRegionOrder,
   hostedInGroup,
 } from '@/src/store';
@@ -148,10 +149,13 @@ export default {
       return !this.isSplit && layoutMainRegionId() === this.node.id;
     },
     layoutTree() {
-      return store.layout;
+      return this.root ? store.layout : null;
     },
   },
   watch: {
+    node() {
+      this.stopDivider();
+    },
     layoutTree: {
       handler() {
         this.schedulePaneMeasure();
@@ -161,6 +165,11 @@ export default {
     visible() {
       this.schedulePaneMeasure();
     },
+  },
+  created() {
+    this._dividerCleanup = null;
+    this._paneDisposed = false;
+    this._paneMeasureQueued = false;
   },
   mounted() {
     if (api.onSessionDockClear) {
@@ -172,7 +181,6 @@ export default {
     if (this.root) {
       document.addEventListener('dragover', this.onDocDragOver, true);
       document.addEventListener('drop', this.onDocDrop, true);
-      this._paneMeasureQueued = false;
       window.addEventListener('resize', this.schedulePaneMeasure);
       if (window.ResizeObserver) {
         this._paneResizeObs = new ResizeObserver(() => this.schedulePaneMeasure());
@@ -182,6 +190,8 @@ export default {
     }
   },
   beforeUnmount() {
+    this._paneDisposed = true;
+    this.stopDivider();
     if (this._offDockClear) this._offDockClear();
     if (this.root) {
       document.removeEventListener('dragover', this.onDocDragOver, true);
@@ -193,7 +203,7 @@ export default {
   methods: {
     /** 布局树变化（分屏、比例、区域增删）后量一次各区域格在视口里的位置宽高，供标题栏对齐页签条。 */
     schedulePaneMeasure() {
-      if (!this.root || this._paneMeasureQueued) return;
+      if (this._paneDisposed || !this.root || this._paneMeasureQueued) return;
       this._paneMeasureQueued = true;
       this.$nextTick(() => {
         this._paneMeasureQueued = false;
@@ -201,7 +211,7 @@ export default {
       });
     },
     measurePanes() {
-      if (!this.root) return;
+      if (this._paneDisposed || !this.root) return;
       const rootEl = this.$el;
       if (!rootEl || !rootEl.getBoundingClientRect) return;
       const rootRect = rootEl.getBoundingClientRect();
@@ -279,25 +289,35 @@ export default {
     },
 
     /* ---- 分隔条 ---- */
+    stopDivider() {
+      this._dividerCleanup?.();
+      this._dividerCleanup = null;
+    },
     startDivider(e) {
-      if (e.button !== 0) return;
+      if (this._paneDisposed || e.button !== 0) return;
+      this.stopDivider();
       e.preventDefault();
       const wrap = this.$el;
       const rect = wrap.getBoundingClientRect();
       const dir = this.node.dir;
+      const node = this.node;
+      if ((dir === 'row' ? rect.width : rect.height) <= 0) return;
+      const { cursor, userSelect } = document.body.style;
       const move = (ev) => {
         const r = dir === 'row'
           ? (ev.clientX - rect.left) / rect.width
           : (ev.clientY - rect.top) / rect.height;
-        this.node.ratio = Math.max(0.15, Math.min(0.85, r));
+        if (!layoutSetSplitRatio(node, r)) this.stopDivider();
       };
       const up = () => {
+        if (this._dividerCleanup !== up) return;
+        this._dividerCleanup = null;
         document.removeEventListener('mousemove', move);
         document.removeEventListener('mouseup', up);
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
-        if (this.isMain) this.$nextTick(() => window.dispatchEvent(new Event('resize')));
+        document.body.style.cursor = cursor;
+        document.body.style.userSelect = userSelect;
       };
+      this._dividerCleanup = up;
       document.addEventListener('mousemove', move);
       document.addEventListener('mouseup', up);
       document.body.style.cursor = dir === 'row' ? 'col-resize' : 'row-resize';

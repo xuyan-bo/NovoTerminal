@@ -2,13 +2,13 @@
   <div ref="root" class="hw-audit" @scroll="onScroll">
     <div v-if="rows.length" class="audit-list">
       <div v-for="row in rows" :key="row.key" class="audit-item">
-        <span class="a-time">{{ row.timeText }}</span>
+        <span class="a-time">{{ timeText(row) }}</span>
         <span class="a-dot" :style="{ background: row.color }"></span>
         <div class="a-body">
           <div class="a-text">{{ row.text }}</div>
           <div v-if="row.detail" class="a-sub">{{ row.detail }}</div>
         </div>
-        <span class="a-act" :style="{ background: row.actBg }">{{ row.act }}</span>
+        <span class="a-act" :style="{ background: row.actBg }">{{ $t(row.act) }}</span>
       </div>
       <div v-if="loadingMore" class="loading-more">{{ $t('home.w.auditLoading') }}</div>
     </div>
@@ -40,14 +40,15 @@ const MAX_SCAN = 4000;
 /** 距底部多少像素内视为触底 */
 const LOAD_AHEAD = 48;
 
-function classify(entry, tr) {
+function classify(entry) {
   const msg = String(entry.message || '').toLowerCase();
-  if (entry.source === 'sftp') return { act: tr('home.w.aXfer'), actBg: 'var(--accent)', color: 'var(--accent)' };
-  if (msg.includes('failed') || msg.includes('error')) return { act: tr('home.w.aFail'), actBg: 'var(--warning)', color: 'var(--warning)' };
+  const kind = (act, color) => ({ act, actBg: color, color });
+  if (entry.source === 'sftp') return kind('home.w.aXfer', 'var(--accent)');
+  if (msg.includes('failed') || msg.includes('error')) return kind('home.w.aFail', 'var(--warning)');
   if (msg.includes('disconnected') || msg.includes('closed') || msg.includes('stopped')) {
-    return { act: tr('home.w.aClose'), actBg: 'var(--text-3)', color: 'var(--text-3)' };
+    return kind('home.w.aClose', 'var(--text-3)');
   }
-  if (msg.includes('connected')) return { act: tr('home.w.aConn'), actBg: 'var(--success)', color: 'var(--success)' };
+  if (msg.includes('connected')) return kind('home.w.aConn', 'var(--success)');
   return null;
 }
 
@@ -69,7 +70,6 @@ export default {
       if (!v) return;
       // 隐藏期间相对时间停更了，先补齐再刷增量
       this.nowMs = Date.now();
-      this.rows = this.rows.map((r) => ({ ...r, timeText: formatTime(r.time, this.nowMs) }));
       if (this._dirty) {
         this._dirty = false;
         this.refreshTop();
@@ -87,7 +87,6 @@ export default {
     this._timeTimer = setInterval(() => {
       if (!this.visible) return;
       this.nowMs = Date.now();
-      this.rows = this.rows.map((r) => ({ ...r, timeText: formatTime(r.time, this.nowMs) }));
     }, 60000);
   },
   beforeUnmount() {
@@ -97,6 +96,9 @@ export default {
     if (this._refreshTimer) clearTimeout(this._refreshTimer);
   },
   methods: {
+    timeText(row) {
+      return formatTime(row.time, this.nowMs);
+    },
     onScroll() {
       const el = this.$refs.root;
       if (!this.visible || !el?.clientHeight || this.exhausted || this._disposed) return;
@@ -119,13 +121,12 @@ export default {
     },
     auditRow(entry, key) {
       if (!SOURCES.has(entry.source) || IGNORED_ORIGINS.has(entry.meta?.origin)) return null;
-      const kind = classify(entry, (k) => this.$t(k));
+      const kind = classify(entry);
       if (!kind) return null;
       const { host, port } = entry.meta || {};
       return {
         key,
         time: entry.time,
-        timeText: formatTime(entry.time, this.nowMs),
         text: entry.message,
         detail: host ? (port ? `${host}:${port}` : host) : '',
         ...kind,
@@ -262,10 +263,9 @@ export default {
       return recent.slice(0, BATCH).map((r) => ({
         key: 'recent-' + r.id + '-' + r.method + '-' + r.time,
         time: r.time,
-        timeText: formatTime(r.time, this.nowMs),
         text: r.name || r.host || r.id,
         detail: [r.host, r.port].filter(Boolean).join(':'),
-        act: this.$t('home.w.aConn'),
+        act: 'home.w.aConn',
         actBg: 'var(--success)',
         color: 'var(--success)',
       }));

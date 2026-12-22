@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Module, { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
 
 const require = createRequire(import.meta.url);
 const filename = require.resolve('@/electron/proxy');
 const load = Module._load;
 let session;
+let net;
 let proxy;
 
 beforeEach(() => {
   session = {};
+  net = {};
   delete require.cache[filename];
   Module._load = function (name, parent, ...args) {
-    if (name === 'electron' && parent?.filename === filename) return { session };
+    if (name === 'electron' && parent?.filename === filename) return { session, net };
     return load.call(this, name, parent, ...args);
   };
   proxy = require('@/electron/proxy');
@@ -20,6 +23,31 @@ beforeEach(() => {
 afterEach(() => {
   Module._load = load;
   delete require.cache[filename];
+});
+
+it('Request 自带 manual 重定向策略时也走 Chromium 手动适配器', async () => {
+  const electronVersion = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+  const processType = Object.getOwnPropertyDescriptor(process, 'type');
+  const request = Object.assign(new EventEmitter(), {
+    setHeader: vi.fn(), abort: vi.fn(),
+    end() { queueMicrotask(() => this.emit('redirect', 302, 'GET', 'https://fixture.invalid/next')); },
+  });
+  net.request = vi.fn(() => request);
+  session.defaultSession = { fetch: vi.fn().mockResolvedValue(new Response(null, { status: 200 })) };
+  try {
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'fixture' });
+    Object.defineProperty(process, 'type', { configurable: true, value: 'browser' });
+    const response = await proxy.appFetch(new Request('https://fixture.invalid/start', { redirect: 'manual' }));
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://fixture.invalid/next');
+    expect(net.request).toHaveBeenCalledOnce();
+    expect(session.defaultSession.fetch).not.toHaveBeenCalled();
+  } finally {
+    if (electronVersion) Object.defineProperty(process.versions, 'electron', electronVersion);
+    else delete process.versions.electron;
+    if (processType) Object.defineProperty(process, 'type', processType);
+    else delete process.type;
+  }
 });
 
 it('并发保存手动代理和直连时，按顺序应用并以最后一次保存为准', async () => {

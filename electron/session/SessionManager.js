@@ -144,12 +144,14 @@ class SessionManager {
       });
     }
     if (protocol === 'vnc') {
-      return testVnc({ host, port, password: auth.password || '', lang });
+      return testVnc({ host, port, password: auth.password || '', lang, log: this.log });
     }
     if (protocol === 'rdp') {
-      return testRdp({ host, port, lang });
+      return testRdp({ host, port, lang, log: this.log });
     }
-    return tcpProbe(host, port);
+    if (protocol === 'telnet') return tcpProbe(host, Number(port) || 23);
+    this.log?.warn('session', 'connection test rejected: unknown protocol', { protocol, host, port });
+    return { ok: false, code: 'UNKNOWN_PROTOCOL' };
   }
 
   async connect(req) {

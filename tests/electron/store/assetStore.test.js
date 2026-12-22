@@ -34,6 +34,20 @@ const loadStore = () => import('@/electron/store/assetStore');
 
 const CIPHER = 'novoterminal1:';
 
+it('最近连接补齐 Telnet 默认端口，并拒绝带端口的未知协议', async () => {
+  const { AssetStore } = await loadStore();
+  const asset = { id: 'a-fixture', name: 'Fixture', host: 'fixture.invalid' };
+  const store = {
+    data: { recent: [] }, findAsset: () => ({ asset }),
+    persistSoon: vi.fn(), recentCap: () => 50,
+  };
+  await expect(AssetStore.prototype.pushRecent.call(store, asset, { id: 'telnet' }))
+    .resolves.toMatchObject([{ method: 'telnet', port: 23 }]);
+  await expect(AssetStore.prototype.pushRecent.call(store, asset, { id: 'unknown', port: 1234 })).resolves.toBeNull();
+  expect(store.data.recent).toHaveLength(1);
+  expect(store.persistSoon).toHaveBeenCalledOnce();
+});
+
 function readStore(file) {
   const raw = fs.readFileSync(file, 'utf8');
   return JSON.parse(raw.startsWith(CIPHER) ? Buffer.from(raw.slice(CIPHER.length), 'base64').toString() : raw);

@@ -25,6 +25,38 @@ const request = {
   auth: { username: 'fixture', password: 'fixture' }, display: {},
 };
 
+it.each(['unknown', 'constructor', '__proto__', ''])('未知协议 %s 的连接测试不发起 TCP 探测', async (protocol) => {
+  const connect = vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function () {
+    queueMicrotask(() => this.emit('connect'));
+    return this;
+  });
+  const log = { warn: vi.fn() };
+  const manager = new SessionManager({ log });
+  try {
+    await expect(manager.testConnection({ asset: request.asset, method: { protocol, port: 23 } }))
+      .resolves.toMatchObject({ ok: false, code: 'UNKNOWN_PROTOCOL' });
+    expect(connect).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledOnce();
+  } finally {
+    connect.mockRestore();
+  }
+});
+
+it.each([undefined, 2323])('Telnet 连接测试保留 TCP 探测并使用正确端口 (%s)', async (port) => {
+  const connect = vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function () {
+    queueMicrotask(() => this.emit('connect'));
+    return this;
+  });
+  try {
+    const manager = new SessionManager({});
+    await expect(manager.testConnection({ asset: request.asset, method: { protocol: 'telnet', port } }))
+      .resolves.toMatchObject({ ok: true });
+    expect(connect).toHaveBeenCalledExactlyOnceWith(port || 23, request.asset.host);
+  } finally {
+    connect.mockRestore();
+  }
+});
+
 it('Wayland 上未收到真实落点的拖拽不会查询屏幕坐标或创建会话窗', async () => {
   const screen = { getCursorScreenPoint: vi.fn() };
   let registerSessionIpc;

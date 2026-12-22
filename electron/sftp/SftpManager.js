@@ -214,7 +214,7 @@ class SftpManager {
 
   _drainConn(connId) {
     const c = this.conns.get(connId);
-    if (!c || c.closing || c.canceling) return;
+    if (!c || c.closing || c.canceling || c.changingPause) return;
     while (c.xferQueue.size && c.running.size < c.tune.activeLimit) {
       c.xferCursor ||= c.xferQueue.values();
       const { value: id } = c.xferCursor.next();
@@ -763,10 +763,16 @@ class SftpManager {
   /** 新建空文件：同名目标已存在时直接失败，绝不截断已有内容。 */
   localCreateFile(dirPath, name) {
     const target = path.join(dirPath || os.homedir(), name);
-    if (fs.existsSync(target)) {
-      throw Object.assign(new Error('target already exists'), { code: 'LOCAL_EXISTS' });
+    try {
+      fs.writeFileSync(target, '', { flag: 'wx' });
+    } catch (error) {
+      this.log?.warn('sftp', 'local file create failed', { path: target, code: error.code });
+      if (error.code === 'EEXIST') {
+        throw Object.assign(new Error('target already exists'), { code: 'LOCAL_EXISTS' });
+      }
+      throw error;
     }
-    fs.writeFileSync(target, '');
+    this.log?.info('sftp', 'local file created', { path: target });
     return { ok: true, path: target };
   }
 
@@ -856,17 +862,29 @@ class SftpManager {
       } catch (e) {
         return reject(e);
       }
-      const length = Math.max(0, Math.min(Number(bytes) || 0, HEAD_MAX_BYTES));
+      const length = Math.floor(Math.max(0, Math.min(Number(bytes) || 0, HEAD_MAX_BYTES)));
       const fail = (err) =>
         reject(this._remoteError('READ', err, 'sftp read head failed', { connId, host: c.host, port: c.port }));
       c.sftp.open(remotePath, 'r', (err, handle) => {
         if (err) return fail(err);
         const buf = Buffer.alloc(length);
-        c.sftp.read(handle, buf, 0, length, 0, (readErr, readLength) => {
-          c.sftp.close(handle, () => {});
-          if (readErr) return fail(readErr);
-          resolve(buf.slice(0, readLength || 0));
-        });
+        let offset = 0;
+        const finish = (error) => {
+          c.sftp.close(handle, (closeError) => {
+            if (error || closeError) return fail(error || closeError);
+            resolve(buf.subarray(0, offset));
+          });
+        };
+        const read = () => {
+          if (offset === length) return finish();
+          c.sftp.read(handle, buf, offset, length - offset, offset, (readErr, readLength) => {
+            if (readErr) return finish(readErr);
+            if (!readLength) return finish();
+            offset += readLength;
+            read();
+          });
+        };
+        read();
       });
     });
   }
@@ -1006,6 +1024,17 @@ class SftpManager {
 
     if (task.status === 'canceled') return;
 
+    const readLocal = async (buffer, start) => {
+      let offset = 0;
+      while (offset < buffer.length) {
+        if (finished || task.status === 'canceled') return offset;
+        const { bytesRead } = await localFile.read(buffer, offset, buffer.length - offset, start + offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      return offset;
+    };
+
     const pump = () => {
       if (finished) return;
       if (task.status === 'canceled') {
@@ -1022,7 +1051,7 @@ class SftpManager {
         queued += n;
         const cbuf = Buffer.allocUnsafe(n);
         inFlight++;
-        localFile.read(cbuf, 0, n, start).then(({ bytesRead }) => {
+        readLocal(cbuf, start).then((bytesRead) => {
           if (finished || task.status === 'canceled') return;
           if (bytesRead < n) {
             finished = true;
@@ -1251,8 +1280,13 @@ class SftpManager {
             const length = offset + br;
             if (length > 0) {
               try {
-                const { bytesWritten } = await localFile.write(buffer, 0, length, start);
-                if (bytesWritten !== length) throw new Error(`wrote ${bytesWritten} of ${length} downloaded bytes`);
+                let offset = 0;
+                while (offset < length) {
+                  if (finished || task.status === 'canceled') return;
+                  const { bytesWritten } = await localFile.write(buffer, offset, length - offset, start + offset);
+                  if (!bytesWritten) throw new Error(`wrote ${offset} of ${length} downloaded bytes`);
+                  offset += bytesWritten;
+                }
               } catch (error) {
                 if (finished || task.status === 'canceled') return;
                 return fail(Object.assign(error, { code: 'LOCAL_WRITE' }));
@@ -1354,9 +1388,18 @@ class SftpManager {
   pauseTasks(ids, pause) {
     let changed = 0;
     const list = Array.isArray(ids) ? ids : [];
-    list.forEach((id) => {
-      if (this.pauseTask(id, pause).ok) changed += 1;
-    });
+    const conns = new Set(list.map((id) => this.conns.get(this.tasks.get(id)?.connId)).filter(Boolean));
+    for (const conn of conns) conn.changingPause = true;
+    try {
+      list.forEach((id) => {
+        if (this.pauseTask(id, pause).ok) changed += 1;
+      });
+    } finally {
+      for (const conn of conns) {
+        conn.changingPause = false;
+        this._drainConn(conn.connId);
+      }
+    }
     this.log &&
       this.log.info('sftp', pause ? 'sftp pause batch' : 'sftp resume batch', { changed, requested: list.length });
     return { ok: true, changed };

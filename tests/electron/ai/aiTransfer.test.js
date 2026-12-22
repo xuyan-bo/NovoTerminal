@@ -31,9 +31,11 @@ it('SFTP 握手超时会释放配额并销毁迟到的通道', async () => {
     const attempt = expect(openSftp(host)).rejects.toMatchObject({ code: 'AI_XFER_OPEN_TIMEOUT' });
     await vi.advanceTimersByTimeAsync(10000);
     await attempt;
-    const late = { end: vi.fn() };
+    const late = new EventEmitter();
+    late.end = vi.fn();
     callbacks[0](null, late);
     expect(late.end).toHaveBeenCalledOnce();
+    expect(() => late.emit('error', new Error('late channel failure'))).not.toThrow();
     await vi.advanceTimersByTimeAsync(1000);
     const retry = openSftp(host);
     await vi.advanceTimersByTimeAsync(0);
@@ -46,6 +48,32 @@ it('SFTP 握手超时会释放配额并销毁迟到的通道', async () => {
     channel.end();
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it('SFTP 通道异常会释放缓存与配额，下一次操作重新打开通道', async () => {
+  const client = new EventEmitter();
+  const channels = [];
+  client.sftp = (callback) => {
+    const channel = new EventEmitter();
+    channel.destroy = vi.fn(() => channel.emit('close'));
+    channels.push(channel);
+    callback(null, channel);
+  };
+  const host = { target: { client }, host: 'fixture.invalid', sessionId: 'fixture' };
+  const log = { warn: vi.fn() };
+  const first = await openSftp(host, undefined, log);
+  try {
+    expect(() => first.sftp.emit('error', Object.assign(new Error('channel failed'), { code: 'ECONNRESET' }))).not.toThrow();
+    expect(channels[0].destroy).toHaveBeenCalledOnce();
+    expect(log.warn).toHaveBeenCalledWith('ai', 'ai sftp channel failed', expect.objectContaining({ code: 'ECONNRESET' }));
+    const second = await openSftp(host);
+    expect(second.sftp).not.toBe(first.sftp);
+    second.release();
+  } finally {
+    first.release();
+    for (const channel of channels) channel.emit('close');
+    client.emit('close');
   }
 });
 

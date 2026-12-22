@@ -27,6 +27,7 @@ const CREDENTIAL_PASSPHRASE_MAX = 512;
 /** 最近连接缺端口时的回落值；只登记主进程真正支持的协议 */
 const RECENT_DEFAULT_PORTS = new Map([
   ['ssh', 22],
+  ['telnet', 23],
   ['sftp', 22],
   ['vnc', 5900],
   ['rdp', 3389],
@@ -1263,7 +1264,7 @@ class AssetStore {
   async pushRecent(asset, method) {
     if (!asset?.id || !this.findAsset(asset.id)) return null;
     const mid = method && (method.id || method.protocol);
-    if (!mid) return null;
+    if (!RECENT_DEFAULT_PORTS.has(mid)) return null;
     // 未登记的访问方式不写最近连接：过去一律回落 3389，等于把未知协议当成 RDP
     const port = (method && method.port) || RECENT_DEFAULT_PORTS.get(mid);
     if (!port) return null;

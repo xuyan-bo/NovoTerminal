@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Module from 'node:module';
+import { compileFunction } from 'node:vm';
 
 let tmp;
 const pickDataDir = vi.fn();
@@ -26,6 +27,38 @@ afterAll(() => { Module._load = origLoad; });
 const loadModules = async () => ({
   backup: await import('@/electron/store/backup'),
   assetStore: await import('@/electron/store/assetStore'),
+});
+
+function zipFunctions() {
+  const require = Module.createRequire(import.meta.url);
+  const filename = require.resolve('@/electron/store/backup');
+  return compileFunction(fs.readFileSync(filename, 'utf8') + '\nreturn { readZip, writeZip };',
+    ['require', 'module', '__filename'], { filename })(Module.createRequire(filename), { exports: {} }, filename);
+}
+
+it.each(['local offset', 'local signature', 'payload range', 'entry range', 'checksum', 'size', 'compressed data', 'duplicate', 'directory size', 'entry count', 'comment length'])
+('ZIP 解包拒绝损坏的 %s 并统一返回格式错误', (broken) => {
+  const { readZip, writeZip } = zipFunctions();
+  const entry = { name: 'fixture.txt', data: Buffer.from('fixture content') };
+  const zip = writeZip(broken === 'duplicate' ? [entry, entry] : [entry]);
+  const central = zip.readUInt32LE(zip.length - 6);
+  if (broken === 'local offset') zip.writeUInt32LE(0xffffffff, central + 42);
+  if (broken === 'local signature') zip.writeUInt32LE(0, 0);
+  if (broken === 'payload range') zip.writeUInt32LE(0xffffffff, central + 20);
+  if (broken === 'entry range') zip.writeUInt16LE(0xffff, central + 28);
+  if (broken === 'checksum') zip.writeUInt32LE(0, central + 16);
+  if (broken === 'size') zip.writeUInt32LE(1, central + 24);
+  if (broken === 'compressed data') zip[30 + Buffer.byteLength(entry.name)] = 0xff;
+  if (broken === 'directory size') zip.writeUInt32LE(0, zip.length - 10);
+  if (broken === 'entry count') zip.writeUInt16LE(2, zip.length - 12);
+  if (broken === 'comment length') zip.writeUInt16LE(10, zip.length - 2);
+  expect(() => readZip(zip)).toThrow(expect.objectContaining({ code: 'BACKUP_BAD_FORMAT' }));
+});
+
+it('ZIP 解包保留空文件、UTF-8 名称和完整正文', () => {
+  const { readZip, writeZip } = zipFunctions();
+  const entries = [{ name: '空文件.txt', data: Buffer.alloc(0) }, { name: 'fixture.txt', data: Buffer.from('fixture') }];
+  expect(readZip(writeZip(entries))).toEqual(entries);
 });
 
 async function makeStore(AssetStore) {

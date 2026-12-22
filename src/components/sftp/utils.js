@@ -185,10 +185,13 @@ export function fileIcon(name) {
     .trim()
     .toLowerCase();
   if (!file) return 'file';
-  if (NAME_ICONS[file]) return NAME_ICONS[file];
+  if (Object.hasOwn(NAME_ICONS, file)) return NAME_ICONS[file];
   if (file === '.env' || file.startsWith('.env.')) return 'file-config';
   const dot = file.lastIndexOf('.');
-  if (dot > 0) return EXT_ICONS[file.slice(dot + 1)] || 'file';
+  if (dot > 0) {
+    const ext = file.slice(dot + 1);
+    return Object.hasOwn(EXT_ICONS, ext) ? EXT_ICONS[ext] : 'file';
+  }
   // 不带扩展名的点文件（.npmrc、.htaccess）基本都是配置。
   return file.charAt(0) === '.' ? 'file-config' : 'file';
 }

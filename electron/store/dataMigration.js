@@ -42,8 +42,7 @@ function validateDataMove(fromDir, toDir) {
 }
 
 /** 递归列出文件的相对路径，目录本身不参与搬运统计。 */
-async function listFiles(root, errors, rel = '') {
-  const out = [];
+async function listFiles(root, errors, rel = '', out = []) {
   let entries;
   try {
     entries = await fsp.readdir(path.join(root, rel), { withFileTypes: true });
@@ -53,7 +52,7 @@ async function listFiles(root, errors, rel = '') {
   }
   for (const e of entries) {
     const next = rel ? path.join(rel, e.name) : e.name;
-    if (e.isDirectory()) out.push(...(await listFiles(root, errors, next)));
+    if (e.isDirectory()) await listFiles(root, errors, next, out);
     else if (e.isFile()) out.push(next);
   }
   return out;

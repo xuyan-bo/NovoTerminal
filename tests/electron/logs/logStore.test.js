@@ -7,6 +7,28 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { LogStore } = require('@/electron/logs/logStore');
 
+it('日志正文与 meta 使用相同脱敏规则，循环引用不会导致记录丢失', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-meta-'));
+  const log = new LogStore({ dir });
+  const shared = { status: 'ready' };
+  const meta = { password: 'fixture-only', first: shared, second: shared };
+  meta.self = meta;
+  meta.array = [meta];
+  try {
+    expect(() => log.warn('fixture', 'API_KEY=fixture-only', meta)).not.toThrow();
+    const { entries } = await log.list();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      message: 'API_KEY=[redacted]',
+      meta: { password: '[redacted]', first: shared, second: shared, self: '[circular]', array: ['[circular]'] },
+    });
+    expect(fs.readFileSync(log.logFile, 'utf8')).not.toContain('fixture-only');
+  } finally {
+    await log.flush();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('清理部分日志失败时报告错误，并清理其余可删除文件', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-clear-'));
   const log = new LogStore({ dir });

@@ -22,7 +22,9 @@ function safeTempName(remotePath) {
   const clean = base
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .replace(/^\.+$/, '')
-    .trim();
+    .trim()
+    .replace(/[. ]+$/, '');
+  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(clean)) return '_' + clean;
   return clean || 'file';
 }
 

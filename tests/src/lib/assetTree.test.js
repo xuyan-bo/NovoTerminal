@@ -43,6 +43,16 @@ describe('isDescendantOf', () => {
 });
 
 describe('subtreeIds', () => {
+  it('父级成环时每个分组只返回一次', () => {
+    expect(subtreeIds(groups, 'cyc1')).toEqual(['cyc1', 'cyc2']);
+    expect(subtreeIds([{ id: 'self', pid: 'self' }], 'self')).toEqual(['self']);
+  });
+
+  it('深层分组使用有界遍历，不耗尽调用栈', () => {
+    const deep = Array.from({ length: 12000 }, (_, i) => ({ id: 'g' + i, pid: i ? 'g' + (i - 1) : '' }));
+    expect(subtreeIds(deep, 'g0')).toEqual(deep.map(({ id }) => id));
+  });
+
   it('包含自身与全部子孙', () => {
     expect(subtreeIds(groups, 'a')).toEqual(['a', 'b', 'c']);
     expect(subtreeIds(groups, 'b')).toEqual(['b', 'c']);

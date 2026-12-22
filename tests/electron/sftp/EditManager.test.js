@@ -74,6 +74,14 @@ it('合并同一远端文件的并发打开请求，之后重新打开也使用�
   expect(manager.edits.size).toBe(1);
 });
 
+it.each(['CON.txt', 'aux', 'LPT1.log', 'COM¹.txt', 'name. ', '...'])('远端文件 %s 使用兼容 Windows 的编辑副本名', async (name) => {
+  await manager.openRemote({ ...request, remotePath: '/' + name });
+  const copy = path.basename(sftp.fetchToLocal.mock.calls[0][0].localPath);
+  expect(copy).not.toMatch(/[. ]$/);
+  expect(copy).not.toMatch(/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i);
+  expect(copy).not.toBe('');
+});
+
 it('下载途中关会话时清理副本，并允许同一个文件重新打开', async () => {
   const started = Promise.withResolvers();
   const download = Promise.withResolvers();

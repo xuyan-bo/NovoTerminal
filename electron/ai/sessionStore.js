@@ -298,6 +298,7 @@ class AiSessionStore {
     // 先写临时文件再改名：中途崩溃不会留下半截 JSON
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec), 'utf8');
     fs.renameSync(file + '.tmp', file);
+    this.usageCache.delete(file);
     this._rememberArchive(file, rec);
     const summary = summaryOf(rec);
     this._indexPut(path.dirname(file), path.basename(file), file, summary);
@@ -342,6 +343,8 @@ class AiSessionStore {
     const file = this.fileOf(assetId, protocol, id);
     this.assertWritable(file);
     fs.rmSync(file, { force: true });
+    this.usageCache.delete(file);
+    if (this.lastArchive?.file === file) this.lastArchive = null;
     this._indexDrop(path.dirname(file), path.basename(file));
     this.log && this.log.info('ai', 'ai session deleted', { sessionId: id, assetId });
     return { ok: true };
@@ -467,7 +470,7 @@ class AiSessionStore {
           if (ts >= oldest) {
             const d = new Date(ts);
             const day = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-            const dm = days.get(day) || {};
+            const dm = days.get(day) || Object.create(null);
             const cur = dm[key] || { tin: 0, tout: 0 };
             cur.tin += turn.promptTokens || 0;
             cur.tout += turn.completionTokens || 0;

@@ -27,6 +27,7 @@ function tcpProbe(host, port, timeoutMs = 2500) {
     socket.setTimeout(timeoutMs);
     socket.once('connect', () => finish(true, undefined, Date.now() - t0));
     socket.once('timeout', () => finish(false, 'TCP_TIMEOUT'));
+    socket.once('close', () => finish(false, 'TCP_ERROR'));
     socket.once('error', (e) => {
       const code = e.code || 'TCP_ERROR';
       finish(false, code === 'ECONNREFUSED' || code === 'ETIMEDOUT' ? 'TCP_TIMEOUT' : code);
@@ -87,7 +88,7 @@ async function testSftp({ host, port, username, password, privateKey, passphrase
       const timer = setTimeout(() => {
         reject(Object.assign(new Error('SFTP subsystem handshake timed out'), { code: 'SFTP_UNAVAILABLE' }));
       }, timeoutMs);
-      client.sftp((error, sftp) => {
+      const onSftp = (error, sftp) => {
         clearTimeout(timer);
         if (sftp) {
           try {
@@ -102,7 +103,12 @@ async function testSftp({ host, port, username, password, privateKey, passphrase
           }));
         }
         resolve();
-      });
+      };
+      try { client.sftp(onSftp); }
+      catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
     });
     log && log.info('sftp', 'sftp subsystem test succeeded', { host, port: probePort, durationMs: Date.now() - started });
     return result(true, undefined, undefined, Date.now() - started, { auth: 'ok', scope: 'subsystem' });
@@ -143,7 +149,7 @@ function vncEncrypt(challenge, password) {
   return Buffer.concat([cipher.update(challenge), cipher.final()]);
 }
 
-function testVnc({ host, port, password, timeoutMs = 8000, lang }) {
+function testVnc({ host, port, password, timeoutMs = 8000, lang, log }) {
   const en = lang === 'en';
   return new Promise((resolve) => {
     const t0 = Date.now();
@@ -159,16 +165,19 @@ function testVnc({ host, port, password, timeoutMs = 8000, lang }) {
       try {
         sock.destroy();
       } catch (_) {}
+      log?.[ok ? 'info' : 'warn']('vnc', 'vnc connection test completed', { host, port: Number(port) || 5900, ok, code, durationMs: Date.now() - t0 });
       resolve(result(ok, code, message, Date.now() - t0, extra));
     };
 
     sock.setTimeout(timeoutMs);
     sock.on('timeout', () => finish(false, 'TCP_TIMEOUT', 'TCP_TIMEOUT'));
+    sock.once('close', () => finish(false, 'TCP_ERROR', en ? 'Connection closed during VNC handshake' : 'VNC 握手期间连接已关闭'));
     sock.on('error', (e) => {
       const c = e.code === 'ECONNREFUSED' || e.code === 'ETIMEDOUT' ? 'TCP_TIMEOUT' : (e.code || 'TCP_ERROR');
       finish(false, c, e.message);
     });
     sock.on('data', (d) => {
+      if (done) return;
       buf = Buffer.concat([buf, d]);
       try {
         step();
@@ -301,7 +310,7 @@ function buildRdpRequest() {
   return Buffer.concat([tpkt, x224]);
 }
 
-function testRdp({ host, port, timeoutMs = 5000, lang }) {
+function testRdp({ host, port, timeoutMs = 5000, lang, log }) {
   const en = lang === 'en';
   return new Promise((resolve) => {
     const t0 = Date.now();
@@ -314,26 +323,32 @@ function testRdp({ host, port, timeoutMs = 5000, lang }) {
       try {
         sock.destroy();
       } catch (_) {}
+      log?.[ok ? 'info' : 'warn']('rdp', 'rdp connection test completed', { host, port: Number(port) || 3389, ok, code, durationMs: Date.now() - t0 });
       resolve(result(ok, code, message, Date.now() - t0, extra));
     };
 
     sock.setTimeout(timeoutMs);
     sock.on('timeout', () => finish(false, 'TCP_TIMEOUT', 'TCP_TIMEOUT'));
+    sock.once('close', () => finish(false, 'TCP_ERROR', en ? 'Connection closed during RDP handshake' : 'RDP 握手期间连接已关闭'));
     sock.on('error', (e) => {
       const c = e.code === 'ECONNREFUSED' || e.code === 'ETIMEDOUT' ? 'TCP_TIMEOUT' : (e.code || 'TCP_ERROR');
       finish(false, c, e.message);
     });
     sock.on('connect', () => sock.write(buildRdpRequest()));
     sock.on('data', (d) => {
+      if (done) return;
       buf = Buffer.concat([buf, d]);
-      if (buf.length < 11) return;
+      if (buf.length < 4) return;
+      const packetLength = buf.readUInt16BE(2);
+      const badResponse = () => finish(false, 'RDP_BAD_RESPONSE', en ? 'Not a valid RDP response' : '不是有效的 RDP 响应');
+      if (buf[0] !== 3 || buf[1] !== 0 || packetLength < 11) return badResponse();
+      if (buf.length < packetLength) return;
       // TPKT(4) + X.224 Connection Confirm (CC = 0xd0 at offset 5)
-      if (buf[5] !== 0xd0) {
-        return finish(false, 'RDP_BAD_RESPONSE', en ? 'Not a valid RDP response' : '不是有效的 RDP 响应');
-      }
+      if (buf[5] !== 0xd0 || buf[4] + 5 !== packetLength) return badResponse();
       let selected = 0;
       const negOffset = 11; // TPKT(4) + fixed X.224 header(7)
-      if (buf.length >= negOffset + 8 && buf[negOffset] === 0x02) {
+      if (packetLength > negOffset) {
+        if (packetLength !== negOffset + 8 || buf[negOffset] !== 0x02 || buf.readUInt16LE(negOffset + 2) !== 8) return badResponse();
         selected = buf.readUInt32LE(negOffset + 4);
       }
       const nla = (selected & 0x02) !== 0 || (selected & 0x08) !== 0;

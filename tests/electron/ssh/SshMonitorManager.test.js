@@ -1,8 +1,29 @@
 import { expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
 
 const require = createRequire(import.meta.url);
 const { SshMonitorManager } = require('@/electron/ssh/SshMonitorManager');
+
+it('PowerShell 通道报错后释放句柄，后续 close 不重复报告错误', async () => {
+  const { PowerShellChannel } = require('@/electron/ssh/monitor/PowerShellChannel');
+  const channel = new EventEmitter();
+  channel.write = vi.fn();
+  channel.close = vi.fn(() => channel.emit('close'));
+  channel.destroy = vi.fn();
+  const log = { warn: vi.fn() };
+  const shell = new PowerShellChannel(channel, 'UTF-8', log);
+  const pending = shell.run('fixture', 10000);
+  channel.emit('error', new Error('channel failed'));
+  await expect(pending).rejects.toMatchObject({ code: 'SSH_MONITOR_CHANNEL_CLOSED' });
+  expect(channel.close).toHaveBeenCalledOnce();
+  expect(channel.destroy).toHaveBeenCalledOnce();
+  expect(log.warn).toHaveBeenCalledOnce();
+  expect(shell.alive).toBe(false);
+  expect(shell.channel).toBeNull();
+  shell.destroy();
+  expect(channel.destroy).toHaveBeenCalledOnce();
+});
 
 it('停止监控后忽略迟到的探测结果，不发起采集', async () => {
   const probe = Promise.withResolvers();
