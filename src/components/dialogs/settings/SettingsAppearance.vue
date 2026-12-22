@@ -18,6 +18,7 @@
         :min="50"
         :max="200"
         :step="10"
+        :format-tooltip="formatZoom"
         @update:model-value="$emit('update:zoom', $event)"
       />
       <span class="zoom-val">{{ zoom }}%</span>
@@ -136,6 +137,7 @@
         :min="UI_OPACITY_MIN"
         :max="1"
         :step="0.01"
+        :format-tooltip="formatOpacity"
         @input="$emit('opacity-input', $event)"
       />
       <span class="zoom-val">{{ Math.round(uiOpacity * 100) }}%</span>
@@ -336,6 +338,12 @@ export default {
     this._bgUploadId++;
   },
   methods: {
+    formatZoom(value) {
+      return `${value}%`;
+    },
+    formatOpacity(value) {
+      return `${Math.round(value * 100)}%`;
+    },
     presetName(p) {
       void store.localeTick;
       return (store.snapshot.settings || {}).lang === 'en' ? p.en : p.zh;

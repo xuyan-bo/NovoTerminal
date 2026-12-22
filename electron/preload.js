@@ -101,7 +101,8 @@ const api = {
   },
 
   sessionTest: (req) => ipcRenderer.invoke('session:test', req),
-  registerSshProtocol: () => ipcRenderer.invoke('app:register-ssh-protocol'),
+  sshDefaultStatus: () => ipcRenderer.invoke('app:ssh-default-status'),
+  setSshDefault: (enabled) => ipcRenderer.invoke('app:ssh-default-set', enabled),
   externalSshTake: () => ipcRenderer.invoke('session:external-take'),
   onExternalSshPending: (cb) => {
     const handler = () => cb();

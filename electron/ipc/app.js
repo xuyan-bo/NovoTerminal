@@ -3,12 +3,57 @@
  * 由 electron/main.js 的 registerIpc 拆出，通道、参数与返回形状与拆分前完全一致。
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   app, BrowserWindow, clipboard, ipcMain, shell,
 } = require('electron');
 const { prepareBackgroundUpload } = require('@/electron/store/backgroundImage');
 const { verifySystemAuth } = require('@/electron/auth/systemAuth');
+
+function sameExecutable(a, b) {
+  if (!a || !b) return false;
+  const clean = (p) => String(p).trim().replace(/^"|"$/g, '').toLowerCase();
+  return clean(a) === clean(b);
+}
+
+/**
+ * Electron 在 Linux 上的 removeAsDefaultProtocolClient 是空实现，
+ * 只清掉本应用写入 mimeapps.list 的 x-scheme-handler/ssh 默认值。
+ */
+async function removeDefaultSshMime() {
+  const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'mimeapps.list');
+  let content;
+  try {
+    content = await fs.promises.readFile(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  const desktop = String(process.env.CHROME_DESKTOP || 'novoterminal.desktop').trim();
+  const ours = new Set([desktop, desktop.endsWith('.desktop') ? desktop : `${desktop}.desktop`]);
+  let section = '';
+  let changed = false;
+  const lines = content.split(/\r?\n/).map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      section = trimmed.slice(1, -1);
+      return line;
+    }
+    if (section !== 'Default Applications' || !/^x-scheme-handler\/ssh\s*=/i.test(trimmed)) return line;
+    const eq = trimmed.indexOf('=');
+    const key = trimmed.slice(0, eq).trim();
+    const values = trimmed.slice(eq + 1).split(';').map((v) => v.trim()).filter((v) => v && !ours.has(v));
+    const next = values.length ? `${key}=${values.join(';')};` : '';
+    if (next !== trimmed) changed = true;
+    return next;
+  });
+  if (changed) await fs.promises.writeFile(file, lines.join('\n'));
+}
+
+function protocolError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
 
 module.exports = function registerAppIpc(ctx) {
   const {
@@ -19,13 +64,52 @@ module.exports = function registerAppIpc(ctx) {
   } = ctx;
   let uploadingBackground = false;
   let updateCheckSequence = 0;
-  handle('app:register-ssh-protocol', (sender) => {
+  async function isDefaultSshTerminal() {
+    if (process.platform === 'win32') {
+      try {
+        const info = await app.getApplicationInfoForProtocol('ssh://');
+        // Windows 的 isDefaultProtocolClient 只看 HKCU 命令行，UserChoice 仍可能指向别的客户端
+        return sameExecutable(info && info.path, process.execPath);
+      } catch (_) {
+        return false;
+      }
+    }
+    return !!app.isDefaultProtocolClient('ssh');
+  }
+  handle('app:ssh-default-status', async (sender) => {
     if (!isMainWindow(sender)) throw untrustedSenderError();
-    if (!app.isPackaged) throw Object.assign(new Error('Install NovoTerminal before registering SSH links'), { code: 'SSH_PROTOCOL_INSTALL' });
-    const ok = app.setAsDefaultProtocolClient('ssh');
-    logger[ok ? 'info' : 'warn']('app', 'ssh protocol registration completed', { ok });
-    if (!ok) throw Object.assign(new Error('Unable to register SSH links'), { code: 'SSH_PROTOCOL_REGISTER' });
-    return { ok: true };
+    return {
+      available: !!app.isPackaged,
+      enabled: app.isPackaged ? await isDefaultSshTerminal() : false,
+    };
+  }, true);
+  handle('app:ssh-default-set', async (sender, enabled) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (!app.isPackaged) {
+      throw protocolError('SSH_PROTOCOL_INSTALL', 'Install NovoTerminal before changing default SSH terminal');
+    }
+    const want = enabled === true;
+    if (want) {
+      const ok = app.setAsDefaultProtocolClient('ssh');
+      if (!ok) {
+        logger.warn('app', 'ssh default terminal set failed', { platform: process.platform });
+        throw protocolError('SSH_PROTOCOL_REGISTER', 'Unable to set default SSH terminal');
+      }
+    } else {
+      try {
+        if (process.platform === 'linux') await removeDefaultSshMime();
+        else {
+          const ok = app.removeAsDefaultProtocolClient('ssh');
+          if (!ok) throw new Error('removeAsDefaultProtocolClient returned false');
+        }
+      } catch (error) {
+        logger.warn('app', 'ssh default terminal unset failed', { code: error.code, message: error.message });
+        throw protocolError('SSH_PROTOCOL_UNREGISTER', 'Unable to unset default SSH terminal');
+      }
+    }
+    const active = await isDefaultSshTerminal();
+    logger.info('app', 'ssh default terminal changed', { enabled: want, active, platform: process.platform });
+    return { enabled: active };
   }, true);
   // preload 首帧前同步读取，只回主题，不带任何输入
   ipcMain.on('app:initial-theme', (event) => {

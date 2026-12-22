@@ -24,6 +24,7 @@ vi.mock('@/src/store', () => ({
     sessionAuthReply: vi.fn(), backupImport: vi.fn(), verifySystemAuth: vi.fn(), browseCredentialKey: vi.fn(),
     proxyTest: vi.fn(), clipboardWriteText: vi.fn(), rdpPickClientBinary: vi.fn(), rdpProbeClient: vi.fn(),
     aiModels: vi.fn(), aiSearchTest: vi.fn(), browseFileEditor: vi.fn(), uploadBackgroundImage: vi.fn(), onSessionGroup: vi.fn(), sessionGroupTabs: vi.fn(),
+    sshDefaultStatus: vi.fn(), setSshDefault: vi.fn(),
   },
   store: {},
   unwrap: (value) => value,
@@ -671,4 +672,40 @@ it('旧访问方式的验证回包不显示新草稿口令', async () => {
   response.resolve({ ok: true });
   await revealing;
   expect(view.passVisible).toBe(false);
+});
+
+it('SSH 默认终端开关读取系统状态并在窗口聚焦时同步', async () => {
+  const add = vi.fn();
+  const remove = vi.fn();
+  globalThis.window = { addEventListener: add, removeEventListener: remove };
+  try {
+    api.sshDefaultStatus.mockResolvedValue({ available: true, enabled: false });
+    const view = makeView(SettingsGeneral, { _disposed: false, sshDefaultBusy: false });
+    SettingsGeneral.created.call(view);
+    await vi.waitFor(() => expect(view.sshDefaultAvailable).toBe(true));
+    api.sshDefaultStatus.mockResolvedValue({ available: true, enabled: true });
+    const onFocus = add.mock.calls.find(([event]) => event === 'focus')[1];
+    await onFocus.call(view);
+    expect(view.sshDefault).toBe(true);
+    SettingsGeneral.beforeUnmount.call(view);
+    expect(remove).toHaveBeenCalledWith('focus', view.loadSshDefault);
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+it('SSH 默认终端开关按主进程回执显示真实状态', async () => {
+  api.setSshDefault.mockResolvedValueOnce({ enabled: false }).mockResolvedValueOnce({ enabled: true });
+  const view = makeView(SettingsGeneral, { _disposed: false, sshDefaultBusy: false });
+  await SettingsGeneral.methods.setSshDefault.call(view, true);
+  expect(api.setSshDefault).toHaveBeenCalledWith(true);
+  expect(view.sshDefault).toBe(false);
+  await SettingsGeneral.methods.setSshDefault.call(view, true);
+  expect(view.sshDefault).toBe(true);
+});
+
+it('缩放与透明度滑块的悬浮提示统一显示百分比', () => {
+  expect(SettingsAppearance.methods.formatZoom(100)).toBe('100%');
+  expect(SettingsAppearance.methods.formatOpacity(1)).toBe('100%');
+  expect(SettingsAppearance.methods.formatOpacity(0.75)).toBe('75%');
 });

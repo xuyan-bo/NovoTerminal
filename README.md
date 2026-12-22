@@ -27,6 +27,7 @@
 | 运行时 | Electron · Node.js |
 | 前端 | Vue 3 · Element Plus |
 | 构建 | Vite |
+| AI 引擎 | Pi |
 | SSH 终端 | xterm.js · ssh2 |
 | RDP 引擎 | IronRDP (WASM) |
 | VNC 引擎 | noVNC |
@@ -162,7 +163,7 @@ npm start
 
 **外部 SSH 唤起**
 
-安装打包版后，在「设置 → 常规 → SSH 链接」点击「注册 ssh:// 协议」。系统及浏览器允许打开外部应用后，可通过 `ssh://user@gateway.example.com:2222` 唤起。Linux 需要桌面环境已集成应用的 `.desktop` 文件；直接解压的便携版本可能需要先完成桌面集成。
+安装打包版后，在「设置 → 常规」底部打开「SSH 默认终端」开关。系统及浏览器允许打开外部应用后，可通过 `ssh://user@gateway.example.com:2222` 唤起。Linux 需要桌面环境已集成应用的 `.desktop` 文件，直接解压的便携版本可能需要先完成桌面集成。
 
 也可以直接传入命令行参数（将程序路径替换为实际安装路径）：
 
@@ -220,6 +221,7 @@ Server resources scattered across projects are messy and usually need several to
 | Runtime | Electron · Node.js |
 | Frontend | Vue 3 · Element Plus |
 | Build | Vite |
+| AI engine | Pi |
 | SSH terminal | xterm.js · ssh2 |
 | RDP engine | IronRDP (WASM) |
 | VNC engine | noVNC |
@@ -354,7 +356,7 @@ npm start
 
 **External SSH launch**
 
-After installing a packaged build, select **Settings → General → SSH links → Register ssh:// protocol**. Links such as `ssh://user@gateway.example.com:2222` can then open NovoTerminal, subject to the system and browser's external application settings. Linux requires desktop integration; extracted portable builds may need their `.desktop` entry installed first.
+After installing a packaged build, turn on **Default SSH terminal** at the bottom of **Settings → General**. Links such as `ssh://user@gateway.example.com:2222` can then open NovoTerminal, subject to the system and browser's external application settings. Linux requires desktop integration, and extracted portable builds may need their `.desktop` entry installed first.
 
 The executable also accepts `user@host -p 2222`, `-ssh host -P 2222 -l user`, and `-i identity_file -l user host`. Supported options are `-p` / `-P`, `-l`, `-i`, `-pw`, including compact forms such as `-p2222`; `-ssh`, `-2` and `-t` identify an SSH terminal session. Prefer entering passwords in the client: `-pw` is provided for launcher compatibility and command-line secrets may be visible to local processes. URLs containing passwords, query parameters or remote commands, and unsupported command-line options, are rejected.
 

@@ -37,6 +37,8 @@
       <dd>Vue 3 · Element Plus</dd>
       <dt>{{ $t('settings.aboutBuild') }}</dt>
       <dd>Vite</dd>
+      <dt>{{ $t('settings.aboutAi') }}</dt>
+      <dd>Pi</dd>
       <dt>{{ $t('settings.aboutSsh') }}</dt>
       <dd>xterm.js · ssh2</dd>
       <dt>{{ $t('settings.aboutRdp') }}</dt>

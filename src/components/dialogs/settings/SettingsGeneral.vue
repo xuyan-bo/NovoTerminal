@@ -1,21 +1,4 @@
 ﻿<template>
-  <div class="set-group-title">{{ $t('settings.groupStartup') }}</div>
-  <el-form-item :label="$t('settings.autoLaunch')">
-    <el-switch
-      :model-value="autoLaunch"
-      @update:model-value="$emit('update:auto-launch', $event)"
-    />
-  </el-form-item>
-  <el-form-item :label="$t('settings.autoUpdateCheck')">
-    <el-switch
-      :model-value="autoUpdateCheck"
-      @update:model-value="$emit('update:auto-update-check', $event)"
-    />
-  </el-form-item>
-  <el-form-item :label="$t('settings.sshProtocol')">
-    <el-button :loading="registeringSsh" @click="registerSshProtocol">{{ $t('settings.sshProtocolRegister') }}</el-button>
-  </el-form-item>
-
   <div class="set-group-title">{{ $t('settings.groupLanguage') }}</div>
   <el-form-item :label="$t('settings.lang')" prop="lang">
     <div class="theme-picks">
@@ -105,6 +88,33 @@
       <el-button :loading="testing" @click="test">{{ $t('settings.proxyTest') }}</el-button>
     </el-form-item>
   </template>
+
+  <div class="set-group-title">{{ $t('settings.groupStartup') }}</div>
+  <el-form-item :label="$t('settings.autoLaunch')">
+    <el-switch
+      :model-value="autoLaunch"
+      @update:model-value="$emit('update:auto-launch', $event)"
+    />
+  </el-form-item>
+  <el-form-item :label="$t('settings.autoUpdateCheck')">
+    <el-switch
+      :model-value="autoUpdateCheck"
+      @update:model-value="$emit('update:auto-update-check', $event)"
+    />
+  </el-form-item>
+  <el-form-item>
+    <template #label>
+      {{ $t('settings.sshDefaultTerminal') }}
+      <el-tooltip :content="$t('settings.sshDefaultTip')" placement="top">
+        <el-icon><InfoFilled /></el-icon>
+      </el-tooltip>
+    </template>
+    <el-switch
+      :model-value="sshDefault"
+      :disabled="!sshDefaultAvailable || sshDefaultBusy"
+      @update:model-value="setSshDefault"
+    />
+  </el-form-item>
 </template>
 
 <script>
@@ -141,7 +151,9 @@ export default {
     return {
       systemProxy: null,
       testing: false,
-      registeringSsh: false,
+      sshDefault: false,
+      sshDefaultAvailable: false,
+      sshDefaultBusy: false,
     };
   },
   computed: {
@@ -156,6 +168,7 @@ export default {
     },
     active(value) {
       if (!value) this.invalidateProxyTest();
+      else this.loadSshDefault();
     },
     showSystemProxy(show) {
       this.stopProxyRefresh();
@@ -172,23 +185,39 @@ export default {
     this._proxyTestId = 0;
     this._disposed = false;
     if (this.showSystemProxy) this.startProxyRefresh();
+    this.loadSshDefault();
+    if (typeof window !== 'undefined') window.addEventListener('focus', this.loadSshDefault);
   },
   beforeUnmount() {
     this._disposed = true;
+    if (typeof window !== 'undefined') window.removeEventListener('focus', this.loadSshDefault);
     this.invalidateProxyTest();
     this.stopProxyRefresh();
   },
   methods: {
-    async registerSshProtocol() {
-      if (this.registeringSsh) return;
-      this.registeringSsh = true;
+    async loadSshDefault() {
+      if (this._disposed || !api.sshDefaultStatus || this.sshDefaultBusy) return;
       try {
-        unwrap(await api.registerSshProtocol());
-        this.$message.success(t('settings.sshProtocolRegistered'));
+        const r = unwrap(await api.sshDefaultStatus());
+        if (this._disposed) return;
+        this.sshDefaultAvailable = !!r?.available;
+        this.sshDefault = !!r?.enabled;
+      } catch (_) {
+        if (!this._disposed) this.sshDefaultAvailable = false;
+      }
+    },
+    async setSshDefault(value) {
+      if (this._disposed || !api.setSshDefault || this.sshDefaultBusy) return;
+      this.sshDefaultBusy = true;
+      try {
+        const r = unwrap(await api.setSshDefault(!!value));
+        if (this._disposed) return;
+        this.sshDefault = !!r?.enabled;
       } catch (error) {
-        this.$message.error(connectionErrorMessage(error));
+        if (!this._disposed) this.$message.error(connectionErrorMessage(error));
+        await this.loadSshDefault();
       } finally {
-        this.registeringSsh = false;
+        this.sshDefaultBusy = false;
       }
     },
     patch(part) {

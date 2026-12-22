@@ -175,7 +175,10 @@ const mockBridge = new Proxy({
       async externalSshTake() {
         return { assets: [], errors: [] };
       },
-      async registerSshProtocol() {
+      async sshDefaultStatus() {
+        return { available: false, enabled: false };
+      },
+      async setSshDefault() {
         return { __error: true, message: t('msg.needElectron'), code: 'NO_BRIDGE' };
       },
       onExternalSshPending() {
