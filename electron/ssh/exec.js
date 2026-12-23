@@ -6,22 +6,32 @@ const EXEC_OUTPUT_CHARS = 1024 * 1024;
 const STOP_GRACE_MS = 3000;
 const channelPools = new WeakMap();
 
+function drainChannels(pool) {
+  while (pool.waiting.size && (pool.closed || pool.active < 2)) {
+    pool.waitingCursor ||= pool.waiting.values();
+    const next = pool.waitingCursor.next().value;
+    pool.waiting.delete(next);
+    if (!pool.waiting.size) pool.waitingCursor = null;
+    next();
+  }
+}
+
 function acquireChannel(client, signal) {
   if (!client) return Promise.reject(execError('SSH_EXEC_UNAVAILABLE', 'no live SSH connection'));
   let pool = channelPools.get(client);
   if (!pool) {
-    pool = { active: 0, waiting: [], failedAt: null, closed: false };
+    pool = { active: 0, waiting: new Set(), waitingCursor: null, failedAt: null, closed: false };
     channelPools.set(client, pool);
     client.once?.('close', () => {
       pool.closed = true;
-      while (pool.waiting.length) pool.waiting.shift()();
+      drainChannels(pool);
     });
   }
   return new Promise((resolve, reject) => {
     let timer;
     const fail = (code, message) => {
-      const index = pool.waiting.indexOf(start);
-      if (index >= 0) pool.waiting.splice(index, 1);
+      pool.waiting.delete(start);
+      if (!pool.waiting.size) pool.waitingCursor = null;
       cleanup();
       reject(execError(code, message));
     };
@@ -38,19 +48,21 @@ function acquireChannel(client, signal) {
       }
       if (pool.failedAt !== null && Date.now() - pool.failedAt < 1000) {
         reject(execError('SSH_CHANNEL_BACKOFF', 'SSH channel unavailable, retry after a short delay'));
-        pool.waiting.shift()?.();
         return;
       }
       pool.active += 1;
+      let released = false;
       resolve((opened) => {
+        if (released) return;
+        released = true;
         if (opened === false) pool.failedAt = Date.now();
         pool.active -= 1;
-        pool.waiting.shift()?.();
+        drainChannels(pool);
       });
     };
     if (signal?.aborted) return cancel();
     if (pool.active < 2) return start();
-    pool.waiting.push(start);
+    pool.waiting.add(start);
     signal?.addEventListener('abort', cancel, { once: true });
     timer = setTimeout(() => fail('SSH_CHANNEL_QUEUE_TIMEOUT', 'SSH channel queue timed out before execution'), CHANNEL_QUEUE_TIMEOUT_MS);
   });
@@ -184,6 +196,12 @@ function spawn(client, command, charset, signal) {
       };
       client.once?.('close', onClose);
       chan.once('close', free);
+      chan.on('error', (error) => {
+        if (settled) return;
+        settle(rejectDone, Object.assign(error, output()));
+        try { chan.close(); } catch (_) {}
+        try { chan.destroy(); } catch (_) {}
+      });
       if (settled) {
         try { chan.destroy(); } catch (_) {}
         return;
@@ -203,7 +221,6 @@ function spawn(client, command, charset, signal) {
         // ssh2 在进程被信号杀死时给出 code=null，归一成 null 让调用方不必区分两种「拿不到退出码」
         settle(resolveDone, { ...output(), code: Number.isInteger(code) ? code : null, exitSignal: exitSignal || null });
       });
-      chan.on('error', (e) => settle(rejectDone, e));
     };
     startedAt = Date.now();
     try { client.exec(command, onOpen); }

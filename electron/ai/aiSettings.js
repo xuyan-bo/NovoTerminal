@@ -4,7 +4,7 @@
  * API Key 只在进程内使用，任何返回值都不带 key 之外的派生副本，也不得进日志。
  */
 
-const { normalizeRules } = require('./aiPermission');
+const { normalizeRules } = require('@/electron/ai/aiPermission');
 
 const AI_DEFAULTS = Object.freeze({
   enabled: true,
@@ -15,6 +15,7 @@ const AI_DEFAULTS = Object.freeze({
   commandTimeoutSec: 300,
   maxTurns: 80,
   temperature: 0.2,
+  compaction: Object.freeze({ enabled: true, reservePercent: 15, recentPercent: 35 }),
   services: [],
   defaultRef: null,
   search: null,
@@ -82,14 +83,11 @@ function presetContextK(modelId) {
   return Math.min(CONTEXT_MAX / 1000, Math.max(CONTEXT_MIN / 1000, hit ? hit[1] : CONTEXT_DEFAULT / 1000));
 }
 
-/** 思考模式：参数路径（点号嵌套）与可选强度值；param 为空表示不随请求发送任何思考参数。 */
-function normalizeReasoning(raw) {
-  const src = raw && typeof raw === 'object' ? raw : {};
-  const values = (Array.isArray(src.values) ? src.values : [])
-    .map((v) => str(v, 60))
-    .filter(Boolean)
-    .slice(0, 10);
-  return { param: str(src.param, 120), values };
+function normalizeThinkingLevel(level, legacy) {
+  const supported = ['default', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  if (supported.includes(level)) return level;
+  const oldValue = str(legacy?.values?.[0], 60).toLowerCase();
+  return supported.includes(oldValue) ? oldValue : 'default';
 }
 
 function normalizeModel(raw) {
@@ -102,7 +100,28 @@ function normalizeModel(raw) {
   const outputTokens = int(src.outputTokens, 0, OUTPUT_MAX, 0);
   // 旧记录缺 supportImages 按支持收：历史行为就是所有模型都能传图，收敛不能悄悄把入口关掉
   const supportImages = bool(src.supportImages, true);
-  return { id, alias: str(src.alias, 60) || id, contextTokens, outputTokens, supportImages, reasoning: normalizeReasoning(src.reasoning) };
+  return { id, alias: str(src.alias, 60) || id, contextTokens, outputTokens, supportImages, thinkingLevel: normalizeThinkingLevel(src.thinkingLevel, src.reasoning) };
+}
+
+function normalizeApiType(value) {
+  return value === 'anthropic-messages' ? value : 'openai-completions';
+}
+
+function modelForPi(opts, api = normalizeApiType(opts.apiType)) {
+  const anthropic = api === 'anthropic-messages';
+  return {
+    id: opts.model,
+    name: opts.model,
+    api,
+    provider: opts.serviceId || (anthropic ? 'anthropic' : 'novoterminal'),
+    baseUrl: anthropic ? opts.baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '') : opts.baseUrl,
+    reasoning: Boolean(opts.thinkingLevel && opts.thinkingLevel !== 'default'),
+    input: opts.supportImages === false ? ['text'] : ['text', 'image'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: opts.contextTokens || 256000,
+    maxTokens: opts.maxTokens || opts.outputTokens || 8192,
+    ...(anthropic ? {} : { compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: 'max_tokens' } }),
+  };
 }
 
 function normalizeService(raw) {
@@ -115,7 +134,7 @@ function normalizeService(raw) {
   const models = (Array.isArray(src.models) ? src.models : [])
     .map(normalizeModel)
     .filter((m) => m && !seen.has(m.id) && seen.add(m.id));
-  return { id, name: str(src.name, 60) || baseUrl, baseUrl, apiKey: str(src.apiKey, 400), models };
+  return { id, name: str(src.name, 60) || baseUrl, baseUrl, apiType: normalizeApiType(src.apiType), apiKey: str(src.apiKey, 400), models };
 }
 
 /**
@@ -162,6 +181,11 @@ function normalize(raw) {
     commandTimeoutSec: int(src.commandTimeoutSec, 10, 1800, AI_DEFAULTS.commandTimeoutSec),
     maxTurns: int(src.maxTurns, 3, 300, AI_DEFAULTS.maxTurns),
     temperature: clampTemp(src.temperature, AI_DEFAULTS.temperature),
+    compaction: {
+      enabled: bool(src.compaction?.enabled, AI_DEFAULTS.compaction.enabled),
+      reservePercent: int(src.compaction?.reservePercent ?? undefined, 5, 50, AI_DEFAULTS.compaction.reservePercent),
+      recentPercent: int(src.compaction?.recentPercent ?? undefined, 5, 70, AI_DEFAULTS.compaction.recentPercent),
+    },
     services,
     defaultRef,
     search: normalizeSearch(src.search),
@@ -198,16 +222,17 @@ function resolveModel(settings, ref) {
   if (!service.apiKey) throw aiError('AI_NO_KEY', '服务「' + service.name + '」缺少 API Key');
   return {
     baseUrl: service.baseUrl,
+    apiType: service.apiType,
     apiKey: service.apiKey,
     model: model.id,
     label: model.alias || model.id,
     contextTokens: model.contextTokens,
     outputTokens: model.outputTokens,
     supportImages: model.supportImages,
-    reasoning: model.reasoning,
+    thinkingLevel: model.thinkingLevel,
     serviceId: service.id,
     serviceName: service.name,
   };
 }
 
-module.exports = { AI_DEFAULTS, PERMISSIONS, CONTEXT_DEFAULT, SEARCH_PROVIDERS, normalize, resolveModel };
+module.exports = { AI_DEFAULTS, PERMISSIONS, CONTEXT_DEFAULT, SEARCH_PROVIDERS, normalize, resolveModel, normalizeApiType, modelForPi };

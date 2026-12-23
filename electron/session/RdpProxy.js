@@ -1,9 +1,9 @@
 const net = require('net');
 const tls = require('tls');
 const http = require('http');
-const { WebSocketServer, WebSocket } = require('ws');
+const { WebSocketServer, WebSocket, createWebSocketStream } = require('ws');
 
-/** TCP 与 TLS 握手各自的截止：主机黑洞或半握手都会把会话永久停在「连接中」。 */
+/** RDCleanPath 首帧、TCP 与 TLS 握手各自的截止。 */
 const HANDSHAKE_TIMEOUT_MS = 15000;
 
 /**
@@ -80,10 +80,15 @@ class RdpProxy {
       return;
     }
     this._ws = ws;
+    this._requestTimer = setTimeout(() => {
+      this.onState('error', { message: 'RDCleanPath request timed out', code: 'RDCLEANPATH_FAILED' });
+      this._teardown('request-timeout');
+    }, HANDSHAKE_TIMEOUT_MS);
     this.onState('connecting');
 
     // The first binary message is the RDCleanPath Request PDU.
     ws.once('message', async (data) => {
+      clearTimeout(this._requestTimer);
       if (this._closed) return;
       try {
         const incoming = Buffer.isBuffer(data) ? data : Buffer.from(data);
@@ -131,67 +136,35 @@ class RdpProxy {
         this.onState('connected', { host, port });
         this._setupRelay(ws, tlsSocket);
       } catch (err) {
+        if (this._closed) return;
         this.onState('error', { message: err.message || String(err), code: 'RDCLEANPATH_FAILED' });
         try {
           ws.send(buildRDCleanPathError(1));
         } catch (_) {}
-        this._teardown(null, 'handshake-error');
+        this._teardown('handshake-error');
       }
     });
 
-    ws.on('error', () => this._onWSEnd('ws-error'));
-    ws.on('close', () => this._onWSEnd('ws-close'));
-  }
-
-  _onWSEnd(origin) {
-    if (this._closed) return;
-    // The WASM client may hang up at any time; release our side quietly.
-    if (this._tlsSock && !this._tlsSock.destroyed) {
-      try {
-        this._tlsSock.destroy();
-      } catch (_) {}
-    }
-    this._tlsSock = null;
-    this._teardown(null, origin);
+    ws.on('error', () => this._teardown('ws-error'));
+    ws.on('close', () => this._teardown('ws-close'));
   }
 
   _setupRelay(ws, tlsSocket) {
     this._tlsSock = tlsSocket;
-    tlsSocket.on('data', (chunk) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
-    });
-    // Forward client frames toward the TLS server socket. Without this the
-    // RDP session data is silently dropped and IronRDP never receives the
-    // desktop bitmap (black screen, no error, run() hangs).
-    ws.on('message', (data) => {
-      if (this._tlsSock !== tlsSocket || tlsSocket.destroyed) return;
-      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
-      tlsSocket.write(buf);
-    });
-    // Relay cleanup.
-    tlsSocket.on('end', () => this._onTlsEnd('tls-end'));
-    tlsSocket.on('close', () => this._onTlsEnd('tls-close'));
-    tlsSocket.on('error', () => this._onTlsEnd('tls-error'));
+    const relay = createWebSocketStream(ws);
+    this._relay = relay;
+    relay.on('error', () => this._teardown('ws-error'));
+    tlsSocket.on('end', () => this._teardown('tls-end'));
+    tlsSocket.on('close', () => this._teardown('tls-close'));
+    tlsSocket.on('error', () => this._teardown('tls-error'));
+    relay.pipe(tlsSocket, { end: false });
+    tlsSocket.pipe(relay, { end: false });
   }
 
-  _onTlsEnd(origin) {
+  _teardown(origin) {
     if (this._closed) return;
-    if (this._ws && this._ws.readyState === WebSocket.OPEN) {
-      try {
-        this._ws.close();
-      } catch (_) {}
-    }
-    this._tlsSock = null;
-    this._teardown(null, origin);
-  }
-
-  _teardown(errOrigin, origin) {
-    if (this._closed) return;
-    this._closed = true;
-    if (errOrigin) {
-      this.onState('error', { origin: errOrigin });
-    }
-    this.onEnd(origin || errOrigin || 'closed');
+    this.stop();
+    this.onEnd(origin);
   }
 
   _fail(err) {
@@ -204,6 +177,14 @@ class RdpProxy {
 
   stop() {
     this._closed = true;
+    clearTimeout(this._requestTimer);
+    const relay = this._relay;
+    this._relay = null;
+    if (relay) {
+      relay.unpipe();
+      this._tlsSock?.unpipe(relay);
+      relay.destroy();
+    }
     try {
       if (this._ws) this._ws.close();
     } catch (_) {}
@@ -400,15 +381,25 @@ function tryRDPHandshake(host, port, x224Request, tls12only, register) {
       tcpSocket.destroy();
       reject(new Error('Connection timed out'));
     });
-    tcpSocket.once('data', (x224Response) => {
-      if (x224Response.length === 0) {
+    const onTcpClose = () => reject(new Error('RDP server closed during X.224 handshake'));
+    tcpSocket.once('close', onTcpClose);
+    let response = Buffer.alloc(0);
+    const onResponse = (chunk) => {
+      response = Buffer.concat([response, chunk]);
+      if (response.length < 4) return;
+      const length = response.readUInt16BE(2);
+      if (response[0] !== 3 || response[1] !== 0 || length < 11) {
+        reject(new Error('Invalid RDP X.224 response'));
         tcpSocket.destroy();
-        reject(new Error('RDP server closed without X.224 response'));
         return;
       }
+      if (response.length < length) return;
+      const x224Response = response.subarray(0, length);
       tcpSocket.removeAllListeners('error');
-      tcpSocket.removeAllListeners('data');
+      tcpSocket.removeListener('data', onResponse);
+      tcpSocket.removeListener('close', onTcpClose);
       tcpSocket.setTimeout(0);
+      if (response.length > length) tcpSocket.unshift(response.subarray(length));
       const tlsOpts = {
         socket: tcpSocket,
         // RDP 不使用 SNI，mstsc 也不发；带上主机名会让按名字拒绝的对端直接重置握手
@@ -438,7 +429,12 @@ function tryRDPHandshake(host, port, x224Request, tls12only, register) {
         clearTimeout(tlsTimer);
         reject(new Error(`TLS handshake failed: ${err.message}`));
       });
-    });
+      tlsSocket.once('close', () => {
+        clearTimeout(tlsTimer);
+        reject(new Error('TLS connection closed during handshake'));
+      });
+    };
+    tcpSocket.on('data', onResponse);
   });
 }
 

@@ -1,5 +1,5 @@
 const { webContents } = require('electron');
-const { VncProxy } = require('../session/VncProxy');
+const { VncProxy } = require('@/electron/session/VncProxy');
 
 const ADVANCED_VNC_DEFAULTS = {
   password: '',
@@ -154,6 +154,7 @@ class VncSessionManager {
     const rec = this.sessions.get(sessionId);
     if (!rec) return { ok: false };
     if (ownerId !== undefined && rec.ownerId !== ownerId) return { ok: false };
+    rec.proxy.completeHandshake();
     // 重连与拆窗重握手都会再报一次，同一场会话只记一条 connected
     if (rec.reported) return { ok: true };
     rec.reported = true;

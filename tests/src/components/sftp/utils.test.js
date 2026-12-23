@@ -4,17 +4,37 @@ import {
   formatSize,
   joinRemote,
   parentRemote,
-  normalizeRemotePath,
   isAbsLocalPath,
   joinLocal,
   localPathOf,
   parentLocal,
   isTaskFinished,
   sortItems,
+  panelListingItems,
   fileIcon,
-} from '../../../../src/components/sftp/utils';
-import { t } from '../../../../src/i18n';
-import taskMethods from '../../../../src/components/sftp/taskMethods';
+} from '@/src/components/sftp/utils';
+import { t } from '@/src/i18n';
+import taskMethods from '@/src/components/sftp/taskMethods';
+
+it.each(['constructor', '__proto__', 'file.constructor', 'file.__proto__'])('文件名 %s 不会命中图标映射的继承属性', (name) => {
+  expect(fileIcon(name)).toBe('file');
+});
+
+it('紧凑目录记录保留名称、时间和权限，列排序保持原规则', () => {
+  const listing = {
+    rows: new TextEncoder().encode(JSON.stringify([
+      ['目录', true, 0, '—', '', 0, 0o40755],
+      ['a.txt', false, 11, '11 B', '2026/1/1', 10, 0o100644],
+      ['b.txt', false, 2, '2 B', '2026/1/2', 20, 0o100600],
+    ])),
+    sortLocale: Intl.Collator().resolvedOptions().locale,
+  };
+  const natural = panelListingItems(listing, { key: 'name', dir: 'asc' });
+  expect(natural.map(({ name }) => name)).toEqual(['..', '目录', 'a.txt', 'b.txt']);
+  const byTime = panelListingItems(listing, { key: 'time', dir: 'desc' });
+  expect(byTime.map(({ name }) => name)).toEqual(['..', '目录', 'b.txt', 'a.txt']);
+  expect(byTime[2]).toMatchObject({ mtime: '2026/1/2', sizeText: '2 B', mode: 0o100600 });
+});
 
 describe('formatSize', () => {
   it('按量级切换单位', () => {
@@ -33,18 +53,20 @@ describe('formatSize', () => {
 });
 
 describe('joinRemote', () => {
-  it('拼接远端路径并去掉目标名尾部分隔符', () => {
+  it('拼接远端路径并仅去掉文件名尾部的正斜杠', () => {
     expect(joinRemote('/home', 'file.txt')).toBe('/home/file.txt');
     expect(joinRemote('/home/', 'file.txt')).toBe('/home/file.txt');
     expect(joinRemote('/home', 'dir/')).toBe('/home/dir');
     expect(joinRemote('/C:/Users', 'x')).toBe('/C:/Users/x');
+    expect(joinRemote('/home', 'report\\')).toBe('/home/report\\');
   });
 
-  it('根目录不为盘符补前导斜杠', () => {
+  it('只在 Windows 会话中将根目录的盘符单独拼接', () => {
     expect(joinRemote('/', 'file.txt')).toBe('/file.txt');
     expect(joinRemote('', 'file.txt')).toBe('/file.txt');
-    expect(joinRemote('/', 'C:')).toBe('C:');
-    expect(joinRemote('/', 'C:\\')).toBe('C:');
+    expect(joinRemote('/', 'C:')).toBe('/C:');
+    expect(joinRemote('/', 'C:', true)).toBe('C:');
+    expect(joinRemote('/', 'C:\\')).toBe('/C:\\');
   });
 
   it('没有名字时停在根目录', () => {
@@ -63,20 +85,6 @@ describe('parentRemote', () => {
 
   it('盘符路径回报盘符自身', () => {
     expect(parentRemote('C:/Users')).toBe('C:');
-  });
-});
-
-describe('normalizeRemotePath', () => {
-  it('去掉 Windows 盘符前的根斜杠', () => {
-    expect(normalizeRemotePath('/C:/Users')).toBe('C:/Users');
-    expect(normalizeRemotePath('/C:')).toBe('C:');
-    expect(normalizeRemotePath('/c:/')).toBe('c:/');
-  });
-
-  it('普通路径和非字符串原样返回', () => {
-    expect(normalizeRemotePath('/home/user')).toBe('/home/user');
-    expect(normalizeRemotePath('C:/Users')).toBe('C:/Users');
-    expect(normalizeRemotePath(null)).toBe(null);
   });
 });
 
@@ -101,6 +109,7 @@ describe('joinLocal', () => {
     expect(joinLocal('/home/', 'a.txt')).toBe('/home/a.txt');
     expect(joinLocal('C:\\Users', 'a.txt')).toBe('C:\\Users\\a.txt');
     expect(joinLocal('\\\\server\\share', 'a.txt')).toBe('\\\\server\\share\\a.txt');
+    expect(joinLocal('/home/dir\\', 'a.txt')).toBe('/home/dir\\/a.txt');
   });
 
   it('空目录直接返回名字', () => {
@@ -120,6 +129,8 @@ describe('parentLocal', () => {
   it('POSIX 与 Windows 路径都能回到上一级', () => {
     expect(parentLocal('/home/user')).toBe('/home');
     expect(parentLocal('/home/')).toBe('/');
+    expect(parentLocal('/home/dir\\/a.txt')).toBe('/home/dir\\');
+    expect(parentLocal('/home/dir\\with-backslash')).toBe('/home');
     expect(parentLocal('C:\\Users\\x')).toBe('C:\\Users');
   });
 

@@ -1,6 +1,21 @@
-import { t } from '../../i18n';
+import { t } from '@/src/i18n';
 
 export const PARENT_ROW = { name: '..', isDir: true, isParent: true, sizeText: '—', mtime: '' };
+
+export function panelListingItems(listing, sort) {
+  const compact = ArrayBuffer.isView(listing.rows);
+  let items = listing.items || [];
+  if (compact) {
+    const rows = JSON.parse(new TextDecoder().decode(listing.rows));
+    items = rows.map(([name, isDir, size, sizeText, mtime, mtimeMs, mode]) => ({
+      name, isDir, size, sizeText, mtime, mtimeMs, mode,
+    }));
+  }
+  const rows = [PARENT_ROW, ...items.filter(({ name }) => name !== '.' && name !== '..')];
+  // 主进程已按目录优先、名称升序返回面板记录。
+  const sameLocale = listing.sortLocale === Intl.Collator().resolvedOptions().locale;
+  return compact && sameLocale && sort.key === 'name' && sort.dir === 'asc' ? rows : sortItems(rows, sort);
+}
 
 /** 传输行的失败原因由主进程给错误码，界面按 err.<CODE> 取译文；英文原文只作兜底显示。 */
 export function transferErrorText(row) {
@@ -17,11 +32,11 @@ export function formatSize(n) {
   return `${(num / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-export function joinRemote(dir, name) {
-  const clean = String(name != null ? name : '').replace(/[\\/]+$/, '');
+export function joinRemote(dir, name, windowsPaths = false) {
+  const clean = String(name != null ? name : '').replace(/\/+$/, '');
   // Windows OpenSSH lists drives (C:, D:) under the POSIX root '/' without a
   // leading slash, e.g. C:/Users. A drive-letter root must not get '/' prepended.
-  if (!dir || dir === '/') return /^[A-Za-z]:$/.test(clean) ? clean : '/' + clean;
+  if (!dir || dir === '/') return windowsPaths && /^[A-Za-z]:$/.test(clean) ? clean : '/' + clean;
   return String(dir).replace(/\/+$/, '') + '/' + clean;
 }
 export function parentRemote(p) {
@@ -31,15 +46,15 @@ export function parentRemote(p) {
   return i <= 0 ? '/' : s.slice(0, i) || '/';
 }
 
-/** Normalize a Windows drive path the server reports (e.g. /C:/Users -> C:/Users). */
-export function normalizeRemotePath(p) {
-  if (typeof p !== 'string') return p;
-  return /^\/[A-Za-z]:(?=[\\/]|$)/.test(p) ? p.slice(1) : p;
-}
-
 /** Local separator: drive letters and backslash paths are Windows, everything else is POSIX. */
 function localSep(dir) {
   return /^[A-Za-z]:/.test(dir) || (dir.includes('\\') && !dir.startsWith('/')) ? '\\' : '/';
+}
+
+export function localBaseName(p) {
+  const value = String(p || '');
+  const separators = localSep(value) === '\\' ? /[\\/]/ : /\//;
+  return value.split(separators).filter(Boolean).pop() || '';
 }
 
 /** Absolute filesystem path on any supported OS: POSIX root, Windows drive, or UNC share. */
@@ -51,8 +66,9 @@ export function isAbsLocalPath(p) {
 
 export function joinLocal(dir, name) {
   if (!dir) return name;
-  if (dir.endsWith('/') || dir.endsWith('\\')) return dir + name;
-  return dir + localSep(dir) + name;
+  const sep = localSep(dir);
+  if (dir.endsWith('/') || dir.endsWith(sep)) return dir + name;
+  return dir + sep + name;
 }
 
 /** 本机面板一行的真实路径：Windows「此电脑」视图里的盘符行自带绝对 path，不能按名拼接。 */
@@ -63,9 +79,11 @@ export function localPathOf(dir, item) {
 export function parentLocal(p) {
   if (!p) return '';
   if (/^[A-Za-z]:[\\/]?$/.test(p)) return p;
-  const normalized = String(p).replace(/[\\/]+$/, '');
+  const windows = localSep(p) === '\\';
+  const normalized = p.replace(windows ? /[\\/]+$/ : /\/+$/, '');
   if (!normalized || normalized === '/') return '/';
-  const idx = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'));
+  const slash = normalized.lastIndexOf('/');
+  const idx = windows ? Math.max(normalized.lastIndexOf('\\'), slash) : slash;
   if (idx < 0) return normalized;
   if (idx === 0) return normalized.charAt(0) === '/' ? '/' : normalized;
   let next = normalized.slice(0, idx);
@@ -167,10 +185,13 @@ export function fileIcon(name) {
     .trim()
     .toLowerCase();
   if (!file) return 'file';
-  if (NAME_ICONS[file]) return NAME_ICONS[file];
+  if (Object.hasOwn(NAME_ICONS, file)) return NAME_ICONS[file];
   if (file === '.env' || file.startsWith('.env.')) return 'file-config';
   const dot = file.lastIndexOf('.');
-  if (dot > 0) return EXT_ICONS[file.slice(dot + 1)] || 'file';
+  if (dot > 0) {
+    const ext = file.slice(dot + 1);
+    return Object.hasOwn(EXT_ICONS, ext) ? EXT_ICONS[ext] : 'file';
+  }
   // 不带扩展名的点文件（.npmrc、.htaccess）基本都是配置。
   return file.charAt(0) === '.' ? 'file-config' : 'file';
 }

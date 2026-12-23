@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { AiSessionStore } = require('../../../electron/ai/sessionStore');
+const { AiSessionStore } = require('@/electron/ai/sessionStore');
 
 /** 真实落盘往返：走 write/read 而不是直接调 normalizeMessage，确保写盘那一层也不会把卡片洗掉。 */
 describe('会话记录落盘往返（重启后卡片还在）', () => {
@@ -16,6 +16,7 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -27,6 +28,88 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
   const write = (messages, s = store()) => s.write({
     id: 'ais-test', assetId: 'a-1', assetName: 'web-1', protocol: 'ssh', host: '10.0.0.1', port: 22,
     title: '子代理回归', messages,
+  });
+
+  it.each(['constructor', '__proto__', 'toString'])('用量统计把模型 %s 当作普通键，不污染原型', async (model) => {
+    const s = store();
+    const prototype = Object.getOwnPropertyDescriptors(Object.prototype);
+    const ctor = Object.getOwnPropertyDescriptors(Object);
+    try {
+      write([{ role: 'user', text: 'fixture', at: Date.now() },
+        { role: 'turn', model, promptTokens: 12, completionTokens: 3 }], s);
+      const usage = await s.usageStats();
+      expect(usage.models).toMatchObject([{ model, promptTokens: 12, completionTokens: 3 }]);
+      expect(Object.hasOwn(usage.days[0].models, model)).toBe(true);
+      expect(usage.days[0].models[model]).toEqual({ tin: 12, tout: 3 });
+      const transported = structuredClone(usage);
+      expect(Object.hasOwn(transported.days[0].models, model)).toBe(true);
+      expect(transported.days[0].models[model]).toEqual({ tin: 12, tout: 3 });
+      expect(Object.getOwnPropertyDescriptors(Object.prototype)).toEqual(prototype);
+      expect(Object.getOwnPropertyDescriptors(Object)).toEqual(ctor);
+    } finally {
+      for (const key of ['tin', 'tout']) {
+        if (!Object.hasOwn(prototype, key)) delete Object.prototype[key];
+        if (!Object.hasOwn(ctor, key)) delete Object[key];
+        delete Object.prototype.toString[key];
+      }
+    }
+  });
+
+  it('删除会话后立即释放用量缓存，统计不再保留该会话', async () => {
+    const s = store();
+    write([{ role: 'user', text: 'fixture', at: Date.now() }, { role: 'turn', model: 'fixture', promptTokens: 10 }], s);
+    await s.usageStats();
+    const file = s.fileOf('a-1', 'ssh', 'ais-test');
+    expect(s.usageCache.has(file)).toBe(true);
+    s.remove('a-1', 'ssh', 'ais-test');
+    expect(s.usageCache.has(file)).toBe(false);
+    expect((await s.usageStats()).sessions).toBe(0);
+  });
+
+  it('用量统计复用未变化的记录摘要，覆盖保存后更新', async () => {
+    const s = store();
+    const file = s.fileOf('a-1', 'ssh', 'ais-test');
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const statSync = fs.statSync;
+    const stat = fs.promises.stat;
+    vi.spyOn(fs, 'statSync').mockImplementation((target, options) => {
+      const result = statSync(target, options);
+      if (target === file && !options?.bigint) Object.assign(result, { mtimeMs: 1, ctimeMs: 1 });
+      return result;
+    });
+    vi.spyOn(fs.promises, 'stat').mockImplementation(async (target, options) => {
+      const result = await stat(target, options);
+      if (target === file && !options?.bigint) Object.assign(result, { mtimeMs: 1, ctimeMs: 1 });
+      return result;
+    });
+    const messages = (promptTokens) => [
+      { role: 'user', text: 'fixture', at: Date.now() },
+      { role: 'turn', ms: 100, model: 'fixture-model', promptTokens, completionTokens: 7 },
+    ];
+    write(messages(10), s);
+    const read = vi.spyOn(s, '_readFileAsync');
+    await expect(s.usageStats()).resolves.toMatchObject({ models: [{ promptTokens: 10 }] });
+    expect(read).toHaveBeenCalledOnce();
+    await expect(s.usageStats()).resolves.toMatchObject({ models: [{ promptTokens: 10 }] });
+    expect(read).toHaveBeenCalledOnce();
+    write(messages(25), s);
+    await expect(s.usageStats()).resolves.toMatchObject({ models: [{ promptTokens: 25 }] });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('损坏的 Pi 分支不影响读取聊天记录', () => {
+    const s = store();
+    write([{ role: 'user', text: 'recover this history' }], s);
+    const file = s.fileOf('a-1', 'ssh', 'ais-test');
+    const damaged = JSON.parse(fs.readFileSync(file, 'utf8'));
+    damaged.context = { window: 64000, used: 200, pi: [
+      { type: 'session', id: 'fixture', version: 3 },
+      { type: 'message', id: 'u1', parentId: 'missing', message: { role: 'user', content: 'broken context' } },
+    ] };
+    fs.writeFileSync(file, JSON.stringify(damaged));
+    expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
+      context: null, messages: [{ role: 'user', text: 'recover this history' }],
+    });
   });
 
   it('结构化证据、流程检查点与后台任务一起恢复，且证据会脱敏', () => {
@@ -156,7 +239,7 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
       title: '新名字', messages: [{ role: 'user', text: '你好' }, { role: 'ai', text: '在的' }], permission: 'auto',
     });
     expect(s.read('a-1', 'ssh', 'ais-test')).toMatchObject({
-      permission: 'auto', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
+      pinned: true, permission: 'auto', modelRef: { serviceId: 'svc-b', modelId: 'm-2' },
     });
 
     // 脏值按白名单丢弃

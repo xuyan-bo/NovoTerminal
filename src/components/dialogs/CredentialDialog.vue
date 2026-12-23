@@ -258,8 +258,8 @@ import {
   updateCredential,
   deleteCredential,
   reorderCredential,
-} from '../../store';
-import { t } from '../../i18n';
+} from '@/src/store';
+import { t } from '@/src/i18n';
 
 const TWO = (n) => String(n).padStart(2, '0');
 
@@ -386,6 +386,7 @@ export default {
   },
   created() {
     this._revealSeq = 0;
+    this._keyPickSeq = 0;
     this._dragRow = null;
   },
   methods: {
@@ -453,12 +454,16 @@ export default {
     /** 主进程挑文件并读内容，取消时回 null；私钥内容仍可手改，所以填完再校验一次清掉旧报错。 */
     async pickKeyFile() {
       if (this.readonly) return;
+      const form = this.form;
+      const seq = ++this._keyPickSeq;
+      const current = () => this.formOpen && !this.readonly && this.form === form && this._keyPickSeq === seq;
       try {
         const picked = unwrap(await api.browseCredentialKey());
-        if (!picked) return;
-        this.form.privateKey = picked.content;
+        if (!picked || !current()) return;
+        form.privateKey = picked.content;
         if (this.$refs.form) this.$refs.form.validateField('privateKey', () => {});
       } catch (e) {
+        if (!current()) return;
         const code = e.code === 'KEY_TOO_LARGE' ? 'cred.keyTooLarge' : e.code === 'NOT_PRIVATE_KEY' ? 'cred.keyInvalid' : '';
         this.$message.error(code ? t(code) : e.message || t('cred.keyInvalid'));
       }
@@ -527,25 +532,24 @@ export default {
         ? { ...base, privateKey: this.form.privateKey, passphrase: this.form.passphrase }
         : { ...base, pass: this.form.pass };
     },
-    save() {
-      this.$refs.form.validate(async (valid) => {
-        if (!valid) return;
-        this.saving = true;
-        try {
-          if (this.editId) {
-            await updateCredential(this.editId, this.payload());
-            this.$message.success(t('msg.credentialUpdated'));
-          } else {
-            await createCredential(this.payload());
-            this.$message.success(t('msg.credentialCreated'));
-          }
-          this.formOpen = false;
-        } catch (e) {
-          this.$message.error(connectionErrorMessage(e));
-        } finally {
-          this.saving = false;
-        }
-      });
+    async save() {
+      if (!this.formOpen || this.readonly || this.saving) return;
+      const { editId, form } = this;
+      const current = () => this.formOpen && this.form === form && this.editId === editId;
+      this.saving = true;
+      try {
+        const valid = await this.$refs.form.validate().catch(() => false);
+        if (!valid || !current()) return;
+        const payload = this.payload();
+        if (editId) await updateCredential(editId, payload);
+        else await createCredential(payload);
+        this.$message.success(t(editId ? 'msg.credentialUpdated' : 'msg.credentialCreated'));
+        if (current()) this.formOpen = false;
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.saving = false;
+      }
     },
     async confirmRemove(row) {
       this.confirmId = null;

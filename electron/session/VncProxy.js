@@ -1,9 +1,10 @@
 const net = require('net');
 const http = require('http');
-const { WebSocketServer, WebSocket } = require('ws');
+const { WebSocketServer, createWebSocketStream } = require('ws');
 
 // 主机黑洞（防火墙 DROP）时 TCP 连接不会失败也不会成，页签会永远停在「连接中」
 const VNC_CONNECT_TIMEOUT_MS = 15000;
+const VNC_HANDSHAKE_TIMEOUT_MS = 15000;
 
 /**
  * Lightweight WebSocket-to-TCP proxy for VNC (RFB) sessions.
@@ -25,6 +26,8 @@ class VncProxy {
     this._wsPort = 0;
     this._tcpSock = null;
     this._wsClient = null;
+    this._relay = null;
+    this._handshakeTimer = null;
     this._closed = false;
   }
 
@@ -61,7 +64,12 @@ class VncProxy {
     this.onState('connecting');
 
     const tcp = net.createConnection({ host: this.host, port: this.port }, () => {
+      if (this._closed) return;
       tcp.setTimeout(0);
+      this._handshakeTimer = setTimeout(() => {
+        this.onState('error', { message: 'VNC handshake timed out', code: 'VNC_TIMEOUT' });
+        cleanup('rfb-timeout');
+      }, VNC_HANDSHAKE_TIMEOUT_MS);
       this.onState('ready');
     });
     // 立刻登记引用：TCP 还没连上时 stop() 也要能销毁它，否则该远端连接会永久泄漏
@@ -70,25 +78,11 @@ class VncProxy {
     tcp.setNoDelay(true);
     ws._socket.setNoDelay(true);
 
-    tcp.on('data', (chunk) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(chunk);
-      }
-    });
-
-    ws.on('message', (data) => {
-      if (tcp.writable) {
-        tcp.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
-      }
-    });
-
+    const relay = createWebSocketStream(ws);
+    this._relay = relay;
     const cleanup = (origin) => {
       if (this._closed) return;
-      this._closed = true;
-      try { tcp.destroy(); } catch (_) {}
-      try { ws.close(); } catch (_) {}
-      this._tcpSock = null;
-      this._wsClient = null;
+      this.stop();
       this.onEnd(origin);
     };
 
@@ -99,6 +93,7 @@ class VncProxy {
     });
 
     tcp.on('error', (err) => {
+      if (this._closed) return;
       this.onState('error', { message: err.message || 'TCP error', code: err.code });
       cleanup('tcp-error');
     });
@@ -107,6 +102,9 @@ class VncProxy {
 
     ws.on('error', () => cleanup('ws-error'));
     ws.on('close', () => cleanup('ws-close'));
+    relay.on('error', () => cleanup('ws-error'));
+    relay.pipe(tcp, { end: false });
+    tcp.pipe(relay, { end: false });
   }
 
   _fail(err) {
@@ -117,9 +115,22 @@ class VncProxy {
     this.onEnd('proxy-error');
   }
 
+  completeHandshake() {
+    clearTimeout(this._handshakeTimer);
+    this._handshakeTimer = null;
+  }
+
   stop() {
     if (this._closed && !this._server) return;
     this._closed = true;
+    this.completeHandshake();
+    const relay = this._relay;
+    this._relay = null;
+    if (relay) {
+      relay.unpipe();
+      this._tcpSock?.unpipe(relay);
+      relay.destroy();
+    }
     try {
       if (this._wsClient) this._wsClient.close();
     } catch (_) {}

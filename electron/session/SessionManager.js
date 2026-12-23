@@ -1,8 +1,8 @@
 const fs = require('fs');
-const { RdpWindowsMstscAdapter } = require('./adapters/RdpWindowsMstscAdapter');
-const { RdpXfreerdpAdapter } = require('./adapters/RdpXfreerdpAdapter');
-const { RdpWfreerdpAdapter } = require('./adapters/RdpWfreerdpAdapter');
-const { tcpProbe, testSsh, testSftp, testVnc, testRdp } = require('./testers');
+const { RdpWindowsMstscAdapter } = require('@/electron/session/adapters/RdpWindowsMstscAdapter');
+const { RdpXfreerdpAdapter } = require('@/electron/session/adapters/RdpXfreerdpAdapter');
+const { RdpWfreerdpAdapter } = require('@/electron/session/adapters/RdpWfreerdpAdapter');
+const { tcpProbe, testSsh, testSftp, testVnc, testRdp } = require('@/electron/session/testers');
 
 /** 注册表只接受自有属性：'constructor' 这类原型链键不能当成适配器返回。 */
 function own(map, key) {
@@ -144,12 +144,14 @@ class SessionManager {
       });
     }
     if (protocol === 'vnc') {
-      return testVnc({ host, port, password: auth.password || '', lang });
+      return testVnc({ host, port, password: auth.password || '', lang, log: this.log });
     }
     if (protocol === 'rdp') {
-      return testRdp({ host, port, lang });
+      return testRdp({ host, port, lang, log: this.log });
     }
-    return tcpProbe(host, port);
+    if (protocol === 'telnet') return tcpProbe(host, Number(port) || 23);
+    this.log?.warn('session', 'connection test rejected: unknown protocol', { protocol, host, port });
+    return { ok: false, code: 'UNKNOWN_PROTOCOL' };
   }
 
   async connect(req) {

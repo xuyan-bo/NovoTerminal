@@ -1,12 +1,19 @@
 import { createApp } from 'vue';
-import ElementPlus from 'element-plus';
+import {
+  ElButton, ElCascader, ElCheckbox, ElCheckboxGroup, ElColorPicker, ElConfigProvider,
+  ElDialog, ElDivider, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElForm,
+  ElFormItem, ElIcon, ElImage, ElInput, ElInputNumber, ElLoading, ElMessage, ElMessageBox,
+  ElOption, ElOptionGroup, ElPagination, ElPopconfirm, ElPopover, ElProgress, ElRadio,
+  ElRadioGroup, ElScrollbar, ElSelect, ElSlider, ElSwitch, ElTable, ElTableColumn,
+  ElTag, ElTooltip, ElTree, ElUpload,
+} from 'element-plus';
 import 'element-plus/dist/index.css';
-import App from './App.vue';
-import SvgIcon from './components/common/SvgIcon.vue';
-import { ELEMENT_ICONS } from './lib/icons';
-import { refresh, store, api } from './store';
-import { t, applySettings } from './i18n';
-import './styles/main.css';
+import App from '@/src/App.vue';
+import SvgIcon from '@/src/components/common/SvgIcon.vue';
+import { ELEMENT_ICONS } from '@/src/lib/icons';
+import { refresh, store, api } from '@/src/store';
+import { t, applySettings } from '@/src/i18n';
+import '@/src/styles/main.css';
 
 /** Forward uncaught renderer errors to the main-process log sink (no-op in browser). */
 function forwardError(message, meta) {
@@ -25,7 +32,16 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 const app = createApp(App);
-app.use(ElementPlus);
+for (const component of [
+  ElButton, ElCascader, ElCheckbox, ElCheckboxGroup, ElColorPicker, ElConfigProvider,
+  ElDialog, ElDivider, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu, ElForm,
+  ElFormItem, ElIcon, ElImage, ElInput, ElInputNumber, ElOption, ElOptionGroup,
+  ElPagination, ElPopconfirm, ElPopover, ElProgress, ElRadio, ElRadioGroup, ElScrollbar,
+  ElSelect, ElSlider, ElSwitch, ElTable, ElTableColumn, ElTag, ElTooltip, ElTree, ElUpload,
+]) {
+  app.component(component.name, component);
+}
+app.use(ElLoading).use(ElMessage).use(ElMessageBox);
 app.component('svg-icon', SvgIcon);
 // 图标按名字全局注册：模板里直接写 <el-icon><Close /></el-icon>，数据里的图标字段也按名字渲染
 for (const [name, icon] of Object.entries(ELEMENT_ICONS)) {

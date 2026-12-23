@@ -4,7 +4,53 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
-it('SSH 页签在远端 shell 建立期间换宿主后，将最新尺寸应用到 PTY', async () => {
+it('单次超大输出完整发送，但历史仅保留上限内的尾部且不截断字符', () => {
+  const TerminalOutput = require('@/electron/session/TerminalOutput');
+  const send = vi.fn();
+  const output = new TerminalOutput(send);
+  const text = 'old' + '😀' + 'x'.repeat(512 * 1024 - 1);
+  output.push(text);
+  expect(send.mock.calls[0][0].text).toBe(text);
+  expect(output.chars).toBeLessThanOrEqual(512 * 1024);
+  expect(output.replay().join('')).toBe('x'.repeat(512 * 1024 - 1));
+});
+
+it('终端积压到上限后暂停读取，只在消费确认或换宿主后恢复', () => {
+  const TerminalOutput = require('@/electron/session/TerminalOutput');
+  const send = vi.fn();
+  const flow = vi.fn();
+  const output = new TerminalOutput(send, flow);
+  const chunk = 'x'.repeat(32 * 1024);
+  for (let i = 0; i < 16; i++) output.push(chunk);
+  expect(flow.mock.calls).toEqual([[true]]);
+  output.acknowledge(output.sent + 1);
+  output.acknowledge(64 * 1024);
+  expect(flow.mock.calls).toEqual([[true]]);
+  const first = send.mock.calls.at(-1)[0].ack;
+  output.acknowledge(first);
+  expect(flow.mock.calls).toEqual([[true], [false]]);
+  for (let i = 0; i < 16; i++) output.push(chunk);
+  output.releaseOwner();
+  output.acknowledge(first);
+  expect(flow.mock.calls).toEqual([[true], [false], [true], [false]]);
+  expect(output.replay().join('')).toBe(chunk.repeat(16));
+});
+
+it('输出历史按字符限额淘汰最早分片，压缩数组后仍按原顺序回放', () => {
+  const TerminalOutput = require('@/electron/session/TerminalOutput');
+  const output = new TerminalOutput(() => {});
+  const chunks = Array.from({ length: 2400 }, (_, index) => String(index).padStart(4, '0').repeat(128));
+  try {
+    chunks.forEach((chunk) => output.push(chunk));
+    const replay = output.replay();
+    expect(replay).toHaveLength(16);
+    expect(replay.join('')).toBe(chunks.slice(-1024).join(''));
+  } finally {
+    output.clearPending();
+  }
+});
+
+it('SSH 页签交接保留最新 PTY 尺寸和合批输出顺序', async () => {
   const requested = Promise.withResolvers();
   const channel = new EventEmitter();
   channel.setWindow = vi.fn();
@@ -12,11 +58,13 @@ it('SSH 页签在远端 shell 建立期间换宿主后，将最新尺寸应用�
   const transport = new EventEmitter();
   transport.close = vi.fn();
   transport.ready = Promise.resolve({ shell: (options, x11, reply) => requested.resolve({ options, reply }) });
-  const stub = vi.spyOn(require('../../../electron/ssh/connection'), 'createSshConnection').mockReturnValue(transport);
+  const stub = vi.spyOn(require('@/electron/ssh/connection'), 'createSshConnection').mockReturnValue(transport);
   let manager;
+  const send = vi.fn();
+  vi.useFakeTimers();
   try {
-    const { SshSessionManager } = require('../../../electron/ssh/SshSessionManager');
-    manager = new SshSessionManager({});
+    const { SshSessionManager } = require('@/electron/ssh/SshSessionManager');
+    manager = new SshSessionManager({ send });
     const sessionId = 'ssh-fixture';
     const connecting = manager.connect({ requestId: sessionId, ownerId: 1, cols: 120, rows: 32 });
     const { options, reply } = await requested.promise;
@@ -30,8 +78,30 @@ it('SSH 页签在远端 shell 建立期间换宿主后，将最新尺寸应用�
     expect(channel.setWindow).toHaveBeenCalledExactlyOnceWith(24, 80, 0, 0);
     expect(manager.resize(sessionId, 80, 24)).toBe(true);
     expect(channel.setWindow).toHaveBeenCalledOnce();
+
+    send.mockClear();
+    channel.emit('data', Buffer.from('A'));
+    channel.emit('data', Buffer.from('B'));
+    expect(send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(8);
+    expect(send).toHaveBeenCalledExactlyOnceWith('ssh:data:' + sessionId, 'AB', 2);
+
+    channel.emit('data', Buffer.from('C'));
+    manager.transferOwner(sessionId, 3);
+    expect(send).toHaveBeenLastCalledWith('ssh:data:' + sessionId, 'C', 2);
+    expect(manager.tail(sessionId).chunks.join('')).toBe('ABC');
+
+    channel.emit('data', Buffer.from('D'));
+    manager.disconnect(sessionId);
+    expect(send.mock.calls.slice(-2)).toEqual([
+      ['ssh:data:' + sessionId, 'D', 3],
+      ['ssh:state', { sessionId, type: 'ended' }, 3],
+    ]);
+    await vi.runAllTimersAsync();
+    expect(send).toHaveBeenCalledTimes(4);
   } finally {
     manager?.destroyAll();
     stub.mockRestore();
+    vi.useRealTimers();
   }
 });

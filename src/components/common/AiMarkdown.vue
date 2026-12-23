@@ -1,18 +1,20 @@
 <script>
-import { h } from 'vue';
-import { api } from '../../store';
-import { t } from '../../i18n';
-import { parseMarkdown, safeHref } from '../../lib/markdown';
+import { h, markRaw } from 'vue';
+import { api } from '@/src/store';
+import { t } from '@/src/i18n';
+import { parseMarkdown, safeHref } from '@/src/lib/markdown';
+import MarkdownWorker from '@/src/lib/markdownWorker.js?worker';
 
 /** 需要按块级元素渲染的 token，其余在列表项里当行内内容处理。 */
 const BLOCK_TYPES = ['paragraph', 'heading', 'code', 'blockquote', 'table', 'hr'];
+const WORKER_THRESHOLD = 20000;
 /**
  * 流式正文每 16ms 追加一次，若每次追加都全量重解析，整段输出就是 O(n²)。
  * 按文本长度分档：短回答直接跟拍（打字机才逐字可见），长文本才拉开间隔控制开销。
  */
 function parseGap(len) {
   if (len < 6000) return 0;
-  if (len < 20000) return 32;
+  if (len < WORKER_THRESHOLD) return 32;
   return 80;
 }
 /** 复制按钮的「已复制」提示停留时长。 */
@@ -26,19 +28,22 @@ export default {
     cursor: { type: Boolean, default: false },
   },
   data() {
+    const text = this.text || '';
+    const deferred = text.length >= WORKER_THRESHOLD && typeof Worker === 'function';
     return {
-      // source 落后 text 一小拍：静态消息初始即全文，流式消息按 parseGap 追
-      source: this.text,
+      // 短消息立即显示，长文本由 Worker 解析后提交。
+      source: deferred ? '' : text,
+      workerTokens: null,
       copiedKey: null,
       parseTimer: null,
-      pendingText: null,
+      pendingText: deferred ? text : null,
       parsedAt: 0,
       copyTimer: null,
     };
   },
   computed: {
     tokens() {
-      return parseMarkdown(this.source);
+      return this.workerTokens ?? parseMarkdown(this.source);
     },
   },
   watch: {
@@ -50,9 +55,18 @@ export default {
       if (!v) this.commit();
     },
   },
+  created() {
+    this._markdownWorker = null;
+    this._parsing = null;
+    this._workerFailed = false;
+  },
+  mounted() {
+    if (this.pendingText !== null) this.commit();
+  },
   beforeUnmount() {
     if (this.parseTimer) clearTimeout(this.parseTimer);
     if (this.copyTimer) clearTimeout(this.copyTimer);
+    this.stopWorker();
   },
   render() {
     return h('div', { class: 'md' }, this.blocks(this.tokens, this.cursorNode()));
@@ -60,12 +74,16 @@ export default {
   methods: {
     schedule(v) {
       this.pendingText = v;
-      const due = this.parsedAt + parseGap(typeof v === 'string' ? v.length : 0) - Date.now();
+      this.scheduleParse();
+    },
+    scheduleParse() {
+      if (this._parsing !== null || this.pendingText === null || this.parseTimer) return;
+      const gap = this.cursor ? parseGap(this.pendingText.length) : 0;
+      const due = this.parsedAt + gap - Date.now();
       if (due <= 0) {
         this.commit();
         return;
       }
-      if (this.parseTimer) return;
       this.parseTimer = setTimeout(() => {
         this.parseTimer = null;
         this.commit();
@@ -76,10 +94,55 @@ export default {
         clearTimeout(this.parseTimer);
         this.parseTimer = null;
       }
+      if (this._parsing !== null) return;
       const v = this.pendingText;
       this.pendingText = null;
       if (typeof v !== 'string' || v === this.source) return;
-      this.source = v;
+      if (v.length < WORKER_THRESHOLD || !this.parseInWorker(v)) this.applyParsed(v);
+    },
+    parseInWorker(text) {
+      if (this._workerFailed || typeof Worker !== 'function') return false;
+      try {
+        if (!this._markdownWorker) {
+          const worker = new MarkdownWorker();
+          this._markdownWorker = worker;
+          worker.onmessage = ({ data }) => {
+            if (this._markdownWorker !== worker) return;
+            const parsed = this._parsing;
+            this._parsing = null;
+            // 编辑或切换内容时丢掉旧结果；持续追加时允许已解析前缀先显示。
+            if (this.pendingText === null || (this.cursor && this.pendingText.startsWith(parsed))) {
+              this.applyParsed(parsed, data);
+            }
+            this.scheduleParse();
+            if (!this.cursor && this._parsing === null) this.stopWorker();
+          };
+          worker.onerror = worker.onmessageerror = () => {
+            if (this._markdownWorker !== worker) return;
+            const latest = this.pendingText ?? this._parsing;
+            this._workerFailed = true;
+            this.stopWorker();
+            this.pendingText = latest;
+            this.commit();
+          };
+        }
+        this._parsing = text;
+        this._markdownWorker.postMessage(text);
+        return true;
+      } catch (_) {
+        this._workerFailed = true;
+        this.stopWorker();
+        return false;
+      }
+    },
+    stopWorker() {
+      this._markdownWorker?.terminate();
+      this._markdownWorker = null;
+      this._parsing = null;
+    },
+    applyParsed(text, tokens = null) {
+      this.source = text;
+      this.workerTokens = tokens ? markRaw(tokens) : null;
       this.parsedAt = Date.now();
     },
     cursorNode() {
@@ -142,9 +205,19 @@ export default {
     },
     async copyCode(text, key) {
       if (!api.clipboardWriteText) return;
+      let copied;
       try {
-        await api.clipboardWriteText(text);
-      } catch (err) {
+        copied = await api.clipboardWriteText(text);
+      } catch (_) {
+        copied = false;
+      }
+      if (copied !== true) {
+        if (this.copiedKey === key) {
+          clearTimeout(this.copyTimer);
+          this.copiedKey = null;
+          this.copyTimer = null;
+        }
+        this.$message?.error(t('ai.copyFailed'));
         return;
       }
       this.copiedKey = key;

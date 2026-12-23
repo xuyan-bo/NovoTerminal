@@ -12,8 +12,8 @@
       <span class="sp"></span>
       <el-button class="tb-add" size="small" :icon="Plus" @click="drawer = true">{{ $t('home.dash.add') }}</el-button>
       <span class="tb-sep"></span>
-      <el-button class="tb-cancel" size="small" :icon="Close" @click="cancelEdit">{{ $t('msg.cancel') }}</el-button>
-      <el-button size="small" type="primary" :icon="Check" @click="finishEdit">{{ $t('home.dash.editDone') }}</el-button>
+      <el-button class="tb-cancel" size="small" :icon="Close" :disabled="saving" @click="cancelEdit">{{ $t('msg.cancel') }}</el-button>
+      <el-button size="small" type="primary" :icon="Check" :loading="saving" @click="finishEdit">{{ $t('home.dash.editDone') }}</el-button>
     </div>
 
     <div ref="gridEl" class="hd-grid" :class="{ editing }" :style="gridStyle">
@@ -105,22 +105,22 @@
       :title="cfgTitle"
       :selected="cfgSelected"
       :show-interval="cfgWidget === 'monitor'"
-      :interval-sec="dashboard.monitorIntervalSec"
-      :carousel-sec="dashboard.carouselSec"
+      :interval-sec="cfgSource.monitorIntervalSec"
+      :carousel-sec="cfgSource.carouselSec"
       @save="onCfgSave"
     />
   </div>
 </template>
 
 <script>
-import { defineAsyncComponent } from 'vue';
+import { defineAsyncComponent, markRaw } from 'vue';
 import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
-import { dashboard, monitoredAssets, saveDashboard } from '../../store';
-import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
-import { DASH_WIDGETS, DASH_GROUP_ORDER } from '../../lib/dashWidgets.js';
+import { api, dashboard, monitoredAssets, saveDashboard } from '@/src/store';
+import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
+import { DASH_WIDGETS, DASH_GROUP_ORDER } from '@/src/lib/dashWidgets.js';
 import {
   DASH_COLS, appendItem, boardHeight, compact, metrics as gridMetrics, placeItem, rectOf,
-} from '../../lib/dashGrid.js';
+} from '@/src/lib/dashGrid.js';
 
 const LONG_PRESS_MS = 667;
 const RING_R = 30;
@@ -128,17 +128,17 @@ const RING_CIRCUM = 2 * Math.PI * RING_R;
 
 /** 组件实现与目录数据分开：尺寸、默认值、i18n 键都在 lib/dashWidgets.js，新增组件两边各补一处 */
 const WIDGET_COMPONENTS = {
-  monitor: defineAsyncComponent(() => import('../home/HomeMonitorWidget.vue')),
-  assets: defineAsyncComponent(() => import('../home/HomeAssetsWidget.vue')),
-  recent: defineAsyncComponent(() => import('../home/HomeRecentWidget.vue')),
-  localinfo: defineAsyncComponent(() => import('../home/HomeLocalInfoWidget.vue')),
-  aiSummary: defineAsyncComponent(() => import('../home/HomeAiUsageWidget.vue')),
-  audit: defineAsyncComponent(() => import('../home/HomeAuditWidget.vue')),
+  monitor: defineAsyncComponent(() => import('@/src/components/home/HomeMonitorWidget.vue')),
+  assets: defineAsyncComponent(() => import('@/src/components/home/HomeAssetsWidget.vue')),
+  recent: defineAsyncComponent(() => import('@/src/components/home/HomeRecentWidget.vue')),
+  localinfo: defineAsyncComponent(() => import('@/src/components/home/HomeLocalInfoWidget.vue')),
+  aiSummary: defineAsyncComponent(() => import('@/src/components/home/HomeAiUsageWidget.vue')),
+  audit: defineAsyncComponent(() => import('@/src/components/home/HomeAuditWidget.vue')),
 };
 
 // 无原型的对象：备份还原进来的布局 id 可能是 constructor 之类，取 WIDGETS[id] 不该拿到 Object 本身
 const WIDGETS = Object.assign(Object.create(null), Object.fromEntries(
-  Object.entries(DASH_WIDGETS).map(([id, def]) => [id, { ...def, comp: WIDGET_COMPONENTS[id] }])
+  Object.entries(DASH_WIDGETS).map(([id, def]) => [id, { ...def, comp: markRaw(WIDGET_COMPONENTS[id]) }])
 ));
 
 export default {
@@ -154,8 +154,10 @@ export default {
       RING_R,
       RING_CIRCUM,
       editing: false,
+      saving: false,
       /** 编辑期的布局草稿：「完成」才写回 dashboard 并落盘，「取消」直接丢弃 */
       draft: null,
+      draftConfig: null,
       drag: null,
       resize: null,
       gridWidth: 1200,
@@ -168,9 +170,6 @@ export default {
     };
   },
   computed: {
-    dashboard() {
-      return dashboard;
-    },
     hasMonitorAssets() {
       return monitoredAssets().length > 0;
     },
@@ -207,8 +206,11 @@ export default {
       const def = WIDGETS[this.cfgWidget];
       return def ? this.$t('home.w.pickTitle', { name: this.$t(def.titleKey) }) : '';
     },
+    cfgSource() {
+      return this.draftConfig || dashboard;
+    },
     cfgSelected() {
-      return (dashboard.cfg && dashboard.cfg[this.cfgWidget]) || [];
+      return this.cfgSource.cfg[this.cfgWidget] || [];
     },
   },
   created() {
@@ -291,22 +293,25 @@ export default {
     },
     enterEditing() {
       this.cancelPress();
+      if (this.saving) return;
       this.draft = dashboard.layout.map((w) => ({ ...w }));
       this.editing = true;
     },
     /** 编辑期改动只落在草稿里：完成才写回并落盘，取消直接丢掉草稿 */
     applyLayout(next) {
+      if (this.saving) return;
       if (this.editing) this.draft = next;
       else dashboard.layout = next;
     },
     async finishEdit() {
-      if (this.draft) dashboard.layout = this.draft.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
-      this.draft = null;
-      this.editing = false;
-      await this.persist();
+      if (!this.editing || this.saving) return;
+      const layout = (this.draft || dashboard.layout).map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
+      if (await this.persist({ ...dashboard, ...this.draftConfig, layout })) this.cancelEdit();
     },
     cancelEdit() {
+      if (this.saving) return;
       this.draft = null;
+      this.draftConfig = null;
       this.editing = false;
     },
     onMoveDown(event, item) {
@@ -409,7 +414,7 @@ export default {
     addWidget(id) {
       if (this.placedIds.includes(id)) return;
       this.applyLayout(appendItem(this.layout, id));
-      if (WIDGETS[id].ssh && !(dashboard.cfg[id] || []).length) {
+      if (WIDGETS[id].ssh && !(this.cfgSource.cfg[id] || []).length) {
         this.drawer = false;
         this.openCfg(id);
       }
@@ -422,17 +427,28 @@ export default {
       this.cfgVisible = true;
     },
     async onCfgSave({ ids, intervalSec, carouselSec }) {
-      if (!dashboard.cfg[this.cfgWidget]) return;
-      dashboard.cfg[this.cfgWidget] = ids;
-      if (intervalSec) dashboard.monitorIntervalSec = intervalSec;
-      if (carouselSec) dashboard.carouselSec = carouselSec;
-      await this.persist();
+      if (this.saving || !this.cfgSource.cfg[this.cfgWidget]) return;
+      const { cfg, monitorIntervalSec, carouselSec: currentCarouselSec } = this.cfgSource;
+      const config = {
+        cfg: { ...cfg, [this.cfgWidget]: ids },
+        monitorIntervalSec: intervalSec || monitorIntervalSec,
+        carouselSec: carouselSec || currentCarouselSec,
+      };
+      if (this.editing) this.draftConfig = config;
+      else await this.persist({ ...config, layout: dashboard.layout });
     },
-    async persist() {
+    async persist(config) {
+      this.saving = true;
       try {
-        await saveDashboard();
+        await saveDashboard(config);
+        Object.assign(dashboard, config);
+        return true;
       } catch (e) {
         this.$message.error(e.message);
+        api.logWrite?.({ level: 'error', source: 'home', message: 'dashboard save failed', meta: { code: e.code, message: e.message } }).catch(() => {});
+        return false;
+      } finally {
+        this.saving = false;
       }
     },
   },

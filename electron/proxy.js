@@ -12,6 +12,7 @@
  */
 
 const { isDeepStrictEqual } = require('node:util');
+const { Readable } = require('node:stream');
 
 const PROXY_MODES = ['none', 'system', 'manual'];
 /** 代理地址必须是带协议的主机[:端口]；不带协议会让 Chromium 猜错类型 */
@@ -46,15 +47,23 @@ function setProxyConfig(network) {
 }
 
 /** 启动时与保存设置后都调这一个口子；旧连接要掐掉，否则 keep-alive 会继续走老路由 */
-async function applyProxy(network, previousNetwork) {
+let appliedConfig;
+let applyTail = Promise.resolve();
+
+function applyProxy(network) {
   const config = setProxyConfig(network);
-  if (previousNetwork !== undefined && isDeepStrictEqual(config, setProxyConfig(previousNetwork))) return null;
-  const { session } = require('electron');
-  await session.defaultSession.setProxy(config);
-  try {
-    await session.defaultSession.closeAllConnections();
-  } catch (_) { /* 关闭失败不影响新连接按新配置建立 */ }
-  return { mode: config.mode };
+  const applying = applyTail.then(async () => {
+    if (isDeepStrictEqual(config, appliedConfig)) return null;
+    const { session } = require('electron');
+    await session.defaultSession.setProxy(config);
+    appliedConfig = config;
+    try {
+      await session.defaultSession.closeAllConnections();
+    } catch (_) { /* 关闭失败不影响新连接按新配置建立 */ }
+    return { mode: config.mode };
+  });
+  applyTail = applying.catch(() => {});
+  return applying;
 }
 
 let systemProxySession;
@@ -104,13 +113,50 @@ async function requestStatus(target, partSession) {
  * 主进程里的全局 fetch 是 Node 内置的 undici，不认 Chromium 的代理设置，
  * 自带 fetch 的库（openai SDK 等）必须注入这个口子，否则会绕开代理走出第三条路。
  */
+async function chromiumManualFetch(net, session, input, init) {
+  const source = new Request(input, init);
+  const payload = source.body ? Buffer.from(await source.arrayBuffer()) : undefined;
+  source.signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const request = net.request({
+      url: source.url, method: source.method, session, credentials: 'omit', redirect: 'manual',
+    });
+    const abort = () => {
+      request.abort();
+      reject(source.signal.reason);
+    };
+    source.signal.addEventListener('abort', abort, { once: true });
+    request.once('close', () => source.signal.removeEventListener('abort', abort));
+    request.once('error', reject);
+    // session.fetch() cancels manual redirects before returning headers.
+    request.once('redirect', (status, _method, target) => {
+      resolve(new Response(null, { status, headers: { location: target } }));
+      request.abort();
+    });
+    request.once('response', (response) => {
+      const headers = new Headers();
+      for (const [name, values] of Object.entries(response.headers)) {
+        for (const value of Array.isArray(values) ? values : [values]) headers.append(name, value);
+      }
+      response.once('aborted', () => response.destroy(source.signal.reason || new Error('response aborted')));
+      const noBody = source.method === 'HEAD' || [204, 205, 304].includes(response.statusCode);
+      if (noBody) response.resume();
+      resolve(new Response(noBody ? null : Readable.toWeb(response, {
+        strategy: { highWaterMark: 64 * 1024, size: (chunk) => chunk.length },
+      }), { status: response.statusCode, statusText: response.statusMessage, headers }));
+    });
+    for (const [name, value] of source.headers) request.setHeader(name, value);
+    request.end(payload);
+  });
+}
+
 function appFetch(input, init) {
-  try {
-    const { session } = require('electron');
-    if (session && session.defaultSession && typeof session.defaultSession.fetch === 'function') {
-      return session.defaultSession.fetch(input, init);
-    }
-  } catch (_) { /* 非 Electron 环境（单测/脚本）退回全局 fetch */ }
+  if (process.versions.electron && process.type === 'browser') {
+    const { net, session } = require('electron');
+    const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : undefined);
+    if (redirect === 'manual') return chromiumManualFetch(net, session.defaultSession, input, init);
+    return session.defaultSession.fetch(input, init);
+  }
   return fetch(input, init);
 }
 
@@ -118,19 +164,25 @@ function appFetch(input, init) {
  * 设置页的「测试连接」：临时 partition 上试，不改全局代理——
  * 用户还没点保存，不能让测试把正在用的网络换掉。
  */
-async function testProxy(network) {
-  const { session } = require('electron');
+let testTail = Promise.resolve();
+
+function testProxy(network) {
   const config = setProxyConfig(network);
-  const part = session.fromPartition('novo-proxy-test', { cache: false });
-  try {
-    await part.setProxy(config);
-    const status = await requestStatus(TEST_URL, part);
-    return { ok: status >= 200 && status < 400, status };
-  } finally {
+  const testing = testTail.then(async () => {
+    const { session } = require('electron');
+    const part = session.fromPartition('novo-proxy-test', { cache: false });
     try {
-      await part.closeAllConnections();
-    } catch (_) { /* 忽略 */ }
-  }
+      await part.setProxy(config);
+      const status = await requestStatus(TEST_URL, part);
+      return { ok: status >= 200 && status < 400, status };
+    } finally {
+      try {
+        await part.closeAllConnections();
+      } catch (_) { /* 忽略 */ }
+    }
+  });
+  testTail = testing.catch(() => {});
+  return testing;
 }
 
 module.exports = {

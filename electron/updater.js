@@ -23,8 +23,9 @@ const UPDATE_DIR = path.join(os.tmpdir(), 'novoterminal-update');
 
 let send = () => {};
 let logger = null;
-/** 下载好的安装器路径；非空时 install() 直接执行它 */
-let pendingInstaller = '';
+const pendingInstallers = new Map();
+const downloads = new Map();
+let selectedVersion = '';
 let installing;
 
 function mode() {
@@ -39,6 +40,10 @@ function mode() {
 function configure(options) {
   if (options && options.send) send = options.send;
   if (options && options.logger) logger = options.logger;
+}
+
+function selectVersion(version) {
+  selectedVersion = version;
 }
 
 function emit(payload) {
@@ -104,36 +109,56 @@ async function downloadFile(url, dest, expectedSize, onProgress) {
  * macOS 直接打开 dmg 交给用户拖拽；Windows / Linux 只落盘并进入「待安装」，
  * 由用户点「重启并安装」后再启动安装器，避免下载完突然退出。
  */
-async function downloadInstaller(asset) {
+async function runDownload(asset, version) {
   if (!asset || !asset.url) {
     throw Object.assign(new Error('no installer asset'), { code: 'UPDATE_UNAVAILABLE' });
+  }
+  if (!version || version !== selectedVersion) {
+    throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
   }
   await fsp.mkdir(UPDATE_DIR, { recursive: true });
   const downloadDir = await fsp.mkdtemp(path.join(UPDATE_DIR, 'release-'));
   const dest = path.join(downloadDir, path.basename(String(asset.name || 'novoterminal-installer')));
   const size = Number(asset.size);
   const expectedSize = Number.isSafeInteger(size) && size > 0 ? size : 0;
-  emit({ type: 'start', version: '', size: expectedSize });
+  emit({ type: 'start', version, size: expectedSize });
   try {
     await downloadFile(asset.url, dest, expectedSize, (percent, transferred, total) => {
-      emit({ type: 'progress', percent, transferred, total, bytesPerSecond: 0 });
+      emit({ type: 'progress', version, percent, transferred, total, bytesPerSecond: 0 });
     });
+    if (version !== selectedVersion) {
+      throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
+    }
+    if (process.platform === 'darwin') {
+      const openError = await shell.openPath(dest);
+      if (openError) throw new Error(openError);
+    }
   } catch (error) {
     logger && logger.error('update', 'installer download failed', { code: error.code, message: error.message });
     await fsp.rm(downloadDir, { recursive: true, force: true }).catch(() => {});
     throw error;
   }
-  logger && logger.info('update', 'installer downloaded', { file: dest, source: asset.url });
+  logger && logger.info('update', 'installer downloaded', { version, file: dest, source: asset.url });
 
   if (process.platform === 'darwin') {
-    const openError = await shell.openPath(dest);
-    if (openError) throw new Error(openError);
-    emit({ type: 'dmg-ready', file: dest });
-    return { file: dest };
+    emit({ type: 'dmg-ready', version, file: dest });
+    return { file: dest, version, state: 'dmg-ready' };
   }
-  pendingInstaller = dest;
-  emit({ type: 'downloaded', version: '' });
-  return { file: dest };
+  pendingInstallers.set(version, dest);
+  emit({ type: 'downloaded', version });
+  return { file: dest, version, state: 'downloaded' };
+}
+
+function downloadInstaller(asset, version) {
+  if (version !== selectedVersion) {
+    return Promise.reject(Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' }));
+  }
+  let download = downloads.get(version);
+  if (!download) {
+    download = runDownload(asset, version).finally(() => downloads.delete(version));
+    downloads.set(version, download);
+  }
+  return download;
 }
 
 async function startInstaller(command, args, file) {
@@ -155,15 +180,15 @@ async function startInstaller(command, args, file) {
 }
 
 /** Windows：启动 NSIS 安装器后退出；Linux：等本进程退出后再替换 AppImage 并重启 */
-async function runInstall() {
-  if (mode() === 'manual') {
+async function runInstall(version) {
+  if (mode() !== 'auto') {
     throw Object.assign(new Error('install not supported in this build'), { code: 'UPDATE_UNAVAILABLE' });
   }
-  const file = pendingInstaller;
-  if (!file || !fs.existsSync(file)) {
-    throw Object.assign(new Error('installer missing'), { code: 'UPDATE_UNAVAILABLE' });
+  const file = pendingInstallers.get(version);
+  if (version !== selectedVersion || !file || !fs.existsSync(file)) {
+    throw Object.assign(new Error('No installer downloaded for this version'), { code: 'UPDATE_VERSION_CHANGED' });
   }
-  logger && logger.info('update', 'running installer', { file });
+  logger && logger.info('update', 'running installer', { version, file });
   if (process.platform === 'win32') {
     await startInstaller(file, [], file);
     return { file };
@@ -177,24 +202,41 @@ async function runInstall() {
   // 路径通过位置参数传入，避免拼接引号。
   const staged = `${target}.new`;
   try {
-    // 安装包有上百 MB，异步复制避免复制期间卡住主进程
-    await fsp.copyFile(file, staged);
-    await fsp.chmod(staged, 0o755);
-  } catch (e) {
-    throw Object.assign(new Error('cannot write next to the AppImage: ' + e.message), { code: 'UPDATE_NO_PERMISSION' });
+    try {
+      // 安装包有上百 MB，异步复制避免复制期间卡住主进程
+      await fsp.copyFile(file, staged);
+      await fsp.chmod(staged, 0o755);
+    } catch (e) {
+      throw Object.assign(new Error('cannot write next to the AppImage: ' + e.message), { code: 'UPDATE_NO_PERMISSION' });
+    }
+    if (version !== selectedVersion) {
+      throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
+    }
+    // 替换失败时也要把旧版拉起来，不能把用户晾在"应用已退出"的状态
+    const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; if mv -f "$3" "$2"; then chmod +x "$2"; else rm -f "$3"; fi; nohup "$2" >/dev/null 2>&1 &';
+    await startInstaller('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], file);
+  } catch (error) {
+    logger?.warn('update', 'installer staging aborted', { version, code: error.code });
+    await fsp.rm(staged, { force: true }).catch((cleanupError) => {
+      logger?.warn('update', 'installer staging cleanup failed', { version, code: cleanupError.code });
+    });
+    throw error;
   }
-  // 替换失败时也要把旧版拉起来，不能把用户晾在"应用已退出"的状态
-  const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; if mv -f "$3" "$2"; then chmod +x "$2"; else rm -f "$3"; fi; nohup "$2" >/dev/null 2>&1 &';
-  await startInstaller('/bin/sh', ['-c', script, 'sh', String(process.pid), target, staged], file);
   return { file: target };
 }
 
-function install() {
-  installing ??= runInstall().catch((error) => {
-    installing = undefined;
-    throw error;
-  });
-  return installing;
+function install(version) {
+  if (installing && installing.version !== version) {
+    return Promise.reject(Object.assign(new Error('Another version is being installed'), { code: 'UPDATE_UNAVAILABLE' }));
+  }
+  installing ??= {
+    version,
+    promise: runInstall(version).catch((error) => {
+      installing = undefined;
+      throw error;
+    }),
+  };
+  return installing.promise;
 }
 
 /** 清理上次残留的安装包，避免临时目录堆积；启动时调用一次即可 */
@@ -209,6 +251,7 @@ async function cleanStaleInstaller() {
 module.exports = {
   mode,
   configure,
+  selectVersion,
   pickInstallerAsset,
   downloadInstaller,
   cleanStaleInstaller,

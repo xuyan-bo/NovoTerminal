@@ -1,7 +1,7 @@
 import { reactive } from 'vue';
-import { api, unwrap, connectionErrorMessage } from '../../store';
-import { t } from '../../i18n';
-import { formatSize, parentLocal, parentRemote, isTaskFinished, transferErrorText } from './utils';
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { formatSize, parentLocal, parentRemote, isTaskFinished, transferErrorText } from '@/src/components/sftp/utils';
 
 /** Folder totals are only worth recomputing a few times per second, not per progress event. */
 const RECALC_THROTTLE_MS = 400;
@@ -78,7 +78,7 @@ export default {
   queueProgress(s, p) {
     if (!s || !s.alive || !p || !p.taskId) return;
     if (this.isTaskFinished(p)) {
-      this.flushProgress(s);
+      s.progressBuffer.delete(p.taskId);
       this.mergeTask(s, p);
       return;
     }
@@ -112,6 +112,8 @@ export default {
       canceled: false,
       paused: false,
       dirs: new Map(),
+      dirtyDirs: new Set(),
+      pendingXfers: new Set(),
     });
     this.dirWait(this.folderState(s, root.taskId), root);
     s.tasks = [root, ...s.tasks];
@@ -120,6 +122,9 @@ export default {
     const state = s.folderStates.get(rootId);
     if (!state) return;
     state.canceled = true;
+    state.submitPump?.();
+    state.pendingXfers?.clear();
+    s.recalcPending.delete(state.root);
     state.dirs.forEach((entry) => {
       if (!entry.done) {
         entry.done = true;
@@ -128,7 +133,9 @@ export default {
     });
     state.dirs.clear();
     const drop = (row) => {
-      s.rowByKey.delete(this.childKey(row));
+      row.resumeSubmission = null;
+      const key = this.childKey(row);
+      if (s.rowByKey.get(key) === row) s.rowByKey.delete(key);
       if (row.xferId) s.rowByXferId.delete(row.xferId);
       (row.children || []).forEach(drop);
     };
@@ -144,7 +151,7 @@ export default {
       const promise = new Promise((r) => {
         resolve = r;
       });
-      entry = { promise, resolve, done: false };
+      entry = { promise, resolve, done: false, row };
       state.dirs.set(row.taskId, entry);
     }
     return entry;
@@ -154,6 +161,7 @@ export default {
     if (entry && !entry.done) {
       entry.done = true;
       entry.resolve((row.children || []).slice());
+      this.scheduleRecalc(s, row);
     }
   },
   /** Progress events carry the main-process id, row keys stay stable. */
@@ -161,6 +169,12 @@ export default {
     if (!row || !xferId) return;
     row.xferId = xferId;
     s.rowByXferId.set(xferId, row);
+    const state = this.folderState(s, row.rootId);
+    if (state) (state.pendingXfers ||= new Set()).add(xferId);
+  },
+  releaseFolderTransfer(s, row) {
+    const state = this.folderState(s, row.rootId);
+    if (state?.pendingXfers?.delete(row.xferId)) state.submitPump?.();
   },
   finishFolderScan(s, root) {
     const state = this.folderState(s, root && root.taskId);
@@ -215,11 +229,23 @@ export default {
       return row;
     });
     parentRow.children = rows;
+    this.scheduleRecalc(s, parentRow);
     return rows;
   },
   /** Coalesce tree recomputation; a folder scan can produce thousands of updates per second. */
-  scheduleRecalc(s, root) {
-    if (!root) return;
+  scheduleRecalc(s, row) {
+    if (!row) return;
+    const state = this.folderState(s, row.rootId || row.taskId);
+    const root = state?.root || row;
+    if (state) {
+      state.dirtyDirs ||= new Set();
+      let current = row.isFolder || row.isDir ? row : state.dirs.get(row.parentId)?.row;
+      while (current) {
+        state.dirtyDirs.add(current.taskId);
+        current = state.dirs.get(current.parentId)?.row;
+      }
+      state.dirtyDirs.add(root.taskId);
+    }
     s.recalcPending.add(root);
     if (s.recalcTimer) return;
     s.recalcTimer = setTimeout(() => {
@@ -227,7 +253,7 @@ export default {
       if (!s.alive) return;
       const roots = Array.from(s.recalcPending);
       s.recalcPending.clear();
-      roots.forEach((r) => this.recalcTree(s, r));
+      roots.forEach((r) => this.recalcTree(s, r, true));
     }, RECALC_THROTTLE_MS);
   },
   recalcFolder(parent, scanDone, paused) {
@@ -238,6 +264,7 @@ export default {
     let hasRun = false;
     let anyErr = !!parent.error;
     let anyPause = false;
+    let anyQueued = false;
     let anyCancel = false;
     let doneCount = 0;
     let fileCount = 0;
@@ -254,6 +281,7 @@ export default {
         if (agg.hasRun) hasRun = true;
         if (agg.anyErr) anyErr = true;
         if (agg.anyPause) anyPause = true;
+        if (agg.anyQueued) anyQueued = true;
         if (agg.anyCancel) anyCancel = true;
         if (!agg.settled) settledChildren = false;
       } else {
@@ -263,6 +291,7 @@ export default {
           childSpeed += Number(c.speed) || 0;
         } else if (c.status === 'error') anyErr = true;
         else if (c.status === 'paused') anyPause = true;
+        else if (c.status === 'queued') anyQueued = true;
         else if (c.status === 'canceled') anyCancel = true;
         if (c.status === 'done') doneCount += 1;
         if (!(c.status === 'done' || c.status === 'error' || c.status === 'canceled')) settledChildren = false;
@@ -291,30 +320,29 @@ export default {
     parent.percent = size > 0 ? Math.min(100, Math.round((transferred / size) * 100)) : complete && !anyErr ? 100 : 0;
     parent.sizeText = formatSize(size);
     parent.speedText = speed > 0 ? `${formatSize(speed)}/s` : '—';
-    parent._agg = { speed, hasRun, anyErr, anyPause, anyCancel, settled };
+    parent._agg = { speed, hasRun, anyErr, anyPause, anyQueued, anyCancel, settled };
     // 全部取消不能伪装成完成，否则会触发「原地刷新」并显示成 100%
     if (complete) parent.status = anyErr ? 'error' : anyCancel ? 'canceled' : 'done';
-    else if ((anyPause || paused) && !hasRun) parent.status = 'paused';
+    else if (paused || (scanDone && anyPause && !hasRun && !anyQueued)) parent.status = 'paused';
     else parent.status = 'running';
     return parent;
   },
   /** Recalculate every folder node of a task tree, deepest first. */
-  recalcTree(s, root) {
+  recalcTree(s, root, dirtyOnly = false) {
     const state = this.folderState(s, root && root.taskId);
-    if (state && state.canceled) return root;
-    const scanDone = state ? state.done : true;
-    const paused = !!(state && state.paused);
+    if (!state || state.canceled) return root;
+    const { done: scanDone, paused, dirs } = state;
     const visit = (row, isRoot) => {
       (row.children || []).forEach((c) => {
-        if (c && (c.isDir || c.isFolder)) visit(c, false);
+        if (c && (c.isDir || c.isFolder) && (!dirtyOnly || state.dirtyDirs?.has(c.taskId))) visit(c, false);
       });
       if (row.isFolder || row.isDir) {
-        const dirs = state?.dirs;
         const scanned = isRoot ? scanDone : !dirs || !!row.error || dirs.get(row.taskId)?.done === true;
         this.recalcFolder(row, scanned, isRoot && paused);
       }
     };
     if (root) visit(root, true);
+    state.dirtyDirs?.clear();
     // 整棵文件夹树跑完后按当前显示的目录原地刷新一次：不跳转，也不逐个文件刷新
     if (root && root.isFolder && root.status === 'done' && !root.panelRefreshed) {
       root.panelRefreshed = true;
@@ -345,6 +373,7 @@ export default {
   dropChildRow(s, row) {
     if (!s || !row) return;
     row.dropped = true;
+    row.resumeSubmission = null;
     const state = this.folderState(s, row.rootId);
     if (!state) return;
     const remove = (r) => {
@@ -358,20 +387,14 @@ export default {
     };
     remove(state.root);
     if (row.xferId) this.ignoreXfer(s, [row.xferId]);
-    s.rowByKey.delete(this.childKey(row));
+    const key = this.childKey(row);
+    if (s.rowByKey.get(key) === row) s.rowByKey.delete(key);
     if (row.xferId) s.rowByXferId.delete(row.xferId);
-    this.scheduleRecalc(s, state.root);
+    this.releaseFolderTransfer(s, row);
+    this.scheduleRecalc(s, row);
   },
   childKey(row) {
-    return `${(row && row.sourcePath) || ''}|${(row && row.targetPath) || ''}`;
-  },
-  /** Progress events carry the main-process id; folder rows are keyed by their stable row id. */
-  findFolderRow(s, p) {
-    if (!p) return null;
-    const byXfer = p.taskId ? s.rowByXferId.get(p.taskId) : null;
-    if (byXfer) return byXfer;
-    const key = this.childKey(p);
-    return key === '|' ? null : s.rowByKey.get(key) || null;
+    return JSON.stringify([row.sourcePath || '', row.targetPath || '']);
   },
   mergeTask(s, p) {
     if (!s || !s.alive || !p || !p.taskId) return;
@@ -379,8 +402,9 @@ export default {
     if (this.isIgnoredEvent(s, p)) return;
     // 主进程事件负载没有 xferId 字段，它的 taskId 才是传输 id；行对象自带 xferId，taskId 是渲染端 row-key
     const fromEvent = !Object.prototype.hasOwnProperty.call(p, 'xferId');
-    const row = this.findFolderRow(s, p);
+    const row = s.rowByXferId.get(p.xferId || p.taskId);
     if (row) {
+      if (this.isTaskFinished(row)) return;
       // In-place update keeps the row identity the table cells already depend on.
       this.assignRow(row, Object.assign({}, p, {
         taskId: row.taskId,
@@ -389,8 +413,8 @@ export default {
         xferId: fromEvent ? p.taskId : row.xferId,
       }));
       if (fromEvent) s.rowByXferId.set(p.taskId, row);
-      const state = this.folderState(s, row.rootId);
-      this.scheduleRecalc(s, state ? state.root : row);
+      if (this.isTaskFinished(row)) this.releaseFolderTransfer(s, row);
+      this.scheduleRecalc(s, row);
       return;
     }
     // 独立文件任务：用 id→行 映射 O(1) 命中后就地更新，不再 findIndex + splice 重建 s.tasks
@@ -408,6 +432,7 @@ export default {
       s.pendingAdd.push(standalone);
       this.scheduleStandaloneAdd(s);
     } else {
+      if (this.isTaskFinished(standalone)) return;
       this.assignRow(standalone, Object.assign({}, p, { xferId: fromEvent ? p.taskId : standalone.xferId }));
     }
     if (standalone.status === 'error' && !standalone._errorNoted) {
@@ -480,8 +505,8 @@ export default {
       if (s === this.s && dir === this.localPath) side = 'local';
     }
     if (!side) return;
-    if (!s.refreshDirs) s.refreshDirs = { remote: false, local: false };
-    s.refreshDirs[side] = true;
+    if (!s.refreshDirs) s.refreshDirs = {};
+    s.refreshDirs[side] = { dir, connId: s.connId };
     if (s.refreshTimer) return;
     s.refreshStartedAt = s.refreshStartedAt || Date.now();
     const tick = () => {
@@ -497,10 +522,14 @@ export default {
       }
       s.refreshStartedAt = 0;
       const want = s.refreshDirs;
-      s.refreshDirs = { remote: false, local: false };
+      s.refreshDirs = null;
       // 用户正在手动导航时跳过这一批后台刷新，避免和双击抢同一个 remoteLoading 闸门
-      if (want.remote && !s.remoteLoading) this.goRemote(s, s.remotePath);
-      if (want.local && !this.localLoading) this.goLocal(this.localPath);
+      if (want.remote && want.remote.connId === s.connId && want.remote.dir === s.remotePath && !s.remoteLoading) {
+        this.goRemote(s, want.remote.dir);
+      }
+      if (want.local && s === this.s && want.local.dir === this.localPath && !this.localLoading) {
+        this.goLocal(want.local.dir);
+      }
     };
     s.refreshTimer = setTimeout(tick, REFRESH_AFTER_DONE_MS);
   },
@@ -525,25 +554,9 @@ export default {
       const list = unwrap(await api.sftpTasks(connId));
       if (!s.alive || s.connId !== connId) return;
       if (!Array.isArray(list)) return;
-      const map = {};
-      const keyMap = {};
-      list.forEach((x) => {
-        if (!x || !x.taskId) return;
-        map[x.taskId] = x;
-        keyMap[this.childKey(x)] = x;
-      });
-      // Folder trees are scanned incrementally: patch known rows instead of rebuilding them.
-      s.folderStates.forEach((state) => {
-        this.folderFiles(state.root).forEach((c) => {
-          const m = (c.xferId && map[c.xferId]) || keyMap[this.childKey(c)];
-          if (!m) return;
-          this.assignRow(c, Object.assign({}, m, { taskId: c.taskId, isDir: c.isDir, isFolder: false, xferId: m.taskId }));
-          if (m.taskId) s.rowByXferId.set(m.taskId, c);
-        });
-        this.scheduleRecalc(s, state.root);
-      });
-      const childIds = new Set(s.rowByXferId.keys());
-      const childKeys = new Set(s.rowByKey.keys());
+      for (const task of list) {
+        if (task && s.rowByXferId.has(task.taskId)) this.mergeTask(s, task);
+      }
       const next = [];
       const dropped = [];
       s.tasks.forEach((row) => {
@@ -555,7 +568,7 @@ export default {
           else dropped.push(row);
           return;
         }
-        if (childIds.has(row.taskId) || childKeys.has(this.childKey(row))) return;
+        if (s.rowByXferId.has(row.taskId)) return;
         if (row.status === 'done') return;
         next.push(row);
       });
@@ -593,16 +606,19 @@ export default {
    */
   markTasksCanceled(s) {
     if (!s) return;
-    const rows = s.tasks.slice();
+    this.flushProgress(s);
+    const rows = new Set([...s.tasks, ...s.standaloneById.values()]);
     s.folderStates.forEach((state) => {
       // 先给扫描与重算发收口信号：否则排队中的 recalc 会把刚判成取消的行改回「传输中」
       state.canceled = true;
       state.paused = false;
-      rows.push(state.root);
-      this.folderFiles(state.root).forEach((c) => rows.push(c));
+      state.submitPump?.();
+      rows.add(state.root);
+      this.folderFiles(state.root).forEach((c) => rows.add(c));
     });
     rows.forEach((row) => {
       if (!row || this.isTaskFinished(row)) return;
+      row.resumeSubmission = null;
       row.status = 'canceled';
       row.speedText = '—';
     });
@@ -611,33 +627,36 @@ export default {
     if (this.isTaskFinished(task)) return;
     const s = this.sessionOf(task);
     if (!s) return;
-    const pause = task.status !== 'paused';
+    const folder = task.isFolder ? this.folderState(s, task.taskId) : null;
+    if (folder?.changingPause) return;
+    const pause = folder ? !folder.paused : task.status !== 'paused';
     try {
-      if (task.isFolder) {
-        const state = this.folderState(s, task.taskId);
-        if (state) state.paused = pause;
-        const rows = this.folderFiles(task).filter((c) => c.xferId && !this.isTaskFinished(c));
-        const ids = rows.map((c) => c.xferId);
+      if (folder) {
+        folder.changingPause = true;
+        // 暂停时立即关扫描闸门，恢复时等待主进程处理完已提交的任务。
+        if (pause) folder.paused = true;
+        const ids = this.folderFiles(task).filter((c) => c.xferId && !this.isTaskFinished(c)).map((c) => c.xferId);
         if (ids.length) {
           if (api.sftpPauseBatch) unwrap(await api.sftpPauseBatch(ids, pause));
-          else for (const id of ids) { try { unwrap(await api.sftpPause(id, pause)); } catch (_) {} }
-          rows.forEach((c) => {
-            // Resumed children wait for a transfer slot; the running transition arrives as an event
-            c.status = pause ? 'paused' : 'queued';
-          });
+          else for (const id of ids) unwrap(await api.sftpPause(id, pause));
         }
-        task.status = pause ? 'paused' : 'running';
+        if (folder.canceled || !s.alive) return;
+        folder.paused = pause;
+        this.flushProgress(s);
         this.recalcTree(s, task);
         this.syncTasks(s);
         return;
       }
       const state = task.rootId ? this.folderState(s, task.rootId) : null;
       if (!task.xferId && state) {
-        // Not submitted yet: the only meaningful pause is the folder's scan gate
-        state.paused = pause;
         task.status = pause ? 'paused' : 'queued';
         this.recalcTree(s, state.root);
-        this.syncTasks(s);
+        if (!pause && task.resumeSubmission) {
+          const resume = task.resumeSubmission;
+          task.resumeSubmission = null;
+          await resume();
+          this.scheduleRecalc(s, state.root);
+        }
         return;
       }
       const r = unwrap(await api.sftpPause(task.xferId || task.taskId, pause));
@@ -648,7 +667,16 @@ export default {
       this.mergeTask(s, { ...task, status: r.status || (pause ? 'paused' : 'running') });
       this.syncTasks(s);
     } catch (e) {
+      if (folder && !folder.canceled) {
+        folder.paused = !pause;
+        this.recalcTree(s, task);
+      }
       this.$message.error(connectionErrorMessage(e));
+    } finally {
+      if (folder) {
+        folder.changingPause = false;
+        folder.submitPump?.();
+      }
     }
   },
   async refreshListsAfterTaskRemove(s, task) {
@@ -690,6 +718,7 @@ export default {
         if (ids.length) {
           const result = unwrap(await api.sftpCancelBatch(ids));
           if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
+          if (result.cleanupFailed) this.$message.warning(t('sftp.cancelCleanupFailed', { count: result.cleanupFailed }));
         }
         await this.refreshListsAfterTaskRemove(s, task);
         this.syncTasks(s);
@@ -702,6 +731,7 @@ export default {
         this.ignoreXfer(s, [id]);
         const result = unwrap(await api.sftpCancel(id));
         if (result.finalizing) this.$message.warning(t('sftp.cancelFinalizing', { count: result.finalizing }));
+        if (result.cleanupFailed) this.$message.warning(t('sftp.cancelCleanupFailed', { count: result.cleanupFailed }));
       }
       if (task.rootId) {
         // 子行不在 s.tasks 里：还没提交给主进程的行只能靠摘出树来阻止扫描循环继续上传

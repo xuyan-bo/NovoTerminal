@@ -23,7 +23,7 @@
         label-width="76px"
         @submit.prevent="submit"
       >
-        <el-form-item :label="$t('asset.authPick')">
+        <el-form-item v-if="!active.temporary" :label="$t('asset.authPick')">
           <el-radio-group v-model="form.mode" @change="onModeChange">
             <el-radio value="inline">{{ $t('asset.mainInline') }}</el-radio>
             <el-radio value="credential">{{ $t('auth.selectCredential') }}</el-radio>
@@ -47,7 +47,7 @@
             </el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label-width="0" class="remember-row">
+        <el-form-item v-if="!active.temporary" label-width="0" class="remember-row">
           <el-tooltip :content="$t('auth.rememberTip')" placement="top">
             <el-icon class="remember-tip" aria-hidden="true"><InfoFilled /></el-icon>
           </el-tooltip>
@@ -63,8 +63,9 @@
 </template>
 
 <script>
-import { store, api } from '../../store';
-import { t } from '../../i18n';
+import { store, api } from '@/src/store';
+import { t } from '@/src/i18n';
+import { AUTH_LIMITS } from '@/src/constants';
 
 function emptyForm() {
   // 走到这个弹窗就是「没配好凭证」，所以默认落在手填；选已有凭证是次要分支
@@ -93,7 +94,9 @@ export default {
             required: true,
             validator: (rule, value, cb) => {
               if (this.form.mode === 'inline' && !String(value || '').trim()) cb(new Error(t('msg.userRequired')));
-              else cb();
+              else if (this.form.mode === 'inline' && value.length > AUTH_LIMITS.user) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.user })));
+              } else cb();
             },
             trigger: 'blur',
           },
@@ -103,7 +106,9 @@ export default {
             required: true,
             validator: (rule, value, cb) => {
               if (this.form.mode === 'inline' && !String(value || '').trim()) cb(new Error(t('msg.passRequired')));
-              else cb();
+              else if (this.form.mode === 'inline' && value.length > AUTH_LIMITS.pass) {
+                cb(new Error(t('msg.authTooLong', { n: AUTH_LIMITS.pass })));
+              } else cb();
             },
             trigger: 'blur',
           },
@@ -124,8 +129,9 @@ export default {
   created() {
     this._offRequest = api.onAuthRequest && api.onAuthRequest((req) => {
       // 已经有请求在展示时不能清掉正在输入的表单，队列靠 finish/cancel 逐条交接
-      if (!this.requests.length) this.resetForm();
+      const first = !this.requests.length;
       this.requests.push(req);
+      if (first) this.resetForm();
     });
     this._offCancel = api.onAuthCancel && api.onAuthCancel(({ requestId }) => {
       const wasActive = this.active && this.active.requestId === requestId;
@@ -142,6 +148,7 @@ export default {
   methods: {
     resetForm() {
       this.form = emptyForm();
+      this.form.user = this.active?.user || '';
       this.$nextTick(() => {
         if (this.$refs.form) this.$refs.form.clearValidate();
       });
@@ -163,8 +170,11 @@ export default {
       this.finish(null);
     },
     submit() {
+      const request = this.active;
+      const form = this.form;
+      if (!request) return;
       this.$refs.form.validate((valid) => {
-        if (!valid) return;
+        if (!valid || this.active !== request || this.form !== form) return;
         this.finish({
           mode: this.form.mode,
           credentialId: this.form.credentialId,

@@ -25,7 +25,7 @@
 </template>
 
 <script>
-import { api } from '../../store';
+import { api } from '@/src/store';
 
 export default {
   name: 'ClosePromptDialog',

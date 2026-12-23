@@ -32,16 +32,16 @@ const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
-const { exec, spawn, platformOf } = require('../ssh/exec');
-const { redactToolOutput } = require('../logs/logStore');
-const ops = require('./aiOps');
-const { searchWeb } = require('./webSearch');
+const { exec, spawn, platformOf } = require('@/electron/ssh/exec');
+const { redactToolOutput } = require('@/electron/logs/logStore');
+const ops = require('@/electron/ai/aiOps');
+const { searchWeb } = require('@/electron/ai/webSearch');
 const {
   evaluate: evaluatePermission, shellPattern, urlPattern, pathRule,
-} = require('./aiPermission');
+} = require('@/electron/ai/aiPermission');
 const {
   listDir, transfer, inspectSource, resolveTargetPath, openSftp, publishLocalFile, fmtSize, posixBase,
-} = require('./aiTransfer');
+} = require('@/electron/ai/aiTransfer');
 
 /** 日志只记命令名与长度：整条命令行常带明文口令（mysql -p…、curl -u…），不能进持久化日志。 */
 function commandBrief(text) {
@@ -2462,7 +2462,7 @@ function createTools(ctx) {
   /** 打开某台资产的 SFTP 子系统；失败时给一句能指导下一步的话，而不是裸错误码。 */
   async function sftpOf(host) {
     try {
-      const lease = await openSftp(host, signal);
+      const lease = await openSftp(host, signal, log);
       callScope.getStore().leases.push(lease);
       return { sftp: lease.sftp };
     } catch (err) {
@@ -2889,7 +2889,7 @@ function createTools(ctx) {
    * AsyncLocalStorage 上，clip() 才能把各自的完整输出存成不同文件。
    */
   function invoke(call, onStart, batch) {
-    const callId = String(call && call.id ? call.id : '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || crypto.randomUUID();
+    const callId = String(call?.eventId || call?.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || crypto.randomUUID();
     const name = String(call && call.name ? call.name : 'tool');
     const scope = {
       callId,
@@ -3110,7 +3110,7 @@ function createTools(ctx) {
     const args = call.args || {};
     const onProgress = (info) => {
       if (typeof ctx.reportProgress !== 'function') return;
-      ctx.reportProgress({ callId: call.id, name: call.name, ...info });
+      ctx.reportProgress({ ...info, callId: call.eventId || call.id, name: call.name });
     };
     if (call.name === 'verify' || call.name === 'run_checks') return checkBatch(args, call.name === 'verify', onStart);
     if (call.name === 'job_list') {

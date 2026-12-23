@@ -48,6 +48,7 @@
     <!-- Stop the native drop here so it cannot also reach the panel/root handlers. -->
     <div class="file-body" v-loading="loading">
       <div
+        ref="list"
         class="file-list"
         :data-side="side"
         @contextmenu.prevent="$emit('blank-context', $event, side)"
@@ -55,12 +56,16 @@
         @dragover.prevent="$emit('drag-over', $event, side)"
         @drop.prevent.stop="$emit('zone-drop', $event, side)"
         @mousedown="onAreaMouseDown"
+        @scroll.passive="onScroll"
       >
+        <div ref="rowMeasure" class="row-measure" aria-hidden="true"></div>
+        <div :style="{ height: items.length * rowHeight + 'px' }" aria-hidden="true"></div>
         <div
-          v-for="f in items"
-          :key="(side === 'local' ? 'l-' : 'r-') + f.name"
+          v-for="{ file: f, index } in renderedRows"
+          :key="f.name"
           class="file-row"
-          :class="{ sel: selected.indexOf(f.name) >= 0, 'drop-hi': dropHi === (side === 'local' ? 'l:' : 'r:') + f.name, parent: f.isParent }"
+          :style="{ top: index * rowHeight + 'px' }"
+          :class="{ sel: selectedNames.has(f.name), 'drop-hi': dropHi === (side === 'local' ? 'l:' : 'r:') + f.name, parent: f.isParent }"
           :data-side="side"
           :data-name="f.name"
           :data-isdir="f.isDir ? '1' : '0'"
@@ -69,15 +74,15 @@
           @click="$emit('select', side, f.name, $event)"
           @dblclick="$emit('item-dbl', f, $event)"
           @contextmenu.prevent.stop="!f.isParent && $emit('item-context', $event, side, f)"
-          @dragstart="$emit('drag-start', $event, side, f)"
-          @dragend="$emit('drag-end', $event)"
+          @dragstart="beginDrag($event, f)"
+          @dragend="endDrag($event)"
           @dragover.prevent.stop="$emit('row-over', $event, side, f)"
           @dragleave="$emit('drag-leave', $event)"
         >
           <!-- 图标按文档相对路径取 public/icons，file:// 下同样能解析。 -->
           <span class="c-name"><img class="f-ico" :src="f.isDir ? 'icons/folder.svg' : 'icons/' + fileIcon(f.name) + '.svg'" alt="" />{{ f.name }}</span>
-          <span class="c-size">{{ f.sizeText }}</span>
-          <span class="c-time">{{ f.mtime }}</span>
+          <span class="c-size" :title="f.sizeText">{{ f.sizeText }}</span>
+          <span class="c-time" :title="f.mtime">{{ f.mtime }}</span>
         </div>
       </div>
     </div>
@@ -86,7 +91,9 @@
 </template>
 
 <script>
-import { fileIcon } from './utils';
+import { fileIcon } from '@/src/components/sftp/utils';
+
+const OVERSCAN = 6;
 
 export default {
   name: 'SftpFilePanel',
@@ -114,6 +121,7 @@ export default {
   props: {
     side: { type: String, required: true },
     items: { type: Array, default: () => [] },
+    directory: { type: String, default: '' },
     pathInput: { type: String, default: '' },
     selected: { type: Array, default: () => [] },
     sort: { type: Object, default: () => ({ key: 'name', dir: 'asc' }) },
@@ -124,6 +132,10 @@ export default {
   data() {
     return {
       marquee: null,
+      rowHeight: 24,
+      listHeight: 0,
+      scrollTop: 0,
+      dragName: null,
       columns: [
         { key: 'name', cls: 'c-name', label: 'sftp.colName' },
         { key: 'size', cls: 'c-size', label: 'sftp.colSize' },
@@ -132,11 +144,37 @@ export default {
     };
   },
   computed: {
+    selectedNames() {
+      return new Set(this.selected);
+    },
+    dragRow() {
+      if (this.dragName === null) return null;
+      const index = this.items.findIndex((file) => file.name === this.dragName);
+      return index >= 0 ? { file: this.items[index], index } : null;
+    },
+    renderedRows() {
+      const first = Math.min(this.items.length, Math.max(0, Math.floor(this.scrollTop / this.rowHeight) - OVERSCAN));
+      const end = Math.ceil((this.scrollTop + this.listHeight) / this.rowHeight) + OVERSCAN;
+      const rows = this.items.slice(first, end).map((file, offset) => ({ file, index: first + offset }));
+      const dragged = this.dragRow;
+      if (dragged) {
+        // 保留原生拖放的起手节点，滚动移出可视范围后仍会收到 dragend。
+        if (dragged.index < first) rows.unshift(dragged);
+        if (dragged.index >= end) rows.push(dragged);
+      }
+      return rows;
+    },
     marqueeStyle() {
       const m = this.marquee;
       return m
         ? { left: m.left + 'px', top: m.top + 'px', width: m.width + 'px', height: m.height + 'px' }
         : {};
+    },
+  },
+  watch: {
+    directory() {
+      this.$refs.list.scrollTop = 0;
+      this.scrollTop = 0;
     },
   },
   created() {
@@ -145,11 +183,37 @@ export default {
     this._onMarqueeMove = null;
     this._onMarqueeUp = null;
   },
+  mounted() {
+    this.measureList();
+    this._listObserver = new ResizeObserver(() => this.measureList());
+    this._listObserver.observe(this.$refs.list);
+    this._listObserver.observe(this.$refs.rowMeasure);
+  },
   beforeUnmount() {
+    this._listObserver.disconnect();
+    if (this.dragName !== null) this.endDrag();
     this.detachMarquee();
   },
   methods: {
     fileIcon,
+    onScroll(e) {
+      this.scrollTop = e.target.scrollTop;
+    },
+    measureList() {
+      const list = this.$refs.list;
+      const height = this.$refs.rowMeasure.getBoundingClientRect().height;
+      if (height) this.rowHeight = height;
+      this.listHeight = list.clientHeight;
+      if (this.listHeight) this.scrollTop = list.scrollTop;
+    },
+    beginDrag(e, file) {
+      this.$emit('drag-start', e, this.side, file);
+      if (!e.defaultPrevented) this.dragName = file.name;
+    },
+    endDrag(e) {
+      this.dragName = null;
+      this.$emit('drag-end', e);
+    },
     sortIcon(key) {
       if (!this.sort || this.sort.key !== key) return 'DCaret';
       return this.sort.dir === 'desc' ? 'CaretBottom' : 'CaretTop';
@@ -160,11 +224,9 @@ export default {
       if (e.button !== 0) return;
       const row = e.target && e.target.closest ? e.target.closest('.file-row') : null;
       if (row) return;
-      const list = e.currentTarget.getBoundingClientRect();
       this._marquee = {
         x: e.clientX,
         y: e.clientY,
-        list,
         additive: e.ctrlKey || e.metaKey || e.shiftKey,
         started: false,
       };
@@ -177,8 +239,10 @@ export default {
     onMarqueeMove(e) {
       const m = this._marquee;
       if (!m) return;
-      const x = Math.min(Math.max(e.clientX, m.list.left), m.list.right);
-      const y = Math.min(Math.max(e.clientY, m.list.top), m.list.bottom);
+      const list = this.$refs.list;
+      const bounds = list.getBoundingClientRect();
+      const x = Math.min(Math.max(e.clientX, bounds.left), bounds.left + list.clientWidth);
+      const y = Math.min(Math.max(e.clientY, bounds.top), bounds.top + list.clientHeight);
       if (!m.started) {
         if (Math.abs(x - m.x) < 4 && Math.abs(y - m.y) < 4) return;
         m.started = true;
@@ -192,16 +256,13 @@ export default {
         width: Math.abs(x - m.x),
         height: bottom - top,
       };
-      this.$emit('marquee', this.side, { phase: 'move', names: this.namesInBand(top, bottom) });
+      const offset = list.scrollTop - bounds.top;
+      this.$emit('marquee', this.side, { phase: 'move', names: this.namesInBand(top + offset, bottom + offset) });
     },
     namesInBand(top, bottom) {
-      const rows = this.$el.querySelectorAll('.file-list .file-row:not(.parent)');
-      const names = [];
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i].getBoundingClientRect();
-        if (r.bottom >= top && r.top <= bottom) names.push(rows[i].getAttribute('data-name'));
-      }
-      return names;
+      const first = Math.max(0, Math.ceil(top / this.rowHeight) - 1);
+      const end = Math.floor(bottom / this.rowHeight) + 1;
+      return this.items.slice(first, end).filter((file) => !file.isParent && !file.isDrive).map((file) => file.name);
     },
     onMarqueeUp() {
       const m = this._marquee;
@@ -332,10 +393,17 @@ export default {
   position: relative;
 }
 .file-list {
+  --file-row-height: max(24px, calc(15.4px * var(--fs-scale) + 8px));
   flex: 1;
   min-height: 0;
   overflow: auto;
   position: relative;
+  overflow-anchor: none;
+}
+.row-measure {
+  position: absolute;
+  height: var(--file-row-height);
+  pointer-events: none;
 }
 /* 全局把遮罩底色设为透明；文件列表这里要「挡住旧目录」的遮罩感，
    深浅各给一层半透明面板色（半透明叠加，两套主题下都看得清）。 */
@@ -346,6 +414,10 @@ html.theme-light .file-body :deep(.el-loading-mask) {
   background-color: rgba(255, 255, 255, 0.6);
 }
 .file-row {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--file-row-height);
+  box-sizing: border-box;
   cursor: default;
   color: var(--text-2);
   font-family: var(--font-mono);
@@ -370,7 +442,7 @@ html.theme-light .file-body :deep(.el-loading-mask) {
   color: var(--text-3);
   font-style: italic;
 }
-.c-name {
+.file-row > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -11,6 +11,7 @@
       :tree-hidden="treeHidden"
       :resizing-sidebar="resizing"
       @change-mode="workspaceMode = $event"
+      @toggle-tree="treeHidden = !treeHidden"
     />
     <div class="mode-stage">
       <transition name="mode-view">
@@ -44,6 +45,7 @@
       <transition name="mode-view">
         <ai-workspace-view
           v-if="aiOpened"
+          :key="aiLibraryRevision"
           v-show="workspaceMode === 'ai'"
           class="mode-surface"
           :inert="workspaceMode !== 'ai'"
@@ -73,25 +75,25 @@
 
 <script>
 import { defineAsyncComponent } from 'vue';
-import SideBar from './components/panels/SideBar.vue';
-import TitleBar from './components/panels/TitleBar.vue';
-import PaneLayout from './components/session/PaneLayout.vue';
-import SettingsDialog from './components/dialogs/SettingsDialog.vue';
-import CredentialDialog from './components/dialogs/CredentialDialog.vue';
-import BackupDialog from './components/dialogs/BackupDialog.vue';
-import LogDialog from './components/dialogs/LogDialog.vue';
-import AssetDialog from './components/dialogs/AssetDialog.vue';
-import GroupDialog from './components/dialogs/GroupDialog.vue';
-import MethodAdvancedDialog from './components/dialogs/MethodAdvancedDialog.vue';
-import MethodAuthDialog from './components/dialogs/MethodAuthDialog.vue';
-import ConnectAuthDialog from './components/dialogs/ConnectAuthDialog.vue';
-import ClosePromptDialog from './components/dialogs/ClosePromptDialog.vue';
-import UpdateDialog from './components/dialogs/UpdateDialog.vue';
-import SshAuthDialog from './components/dialogs/SshAuthDialog.vue';
-import { store, api, refresh, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents } from './store';
-import { t, applySettings, elementLocale } from './i18n';
-import { applyAppearance, reapplyAppearance, watchSystemTheme } from './lib/appearance';
-import { installShortcuts } from './lib/shortcuts';
+import SideBar from '@/src/components/panels/SideBar.vue';
+import TitleBar from '@/src/components/panels/TitleBar.vue';
+import PaneLayout from '@/src/components/session/PaneLayout.vue';
+import SettingsDialog from '@/src/components/dialogs/SettingsDialog.vue';
+import CredentialDialog from '@/src/components/dialogs/CredentialDialog.vue';
+import BackupDialog from '@/src/components/dialogs/BackupDialog.vue';
+import LogDialog from '@/src/components/dialogs/LogDialog.vue';
+import AssetDialog from '@/src/components/dialogs/AssetDialog.vue';
+import GroupDialog from '@/src/components/dialogs/GroupDialog.vue';
+import MethodAdvancedDialog from '@/src/components/dialogs/MethodAdvancedDialog.vue';
+import MethodAuthDialog from '@/src/components/dialogs/MethodAuthDialog.vue';
+import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
+import ClosePromptDialog from '@/src/components/dialogs/ClosePromptDialog.vue';
+import UpdateDialog from '@/src/components/dialogs/UpdateDialog.vue';
+import SshAuthDialog from '@/src/components/dialogs/SshAuthDialog.vue';
+import { store, api, refresh, onStoreChanged, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents, connectAsset, connectionErrorMessage, unwrap } from '@/src/store';
+import { t, applySettings, elementLocale } from '@/src/i18n';
+import { applyAppearance, reapplyAppearance, watchSystemTheme } from '@/src/lib/appearance';
+import { installShortcuts } from '@/src/lib/shortcuts';
 
 const MIN_SIDEBAR_W = 180;
 const MAX_SIDEBAR_W = 640;
@@ -143,9 +145,9 @@ export default {
     ClosePromptDialog,
     UpdateDialog,
     SshAuthDialog,
-    AiWorkspaceView: defineAsyncComponent(() => import('./components/views/AiWorkspaceView.vue')),
-    SftpPage: defineAsyncComponent(() => import('./components/views/SftpPage.vue')),
-    SessionWindow: defineAsyncComponent(() => import('./components/views/SessionWindow.vue')),
+    AiWorkspaceView: defineAsyncComponent(() => import('@/src/components/views/AiWorkspaceView.vue')),
+    SftpPage: defineAsyncComponent(() => import('@/src/components/views/SftpPage.vue')),
+    SessionWindow: defineAsyncComponent(() => import('@/src/components/views/SessionWindow.vue')),
   },
   data() {
     const defaultSideWidth = defaultSidebarWidth();
@@ -160,6 +162,9 @@ export default {
     };
   },
   computed: {
+    aiLibraryRevision() {
+      return store.aiLibraryRevision;
+    },
     workspaceMode: {
       get() {
         return store.workspaceMode;
@@ -198,6 +203,9 @@ export default {
     },
   },
   created() {
+    this._externalReading = false;
+    this._externalDirty = false;
+    this._externalDisposed = false;
     this._onHash = () => {
       const q = parseHashRoute('sftp');
       this.isSftpRoute = !!q;
@@ -206,6 +214,9 @@ export default {
       this.isGroupRoute = !!g;
     };
     window.addEventListener('hashchange', this._onHash);
+    this._offAiLibrary = api.onAiEvent?.((event) => {
+      if (event?.type === 'library-changed') store.aiLibraryRevision += 1;
+    });
     // 快捷键分发挂在这个根组件上：主窗口、独立会话窗口、SFTP 面板窗口都渲染 App
     this._offShortcuts = installShortcuts(this.toggleWorkspaceMode);
     try {
@@ -213,6 +224,8 @@ export default {
       if (saved >= MIN_SIDEBAR_W && saved <= MAX_SIDEBAR_W) this.sidebarWidth = saved;
     } catch (_) {}
     if (!this.isSftpRoute && !this.isGroupRoute) {
+      this._offExternalSsh = api.onExternalSshPending?.(() => this.consumeExternalSsh());
+      this.$nextTick(this.consumeExternalSsh);
       if (store.snapshot.settings) applySettings(store.snapshot.settings);
       this._off = api.onSessionState && api.onSessionState((payload) => this.onSession(payload));
       this._offDetached =
@@ -234,13 +247,11 @@ export default {
       this._offTabCopy =
         api.onSessionTabCopyRequest &&
         api.onSessionTabCopyRequest((payload) => {
-          if (payload && payload.tab) openCopyForGroup(payload.tab, payload.groupId);
+          if (payload && payload.tab) openCopyForGroup(payload.tab, payload.groupId, payload.requestId);
         });
       this._offStore =
         api.onStoreChanged &&
-        api.onStoreChanged(() => {
-          refresh().catch(() => {});
-        });
+        api.onStoreChanged(onStoreChanged);
       // 错开首屏渲染再出网；检查失败、没有新版、或用户已忽略该版本都不打扰
       this._updateTimer = setTimeout(() => {
         if ((store.snapshot.settings || {}).autoUpdateCheck === false) return;
@@ -272,6 +283,8 @@ export default {
     });
   },
   beforeUnmount() {
+    this._externalDisposed = true;
+    if (this._offExternalSsh) this._offExternalSsh();
     if (this._onHash) window.removeEventListener('hashchange', this._onHash);
     if (this._offShortcuts) this._offShortcuts();
     if (this._updateTimer) clearTimeout(this._updateTimer);
@@ -281,11 +294,34 @@ export default {
     if (this._offTabState) this._offTabState();
     if (this._offTabCopy) this._offTabCopy();
     if (this._offStore) this._offStore();
+    if (this._offAiLibrary) this._offAiLibrary();
     if (this._offTheme) this._offTheme();
     if (this._offUpdate) this._offUpdate();
     if (this._offSystemTheme) this._offSystemTheme();
   },
   methods: {
+    async consumeExternalSsh() {
+      if (this._externalDisposed) return;
+      this._externalDirty = true;
+      if (this._externalReading) return;
+      this._externalReading = true;
+      try {
+        while (this._externalDirty) {
+          this._externalDirty = false;
+          const result = unwrap(await api.externalSshTake());
+          if (this._externalDisposed) return;
+          for (const code of result.errors) this.$message.error(connectionErrorMessage({ code }));
+          for (const asset of result.assets) {
+            store.workspaceMode = 'traditional';
+            await connectAsset(asset, { ...asset.methods.ssh, id: 'ssh' });
+          }
+        }
+      } catch (error) {
+        if (!this._externalDisposed) this.$message.error(connectionErrorMessage(error));
+      } finally {
+        this._externalReading = false;
+      }
+    },
     toggleWorkspaceMode(repeat) {
       if (this.isSftpRoute || this.isGroupRoute) return false;
       if (!repeat) this.workspaceMode = this.workspaceMode === 'ai' ? 'traditional' : 'ai';

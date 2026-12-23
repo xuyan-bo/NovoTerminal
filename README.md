@@ -27,6 +27,7 @@
 | 运行时 | Electron · Node.js |
 | 前端 | Vue 3 · Element Plus |
 | 构建 | Vite |
+| AI 引擎 | Pi |
 | SSH 终端 | xterm.js · ssh2 |
 | RDP 引擎 | IronRDP (WASM) |
 | VNC 引擎 | noVNC |
@@ -124,7 +125,8 @@ Linux 共享桌面。
 
 - 支持双语切换，主题切换，字体切换，等个性化设置
 - 备份导出与导入，迁移无忧
-- AI 助手配置，兼容 OpenAI 标准协议供应商，Ollama 等本地模型同样支持
+- AI 助手由 Pi 驱动，支持 OpenAI Chat Completions 和 Anthropic Messages 兼容服务，也支持 Ollama 等本地模型
+- Pi 管理模型消息窗口、自动与手动压缩及会话恢复，聊天记录包含完整的可回看内容
 
 <div align="center">
   <img src="screenshots/settings-1.png" alt="通用设置" width="32%" />
@@ -138,7 +140,7 @@ Linux 共享桌面。
 
 | 项目 | 要求 |
 | --- | --- |
-| Node.js | 22.12 及以上（Electron 45 / Vite 8） |
+| Node.js | 22.19 或更高的 22.x 版本，或 24 及以上 |
 | 包管理 | npm（随 Node.js 发行） |
 | 操作系统 | Windows 10 及以上、macOS 13 及以上、主流 Linux 发行版；x64 与 arm64 |
 | macOS 额外 | Xcode Command Line Tools（编译系统身份认证组件） |
@@ -158,6 +160,23 @@ npm run electron     # 另一个终端，连接 dev server
 # 3. 生产预览：先构建渲染层，再启动 Electron
 npm start
 ```
+
+**外部 SSH 唤起**
+
+安装打包版后，在「设置 → 常规」底部打开「SSH 默认终端」开关。系统及浏览器允许打开外部应用后，可通过 `ssh://user@gateway.example.com:2222` 唤起。Linux 需要桌面环境已集成应用的 `.desktop` 文件，直接解压的便携版本可能需要先完成桌面集成。
+
+也可以直接传入命令行参数（将程序路径替换为实际安装路径）：
+
+```text
+NovoTerminal.exe ssh://user@gateway.example.com:2222
+NovoTerminal.exe user@gateway.example.com -p 2222
+NovoTerminal.exe -ssh gateway.example.com -P 2222 -l user
+NovoTerminal.exe -i "C:\keys\example_key" -l user gateway.example.com
+```
+
+支持 `-p` / `-P`、`-l`、`-i`、`-pw`，以及 `-p2222`、`-luser` 等紧凑参数；`-ssh`、`-2`、`-t` 可作为 SSH 终端标记。`-pw` 仅用于兼容调用工具，命令行密码可能被本机进程查看，建议省略并在客户端输入。URL 不接受密码、查询参数或远程命令；不支持的命令行参数会拒绝整次请求，不执行远程命令或本地脚本。
+
+外部连接仅作为内存临时会话，关闭页签后释放；不写入资产、凭据、最近连接及首页统计/连接动态，不开放 SFTP、监控和 AI。正常主机密钥校验与技术日志保留，日志不记录完整唤起参数或凭据。
 
 **打包发布**
 
@@ -202,6 +221,7 @@ Server resources scattered across projects are messy and usually need several to
 | Runtime | Electron · Node.js |
 | Frontend | Vue 3 · Element Plus |
 | Build | Vite |
+| AI engine | Pi |
 | SSH terminal | xterm.js · ssh2 |
 | RDP engine | IronRDP (WASM) |
 | VNC engine | noVNC |
@@ -299,7 +319,7 @@ Every operation is recorded, and log data is scrubbed — passwords and credenti
 
 - Bilingual UI, theme and font switching, and other personalisation
 - Backup export and import, so migrating is easy
-- AI assistant configuration, compatible with OpenAI-standard providers; local models such as Ollama are supported too
+- Pi-powered AI assistant with OpenAI Chat Completions and Anthropic Messages compatibility, including local providers such as Ollama
 
 <div align="center">
   <img src="screenshots/settings-1.png" alt="General settings" width="32%" />
@@ -313,7 +333,7 @@ Every operation is recorded, and log data is scrubbed — passwords and credenti
 
 | Item | Requirement |
 | --- | --- |
-| Node.js | 22.12 or newer (Electron 45 / Vite 8) |
+| Node.js | 22.19 or later in the 22.x line, or 24 and above |
 | Package manager | npm (ships with Node.js) |
 | OS | Windows 10+, macOS 13+, mainstream Linux distros; x64 and arm64 |
 | macOS extra | Xcode Command Line Tools (builds the system authentication helper) |
@@ -333,6 +353,14 @@ npm run electron
 # 3. Production preview: build the renderer, then run Electron
 npm start
 ```
+
+**External SSH launch**
+
+After installing a packaged build, turn on **Default SSH terminal** at the bottom of **Settings → General**. Links such as `ssh://user@gateway.example.com:2222` can then open NovoTerminal, subject to the system and browser's external application settings. Linux requires desktop integration, and extracted portable builds may need their `.desktop` entry installed first.
+
+The executable also accepts `user@host -p 2222`, `-ssh host -P 2222 -l user`, and `-i identity_file -l user host`. Supported options are `-p` / `-P`, `-l`, `-i`, `-pw`, including compact forms such as `-p2222`; `-ssh`, `-2` and `-t` identify an SSH terminal session. Prefer entering passwords in the client: `-pw` is provided for launcher compatibility and command-line secrets may be visible to local processes. URLs containing passwords, query parameters or remote commands, and unsupported command-line options, are rejected.
+
+External connections remain in memory until their tabs close. They do not enter assets, credentials, recent connections, dashboard counts/activity or AI history. SFTP, monitoring and AI are unavailable for these sessions. Normal host-key verification and technical logging remain enabled; full launch arguments and credentials are not logged.
 
 **Package**
 

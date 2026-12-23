@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import Module from 'node:module';
+import net from 'node:net';
 
 const require = Module.createRequire(import.meta.url);
+const { ExternalSsh } = require('@/electron/session/ExternalSsh');
 const platform = Object.getOwnPropertyDescriptor(process, 'platform');
 const execFile = vi.fn();
 const spawn = vi.fn();
@@ -13,7 +15,7 @@ Module._load = function (name, parent, ...args) {
 };
 let SessionManager;
 try {
-  ({ SessionManager } = require('../../../electron/session/SessionManager'));
+  ({ SessionManager } = require('@/electron/session/SessionManager'));
 } finally {
   Module._load = load;
 }
@@ -23,6 +25,130 @@ const request = {
   method: { protocol: 'rdp', port: 3389, advanced: { client: 'mstsc' } },
   auth: { username: 'fixture', password: 'fixture' }, display: {},
 };
+
+it.each(['unknown', 'constructor', '__proto__', ''])('未知协议 %s 的连接测试不发起 TCP 探测', async (protocol) => {
+  const connect = vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function () {
+    queueMicrotask(() => this.emit('connect'));
+    return this;
+  });
+  const log = { warn: vi.fn() };
+  const manager = new SessionManager({ log });
+  try {
+    await expect(manager.testConnection({ asset: request.asset, method: { protocol, port: 23 } }))
+      .resolves.toMatchObject({ ok: false, code: 'UNKNOWN_PROTOCOL' });
+    expect(connect).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledOnce();
+  } finally {
+    connect.mockRestore();
+  }
+});
+
+it.each([undefined, 2323])('Telnet 连接测试保留 TCP 探测并使用正确端口 (%s)', async (port) => {
+  const connect = vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function () {
+    queueMicrotask(() => this.emit('connect'));
+    return this;
+  });
+  try {
+    const manager = new SessionManager({});
+    await expect(manager.testConnection({ asset: request.asset, method: { protocol: 'telnet', port } }))
+      .resolves.toMatchObject({ ok: true });
+    expect(connect).toHaveBeenCalledExactlyOnceWith(port || 23, request.asset.host);
+  } finally {
+    connect.mockRestore();
+  }
+});
+
+it('Wayland 上未收到真实落点的拖拽不会查询屏幕坐标或创建会话窗', async () => {
+  const screen = { getCursorScreenPoint: vi.fn() };
+  let registerSessionIpc;
+  try {
+    Module._load = function (name, parent, ...args) {
+      if (name === 'electron' && parent?.filename.endsWith('ipc' + require('node:path').sep + 'session.js')) {
+        return { BrowserWindow: { fromWebContents: () => ({}) }, screen };
+      }
+      return load.call(this, name, parent, ...args);
+    };
+    registerSessionIpc = require('@/electron/ipc/session');
+  } finally {
+    Module._load = load;
+  }
+  const handlers = new Map();
+  registerSessionIpc({
+    externalSsh: new ExternalSsh(),
+    handle: (channel, fn) => handlers.set(channel, fn),
+    detachedGroups: new Map(), groupOf: () => null, liveState: {},
+    canQueryGlobalCursor: () => false, logger: { info: vi.fn() },
+  });
+  await expect(handlers.get('session:detach')({}, { tab: { id: 'tab', kind: 'ssh' }, fromDrag: true }))
+    .resolves.toEqual({ ok: true, cancelled: true });
+  expect(screen.getCursorScreenPoint).not.toHaveBeenCalled();
+});
+
+it('独立窗口重排拒绝重复页签并保留原成员', () => {
+  const registerSessionIpc = require('@/electron/ipc/session');
+  const handlers = new Map();
+  const sender = {};
+  const group = { tabIds: ['one', 'two'], window: { isDestroyed: () => false, webContents: sender } };
+  registerSessionIpc({
+    externalSsh: new ExternalSsh(),
+    handle: (channel, fn) => handlers.set(channel, fn),
+    detachedGroups: new Map([['group', group]]),
+  });
+
+  const order = handlers.get('session:group-order');
+  expect(order(sender, { tabIds: ['one', 'one'] })).toEqual({ ok: false });
+  expect(group.tabIds).toEqual(['one', 'two']);
+  expect(order(sender, { tabIds: ['two', 'one'] })).toEqual({ ok: true });
+  expect(group.tabIds).toEqual(['two', 'one']);
+});
+
+it.each([
+  ['AuthRequests', '@/electron/session/AuthRequests', 'request', {}],
+  ['SshPrompts', '@/electron/ssh/SshPrompts', 'prompt', { prompts: [{ prompt: 'Fixture' }] }],
+])('%s 发送失败时仍结算请求并清理等待队列', async (name, module, event, details) => {
+  const Manager = require(module)[name];
+  const manager = new Manager({ warn: vi.fn() });
+  const sender = { id: 10, isDestroyed: () => false, send: vi.fn((channel) => {
+    if (channel.endsWith('-cancel')) throw new Error('renderer went away');
+  }) };
+  const waiting = manager.request(sender, details);
+  manager.closeOwner(sender.id);
+  await expect(waiting).resolves.toBeNull();
+  expect(manager.pending.size).toBe(0);
+
+  sender.send.mockImplementation((channel) => {
+    if (channel.endsWith(event)) throw new Error('cannot deliver prompt');
+  });
+  await expect(manager.request(sender, details)).resolves.toBeNull();
+  expect(manager.pending.size).toBe(0);
+});
+
+it.each(['ssh', 'telnet'])('关闭等待凭证的 %s 会话后不再启动连接或写最近记录', async (methodId) => {
+  const registerSessionIpc = require('@/electron/ipc/session');
+  const handlers = new Map();
+  const auth = Promise.withResolvers();
+  const manager = { sessions: new Map(), connect: vi.fn() };
+  const recordRecent = vi.fn();
+  const resolveAuthForWindow = vi.fn(() => auth.promise);
+  registerSessionIpc({
+    externalSsh: new ExternalSsh(),
+    handle: (channel, fn) => handlers.set(channel, fn),
+    store: { findAsset: () => ({ asset: { id: 'fixture', host: 'fixture.invalid', methods: { [methodId]: {} } } }) },
+    sshSessions: manager, telnetSessions: manager, resolveAuthForWindow, recordRecent,
+  });
+  const sender = { id: 11, isDestroyed: () => false };
+  const sid = 'ssh-fixture';
+  const connecting = handlers.get('ssh:connect')(sender, { requestId: sid, assetId: 'fixture', methodId });
+  const signal = resolveAuthForWindow.mock.calls[0][5];
+  handlers.get('ssh:disconnect')({ id: 12 }, sid);
+  expect(signal.aborted).toBe(false);
+  handlers.get('ssh:disconnect')(sender, sid);
+  expect(signal.aborted).toBe(true);
+  auth.resolve({ auth: {} });
+  await expect(connecting).rejects.toMatchObject({ code: methodId === 'ssh' ? 'SSH_CANCELED' : 'TELNET_CANCELED' });
+  expect(manager.connect).not.toHaveBeenCalled();
+  expect(recordRecent).not.toHaveBeenCalled();
+});
 
 beforeEach(() => {
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
@@ -35,6 +161,44 @@ beforeEach(() => {
 });
 
 afterEach(() => Object.defineProperty(process, 'platform', platform));
+
+it.each([
+  { charset: 'ISO-8859-1', text: 'AÿB', binary: false, hex: '41ffff42' },
+  { charset: 'UTF-8', text: 'AÿB', binary: false, hex: '41c3bf42' },
+  { charset: 'UTF-8', text: 'AÿÿB', binary: true, hex: '41ffffffff42' },
+])('Telnet 编码后只转义数据 IAC，并保留协商帧 ($charset, $binary)', async ({ charset, text, binary, hex }) => {
+  const { TelnetSessionManager } = require('@/electron/telnet/TelnetSessionManager');
+  const expected = Buffer.from(hex + 'fffa1f00ffff0020fff0', 'hex');
+  const received = Promise.withResolvers();
+  const sockets = new Set();
+  let data = Buffer.alloc(0);
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('data', (chunk) => {
+      data = Buffer.concat([data, chunk]);
+      if (data.length >= expected.length) received.resolve(data);
+    });
+  });
+  const manager = new TelnetSessionManager({});
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const { sessionId } = await manager.connect({
+      asset: { host: '127.0.0.1' },
+      method: { port: server.address().port, advanced: { charset } },
+    });
+    expect(manager.write(sessionId, text, binary)).toBe(true);
+    manager.resize(sessionId, 255, 32);
+    expect(await received.promise).toEqual(expected);
+    expect(data).toEqual(expected);
+  } finally {
+    for (const id of manager.sessions.keys()) manager.disconnect(id);
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 
 it('同主机的并发 mstsc 会话提示输入凭证，避免覆盖或删除其他会话的临时凭证', async () => {
   const manager = new SessionManager({ store: { findAsset: () => null } });
@@ -91,4 +255,96 @@ it('退出发生在写凭证期间时，写入完成后回收临时凭证并取�
   await Promise.all([quitting, canceled]);
   expect(spawn).not.toHaveBeenCalled();
   expect(execFile).toHaveBeenCalledWith('cmdkey.exe', ['/delete:TERMSRV/fixture.invalid'], expect.any(Function));
+});
+
+it.each([
+  ['ssh', 'success'], ['telnet', 'success'], ['ssh', 'load failure'], ['ssh', 'concurrent'],
+])('独立窗口拆分的归属与连接交接 (%s, %s)', async (kind, scenario) => {
+  let windowId = 0;
+  class FakeWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = Object.assign(new EventEmitter(), { id: ++windowId, window: this, send: vi.fn() });
+    }
+    static fromWebContents(sender) { return sender.window; }
+    isDestroyed() { return !!this.dead; }
+    destroy() {
+      this.dead = true;
+      this.webContents.emit('destroyed');
+      this.emit('closed');
+    }
+  }
+
+  const modulePath = require.resolve('@/electron/ipc/session');
+  const cached = require.cache[modulePath];
+  let register;
+  try {
+    delete require.cache[modulePath];
+    Module._load = function (name, parent, ...args) {
+      if (name === 'electron' && parent?.filename === modulePath) return { BrowserWindow: FakeWindow };
+      return load.call(this, name, parent, ...args);
+    };
+    register = require(modulePath);
+  } finally {
+    Module._load = load;
+    require.cache[modulePath] = cached;
+  }
+
+  const tab = { id: 'tab', kind, liveSessionId: 'ssh-fixture', connState: 'ready' };
+  const source = new FakeWindow();
+  const sessions = new Map([[tab.liveSessionId, source.webContents.id]]);
+  const manager = {
+    sessions, owns: (id, ownerId) => sessions.get(id) === ownerId,
+    transferOwner: (id, ownerId) => sessions.set(id, ownerId),
+    tail: () => ({ chunks: ['original output'], ready: true }), resize: vi.fn(),
+  };
+  source.webContents.on('destroyed', () => {
+    if (manager.owns(tab.liveSessionId, source.webContents.id)) sessions.delete(tab.liveSessionId);
+  });
+  const groups = new Map([['old', { id: 'old', window: source, tabIds: [tab.id] }]]);
+  source.once('closed', () => groups.delete('old'));
+  const membership = new Map([[tab.id, 'old']]);
+  const handlers = new Map();
+  const groupOf = (id) => groups.get(membership.get(id));
+  const detachedTabs = new Map([[tab.id, tab]]);
+  const opening = Promise.withResolvers();
+  register({
+    externalSsh: new ExternalSsh(),
+    handle: (name, fn) => handlers.set(name, fn),
+    liveState: {}, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    detachedGroups: groups, tabGroup: membership, detachedTabs, tabbarRects: new Map(),
+    groupOf, sessionHostWindow: (id) => groupOf(id)?.window,
+    sshSessions: kind === 'ssh' ? manager : undefined, telnetSessions: kind === 'telnet' ? manager : undefined,
+    aiAssistant: { handoffState: () => ({ pending: true }) },
+    mainWinSize: () => ({}), sizedTo: () => ({ width: 800, height: 600 }),
+    bindWindowChrome: vi.fn(), loadIndexWithRetry: () => opening.promise, sendGroup: vi.fn(), restoreDockTargets: vi.fn(),
+  });
+
+  const detach = () => handlers.get('session:detach')(source.webContents, { tab });
+  const first = detach();
+  expect(membership.get(tab.id)).toBe('old');
+  expect([...groups.values()].find((group) => group.id !== 'old').tabIds).toEqual([]);
+  if (scenario === 'load failure') {
+    opening.reject(new Error('window failed to load'));
+    await expect(first).rejects.toThrow('window failed to load');
+    expect(membership.get(tab.id)).toBe('old');
+    expect(detachedTabs.get(tab.id)).toBe(tab);
+    expect(groups.size).toBe(1);
+    expect(source.isDestroyed()).toBe(false);
+    return;
+  }
+  if (scenario === 'concurrent') await expect(detach()).resolves.toEqual({ ok: true, cancelled: true });
+  opening.resolve();
+  const result = await first;
+  expect(groups.size).toBe(1);
+  expect(result.ok).toBe(true);
+  const target = groups.get(result.groupId).window.webContents;
+  expect(source.isDestroyed()).toBe(true);
+  expect(manager.owns(tab.liveSessionId, target.id)).toBe(true);
+  expect(source.webContents.send).toHaveBeenCalledWith('session:handover', { tabId: tab.id });
+  const attached = handlers.get('ssh:attach')(target, { tabId: tab.id, sessionId: tab.liveSessionId });
+  expect(attached).toEqual({
+    ok: true, sessionId: tab.liveSessionId, ...(kind === 'ssh' ? { ai: { pending: true } } : {}),
+  });
+  expect(target.send).toHaveBeenCalledWith('ssh:data:ssh-fixture', expect.objectContaining({ chunks: ['original output'] }));
 });

@@ -18,6 +18,7 @@
         :min="50"
         :max="200"
         :step="10"
+        :format-tooltip="formatZoom"
         @update:model-value="$emit('update:zoom', $event)"
       />
       <span class="zoom-val">{{ zoom }}%</span>
@@ -136,6 +137,7 @@
         :min="UI_OPACITY_MIN"
         :max="1"
         :step="0.01"
+        :format-tooltip="formatOpacity"
         @input="$emit('opacity-input', $event)"
       />
       <span class="zoom-val">{{ Math.round(uiOpacity * 100) }}%</span>
@@ -149,6 +151,7 @@
       :class="{ 'bg-uploader-filled': !!bgImage }"
       list-type="picture-card"
       :limit="1"
+      :disabled="uploadingBg"
       accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
       :before-upload="beforeBgUpload"
       :http-request="uploadBgImage"
@@ -226,16 +229,17 @@
 </template>
 
 <script>
-import { api, unwrap, store, connectionErrorMessage } from '../../../store';
-import { t } from '../../../i18n';
-import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset, findBgPreset } from '../../../lib/appearance';
+import { api, unwrap, store, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset, findBgPreset } from '@/src/lib/appearance';
 import {
   UI_FONTS,
   TERMINAL_THEMES,
   CUSTOM_THEME_DEFAULT,
   resolveSshTheme,
-} from '../../../constants';
-import TerminalThemeDialog from '../TerminalThemeDialog.vue';
+} from '@/src/constants';
+import { ElImageViewer } from 'element-plus';
+import TerminalThemeDialog from '@/src/components/dialogs/TerminalThemeDialog.vue';
 
 /** 把本地文件读成 data URL：字符串跨 contextBridge 传输比二进制稳定 */
 function readFileAsDataUrl(file) {
@@ -249,7 +253,7 @@ function readFileAsDataUrl(file) {
 
 export default {
   name: 'SettingsAppearance',
-  components: { TerminalThemeDialog },
+  components: { ElImageViewer, TerminalThemeDialog },
   props: {
     theme: { type: String, default: 'system' },
     zoom: { type: Number, default: 100 },
@@ -326,9 +330,20 @@ export default {
     },
   },
   created() {
+    this._bgUploadId = 0;
+    this._bgRemoved = false;
     this.syncFileList(this.bgImage);
   },
+  beforeUnmount() {
+    this._bgUploadId++;
+  },
   methods: {
+    formatZoom(value) {
+      return `${value}%`;
+    },
+    formatOpacity(value) {
+      return `${Math.round(value * 100)}%`;
+    },
     presetName(p) {
       void store.localeTick;
       return (store.snapshot.settings || {}).lang === 'en' ? p.en : p.zh;
@@ -372,13 +387,17 @@ export default {
      * 字符串能稳定穿过 contextBridge（裸 ArrayBuffer 在部分版本会丢数据）。
      */
     async uploadBgImage(option) {
-      const file = option && option.file;
-      if (!file) return;
+      const file = option?.file;
+      if (!file || this.uploadingBg || this.bgImage) return;
+      const request = ++this._bgUploadId;
       this.uploadingBg = true;
       try {
         const dataUrl = await readFileAsDataUrl(file);
-        const r = unwrap(await api.uploadBackgroundImage({ name: file.name, dataUrl }));
+        if (request !== this._bgUploadId) return;
+        const r = unwrap(await api.uploadBackgroundImage({ name: file.name, dataUrl, removedCurrent: this._bgRemoved }));
+        if (request !== this._bgUploadId) return;
         if (!r || !r.name) throw new Error('empty upload result');
+        this._bgRemoved = false;
         this.$emit('update:bg-image', r.name);
         // 上传后默认把不透明度收到 0.9，否则背景图会被不透明面板完全挡住
         if (Number(this.uiOpacity) >= 0.99) this.$emit('update:ui-opacity', 0.9);
@@ -386,16 +405,20 @@ export default {
         this.$message.success(t('settings.bgImagePicked'));
         if (option.onSuccess) option.onSuccess(r);
       } catch (e) {
+        if (request !== this._bgUploadId) return;
         if (option.onError) option.onError(e);
         this.$message.error(e && e.code === 'BG_TOO_LARGE' ? t('settings.bgImageTooLarge') : connectionErrorMessage(e));
       } finally {
-        this.uploadingBg = false;
+        if (request === this._bgUploadId) this.uploadingBg = false;
       }
     },
     openBgViewer() {
       if (this.bgImage) this.bgViewerVisible = true;
     },
     clearBgImage() {
+      this._bgRemoved = true;
+      this._bgUploadId++;
+      this.uploadingBg = false;
       this.$emit('update:bg-image', '');
       this.bgFileList = [];
       this.bgViewerVisible = false;
@@ -404,6 +427,8 @@ export default {
       this.$emit('preview');
     },
     reset() {
+      this._bgUploadId++;
+      this._bgRemoved = false;
       this.uploadingBg = false;
       this.bgViewerVisible = false;
       this.termDialogVisible = false;

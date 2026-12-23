@@ -5,6 +5,8 @@
     top="12vh"
     append-to-body
     :close-on-click-modal="false"
+    :close-on-press-escape="!busy"
+    :show-close="!busy"
   >
     <template #header>
       <div class="dlg-head">
@@ -15,7 +17,7 @@
 
     <div v-if="mode === 'export'" class="bk-body">
       <div class="bk-label">{{ $t('backup.contentLabel') }}</div>
-      <el-checkbox-group v-model="include" class="bk-cats">
+      <el-checkbox-group v-model="include" class="bk-cats" :disabled="busy">
         <el-checkbox value="settings">{{ $t('backup.catSettings') }}</el-checkbox>
         <el-checkbox value="assets">{{ $t('backup.catAssets') }}</el-checkbox>
         <el-checkbox value="credentials">{{ $t('backup.catCredentials') }}</el-checkbox>
@@ -24,6 +26,7 @@
       <div class="bk-label">{{ $t('backup.passwordLabel') }}</div>
       <el-input
         v-model="password"
+        :disabled="busy"
         show-password
         maxlength="256"
         autocomplete="new-password"
@@ -31,6 +34,7 @@
       />
       <el-input
         v-model="password2"
+        :disabled="busy"
         class="bk-again"
         show-password
         maxlength="256"
@@ -42,15 +46,16 @@
     <div v-else class="bk-body">
       <div class="bk-label">{{ $t('backup.fileLabel') }}</div>
       <div class="bk-file">
-        <el-button @click="pickFile">{{ $t('backup.chooseFile') }}</el-button>
+        <el-button :disabled="busy" @click="pickFile">{{ $t('backup.chooseFile') }}</el-button>
         <span class="bk-file-name" :class="{ 'is-empty': !file }" :title="fileName">
           {{ fileName || $t('backup.noFile') }}
         </span>
       </div>
-      <input ref="file" type="file" accept=".ntbak" class="bk-input" @change="onFileChange" />
+      <input ref="file" type="file" accept=".ntbak" class="bk-input" :disabled="busy" @change="onFileChange" />
       <div class="bk-label bk-gap">{{ $t('backup.passwordLabel') }}</div>
       <el-input
         v-model="password"
+        :disabled="busy"
         show-password
         maxlength="256"
         autocomplete="new-password"
@@ -59,7 +64,7 @@
     </div>
 
     <template #footer>
-      <el-button @click="visible = false">{{ $t('settings.cancel') }}</el-button>
+      <el-button :disabled="busy" @click="visible = false">{{ $t('settings.cancel') }}</el-button>
       <el-button type="primary" :loading="busy" @click="submit">
         {{ $t('backup.confirm') }}
       </el-button>
@@ -68,8 +73,8 @@
 </template>
 
 <script>
-import { store, api, unwrap, refresh } from '../../store';
-import { t } from '../../i18n';
+import { store, api, unwrap, refresh } from '@/src/store';
+import { t } from '@/src/i18n';
 
 /** 与主进程 backup.js 的 MIN_PASSWORD 保持一致，仅用于提前提示；真正边界在主进程。 */
 const MIN_PASSWORD = 6;
@@ -119,6 +124,7 @@ export default {
       if (this.$refs.file) this.$refs.file.click();
     },
     onFileChange(e) {
+      if (this.busy) return;
       this.file = (e.target.files && e.target.files[0]) || null;
     },
     async submit() {
@@ -162,19 +168,18 @@ export default {
         return;
       }
       if (!this.checkPassword()) return;
+      const { file, password } = this;
+      this.busy = true;
       try {
-        await this.$confirm(t('backup.overwriteWarn'), t('backup.importTitle'), {
+        const confirmed = await this.$confirm(t('backup.overwriteWarn'), t('backup.importTitle'), {
           confirmButtonText: t('backup.confirm'),
           cancelButtonText: t('settings.cancel'),
           type: 'warning',
-        });
-      } catch (_) {
-        return;
-      }
-      this.busy = true;
-      try {
-        const data = new Uint8Array(await this.file.arrayBuffer());
-        unwrap(await api.backupImport({ data, password: this.password }));
+        }).then(() => true, () => false);
+        if (!confirmed) return;
+        const data = new Uint8Array(await file.arrayBuffer());
+        const result = unwrap(await api.backupImport({ data, password }));
+        if (result?.summary?.settings) store.restoredSettingsRevision++;
         await refresh();
         this.$message.success(t('backup.importDone'));
         this.visible = false;
@@ -192,6 +197,8 @@ export default {
       if (code === 'BACKUP_PASSWORD') text = t('backup.errPassword');
       else if (code === 'BACKUP_PASSWORD_LEN') text = t('backup.errPwdShort', { n: MIN_PASSWORD });
       else if (code === 'BACKUP_ROLLBACK') text = t('backup.errRollback');
+      else if (code === 'BACKUP_LIBRARY_CHANGED') text = t('backup.errLibraryChanged');
+      else if (code === 'BACKUP_ATTACHMENT_MISSING') text = t('backup.errAttachmentMissing');
       else if (code === 'BACKUP_BAD_FORMAT') text = t('backup.errFormat');
       else if (code === 'BACKUP_EMPTY') text = t('backup.errNoCategory');
       else if (/Canceled|UserCanceled/i.test(code) || /已取消|Canceled/i.test(msg)) text = t('auth.canceled');

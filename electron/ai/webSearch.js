@@ -241,15 +241,37 @@ async function mcpPost(url, headers, payload, sessionId, signal) {
   const ctype = String(res.headers.get('content-type') || '');
   let message = null;
   if (ctype.includes('text/event-stream')) {
-    // SSE 逐事件包裹 JSON-RPC 消息，响应帧取 data: 行里最后一个带 id 的
-    const raw = await res.text();
-    for (const line of raw.split('\n')) {
-      const m = line.match(/^data:\s*(.+)$/);
-      if (!m) continue;
-      try {
-        const parsed = JSON.parse(m[1]);
-        if (parsed && parsed.id != null) message = parsed;
-      } catch (_) { /* 非 JSON 的 data 行跳过 */ }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let data = [];
+    try {
+      while (!message) {
+        const { done, value } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        if (done) buffer += '\n\n';
+        let boundary;
+        while ((boundary = /\r\n|\r|\n/.exec(buffer))) {
+          if (!done && boundary[0] === '\r' && boundary.index === buffer.length - 1) break;
+          const line = buffer.slice(0, boundary.index);
+          buffer = buffer.slice(boundary.index + boundary[0].length);
+          if (!line) {
+            if (!data.length) continue;
+            try {
+              const parsed = JSON.parse(data.join('\n'));
+              if (parsed && parsed.id === payload.id) message = parsed;
+            } catch (_) { /* 非 JSON 事件跳过 */ }
+            data = [];
+            if (message) break;
+          } else if (line.startsWith('data:')) {
+            data.push(line.slice(5).replace(/^ /, ''));
+          }
+        }
+        if (done) break;
+      }
+    } finally {
+      try { await reader.cancel(); } catch (_) {}
+      reader.releaseLock();
     }
   } else {
     try {
@@ -303,7 +325,7 @@ async function defaultSearch(query, provider, cfg, signal) {
  * 文案保持英文技术描述，面向用户的翻译由工具层与渲染端按 code 处理。
  */
 async function searchWeb(query, cfg, { signal } = {}) {
-  const provider = PROVIDERS[cfg && cfg.provider];
+  const provider = cfg && Object.hasOwn(PROVIDERS, cfg.provider) ? PROVIDERS[cfg.provider] : null;
   if (!provider) throw searchError('AI_SEARCH_PROVIDER', 'unknown search provider: ' + String(cfg && cfg.provider));
   if (!cfg.apiKey) throw searchError('AI_SEARCH_AUTH', 'search API key missing');
   const baseUrl = String(cfg.baseUrl || provider.baseUrl).trim().replace(/\/+$/, '');

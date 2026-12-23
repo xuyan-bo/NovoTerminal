@@ -27,6 +27,28 @@
     <el-input-number v-model="ai.maxTurns" :min="AI_LIMITS.maxTurns[0]" :max="AI_LIMITS.maxTurns[1]" controls-position="right" />
   </el-form-item>
 
+  <el-form-item :label="$t('settings.ai.compaction')">
+    <el-switch v-model="ai.compaction.enabled" />
+  </el-form-item>
+  <el-form-item v-if="ai.compaction.enabled">
+    <template #label>
+      {{ $t('settings.ai.compactReserve') }}
+      <el-tooltip :content="$t('settings.ai.compactReserveTip')" placement="top">
+        <el-icon tabindex="0"><InfoFilled /></el-icon>
+      </el-tooltip>
+    </template>
+    <el-input-number v-model="ai.compaction.reservePercent" :min="5" :max="50" :precision="0" controls-position="right" />
+  </el-form-item>
+  <el-form-item>
+    <template #label>
+      {{ $t('settings.ai.compactRecent') }}
+      <el-tooltip :content="$t('settings.ai.compactRecentTip')" placement="top">
+        <el-icon tabindex="0"><InfoFilled /></el-icon>
+      </el-tooltip>
+    </template>
+    <el-input-number v-model="ai.compaction.recentPercent" :min="5" :max="70" :precision="0" controls-position="right" />
+  </el-form-item>
+
   <el-form-item>
     <template #label>
       {{ $t('settings.ai.services') }}
@@ -65,11 +87,17 @@
             />
           </span>
         </div>
-        <div class="svc-grid">
+        <div class="svc-grid svc-grid-provider">
+          <label class="svc-field">
+            <span>{{ $t('settings.ai.apiType') }}</span>
+            <el-select v-model="svc.apiType" @change="svc._bad = false">
+              <el-option label="OpenAI Chat Completions" value="openai-completions" />
+              <el-option label="Anthropic Messages" value="anthropic-messages" />
+            </el-select>
+          </label>
           <label class="svc-field">
             <span>{{ $t('settings.ai.baseUrl') }}</span>
-            <el-input v-model="svc.baseUrl" class="mono" maxlength="300" placeholder="https://api.example.com/v1" @input="svc._bad = false" />
-            <span v-if="isInsecureUrl(svc.baseUrl)" class="svc-warn">{{ $t('settings.ai.baseUrlInsecure') }}</span>
+            <el-input v-model="svc.baseUrl" class="mono" maxlength="300" :placeholder="svc.apiType === 'anthropic-messages' ? 'https://api.anthropic.com' : 'https://api.example.com/v1'" @input="svc._bad = false" />
           </label>
           <label class="svc-field">
             <span>{{ $t('settings.ai.apiKey') }}</span>
@@ -363,29 +391,9 @@
       {{ $t('settings.ai.reasonTitle') }}
       <el-tooltip :content="$t('settings.ai.reasonTip')" placement="top"><el-icon><InfoFilled /></el-icon></el-tooltip>
     </div>
-    <div class="mdlg-reason">
-      <label class="mdlg-reason-param">
-        <span>{{ $t('settings.ai.reasonParam') }}</span>
-        <el-input v-model="modelDlg.reasoning.param" class="mono" maxlength="120" placeholder="reasoning_effort" />
-      </label>
-      <label class="mdlg-reason-param">
-        <span>{{ $t('settings.ai.reasonValues') }}</span>
-        <div class="mdlg-tags">
-          <el-tag
-            v-for="(v, i) in modelDlg.reasoning.values"
-            :key="i + '-' + v"
-            closable
-            @close="modelDlg.reasoning.values.splice(i, 1)"
-          >{{ v }}</el-tag>
-          <el-input
-            v-model="reasonDraft"
-            maxlength="60"
-            :placeholder="$t('settings.ai.reasonValuePlaceholder')"
-            @keyup.enter="addReasonValue"
-          />
-        </div>
-      </label>
-    </div>
+    <el-select v-model="modelDlg.thinkingLevel" class="mdlg-select" :aria-label="$t('settings.ai.reasonTitle')">
+      <el-option v-for="level in thinkingLevels" :key="level" :value="level" :label="$t('settings.ai.thinking.' + level)" />
+    </el-select>
 
     <template #footer>
       <el-button @click="modelDlg.visible = false">{{ $t('settings.cancel') }}</el-button>
@@ -396,11 +404,12 @@
 
 <script>
 import { shallowReactive } from 'vue';
-import { api, unwrap } from '../../../store';
-import { t } from '../../../i18n';
+import { api, unwrap } from '@/src/store';
+import { t } from '@/src/i18n';
 import {
   AI_PERMISSIONS,
   AI_DEFAULTS,
+  AI_THINKING_LEVELS,
   AI_LIMITS,
   AI_SEARCH_PROVIDERS,
   AI_SEARCH_LIMITS,
@@ -410,8 +419,8 @@ import {
   AI_CTX_IN_PRESETS,
   AI_CTX_OUT_PRESETS,
   AI_RULE_MAX,
-} from '../../../constants';
-import AiRulesDialog from './AiRulesDialog.vue';
+} from '@/src/constants';
+import AiRulesDialog from '@/src/components/dialogs/settings/AiRulesDialog.vue';
 
 /** 上下文窗口：界面按 k token 输入（1k = 1000 token），落盘仍是 token。 */
 const K_UNIT = 1000;
@@ -462,7 +471,7 @@ function newModel(id) {
     contextTokens: presetContextK(id) * K_UNIT,
     outputTokens: 0,
     supportImages: true,
-    reasoning: { param: '', values: [] },
+    thinkingLevel: 'default',
   };
 }
 
@@ -474,15 +483,12 @@ function cleanModel(m) {
     contextTokens: toTokens(contextK(m.contextTokens, m.id), m.id),
     outputTokens: clampOutputTokens(m.outputTokens),
     supportImages: m.supportImages !== false,
-    reasoning: {
-      param: String((m.reasoning && m.reasoning.param) || '').trim(),
-      values: ((m.reasoning && m.reasoning.values) || []).map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
-    },
+    thinkingLevel: AI_THINKING_LEVELS.includes(m.thinkingLevel) ? m.thinkingLevel : 'default',
   };
 }
 
 function cleanService(svc) {
-  return { id: svc.id, name: String(svc.name || '').trim(), baseUrl: String(svc.baseUrl || '').trim(), apiKey: String(svc.apiKey || ''), models: (svc.models || []).map(cleanModel) };
+  return { id: svc.id, name: String(svc.name || '').trim(), apiType: svc.apiType === 'anthropic-messages' ? svc.apiType : 'openai-completions', baseUrl: String(svc.baseUrl || '').trim(), apiKey: String(svc.apiKey || ''), models: (svc.models || []).map(cleanModel) };
 }
 
 /** 手输的模型 ID：非空、不含空白、长度受主进程 normalize 的 120 上限约束。 */
@@ -511,7 +517,7 @@ const emptyModelDlg = () => ({
   contextK: 0,
   outputK: 0,
   supportImages: true,
-  reasoning: { param: '', values: [] },
+  thinkingLevel: 'default',
 });
 
 const emptyPicker = () => ({ visible: false, service: null, loading: false, error: '', filter: '', rows: [] });
@@ -534,8 +540,7 @@ export default {
       rulesSeed: [],
       /** 编辑模型弹框：svcId/modelId 定位目标行，其余是可编辑的别名与高级配置副本。 */
       modelDlg: emptyModelDlg(),
-      /** 思考模式可选值的待输入草稿。 */
-      reasonDraft: '',
+      thinkingLevels: AI_THINKING_LEVELS,
       /** 模型行拖动排序：svcId + from 标记被拖行，to 是插入位置（0 ~ length），-1 表示未在拖。 */
       modelDrag: { svcId: '', from: -1, to: -1 },
       picker: emptyPicker(),
@@ -546,7 +551,7 @@ export default {
       /** 服务商删除按钮的虚拟触发节点（按服务 id 存放按钮 DOM） */
       svcDelTipRefs: shallowReactive({}),
       searchTesting: false,
-      ai: { ...AI_DEFAULTS, services: [], defaultRef: null },
+      ai: { ...AI_DEFAULTS, compaction: { ...AI_DEFAULTS.compaction }, services: [], defaultRef: null },
     };
   },
   computed: {
@@ -590,6 +595,8 @@ export default {
     },
   },
   created() {
+    this._permissionRequestId = 0;
+    this._searchTestId = 0;
     // 模板里引用的静态界限值：普通实例字段，不需要 Vue 观测
     this.AI_LIMITS = AI_LIMITS;
     this.CTX_OUT_PRESETS = AI_CTX_OUT_PRESETS;
@@ -600,9 +607,15 @@ export default {
     this._ruleBaseKeys = new Set();
     if (this.seed) this.applySeed(this.seed);
   },
+  beforeUnmount() {
+    this.reset();
+  },
   methods: {
     /** 用已落盘的 settings.ai 重建整个 AI 分区：草稿、弹框与悬停提示一并归零。 */
     applySeed(raw) {
+      this._permissionRequestId++;
+      this._searchTestId++;
+      this.searchTesting = false;
       const ai = raw || {};
       const services = (Array.isArray(ai.services) ? ai.services : []).map(cleanService);
       const ref = ai.defaultRef;
@@ -616,6 +629,7 @@ export default {
       this.ai = {
         ...AI_DEFAULTS,
         ...ai,
+        compaction: { ...AI_DEFAULTS.compaction, ...ai.compaction },
         permission: AI_PERMISSIONS.some((p) => p.id === ai.permission) ? ai.permission : AI_DEFAULTS.permission,
         // 规则在弹窗里维护草稿，主进程保存时会再归一化一次；这里只筛掉读不懂的条目
         permissionRules: (Array.isArray(ai.permissionRules) ? ai.permissionRules : [])
@@ -633,6 +647,8 @@ export default {
     },
     /** 「完全访问」跳过所有审批，与面板内切换共用同一条风险确认；取消就不改级别。 */
     setAiPermission(id) {
+      const request = ++this._permissionRequestId;
+      const ai = this.ai;
       if (id !== 'full' || this.ai.permission === 'full') {
         this.ai.permission = id;
         return;
@@ -641,7 +657,9 @@ export default {
         confirmButtonText: t('ai.fullOk'),
         cancelButtonText: t('msg.cancel'),
         type: 'warning',
-      }).then(() => { this.ai.permission = 'full'; }).catch(() => {});
+      }).then(() => {
+        if (this.ai === ai && request === this._permissionRequestId) ai.permission = 'full';
+      }).catch(() => {});
     },
     /** 弹窗「应用」只写回设置草稿，落盘仍由设置底部「保存」统一提交。 */
     onRulesApply(rules) {
@@ -649,7 +667,9 @@ export default {
     },
     /** 其它窗口的审批卡「始终允许」直接写盘；保存前把基线之外的新规则并入草稿，避免旧快照覆盖它们。 */
     async mergePersistedRules() {
+      const ai = this.ai;
       const latest = unwrap(await api.getSettings());
+      if (this.ai !== ai) return;
       const persisted = Array.isArray(latest && latest.ai && latest.ai.permissionRules) ? latest.ai.permissionRules : [];
       const extra = persisted.filter((rule) => rule && typeof rule === 'object'
         && typeof rule.action === 'string' && typeof rule.resource === 'string'
@@ -674,7 +694,7 @@ export default {
     },
     addService() {
       const id = 'svc-' + crypto.randomUUID();
-      this.ai.services = [...this.ai.services, { id, name: '', baseUrl: '', apiKey: '', models: [] }];
+      this.ai.services = [...this.ai.services, { id, name: '', apiType: 'openai-completions', baseUrl: '', apiKey: '', models: [] }];
       this.draft[id] = newModelDraft();
       this.newSvcIds.add(id);
     },
@@ -730,11 +750,16 @@ export default {
         this.$message.error(t('auth.needElectron'));
         return;
       }
-      this.searchKey.checking = true;
+      const state = this.searchKey;
+      const search = this.ai.search;
+      const key = search.apiKey;
+      const current = () => this.searchKey === state && this.ai.search === search && search.apiKey === key;
+      state.checking = true;
       try {
         const r = unwrap(await api.verifySystemAuth(t('auth.viewKeyReason')));
+        if (!current()) return;
         if (r && r.ok) {
-          this.searchKey.visible = true;
+          state.visible = true;
         } else {
           const code = (r && r.code) || '';
           let msg = t('auth.failed');
@@ -744,13 +769,14 @@ export default {
           this.$message.error(msg);
         }
       } catch (e) {
+        if (!current()) return;
         const code = e.code || '';
         let msg = e.message || t('auth.failed');
         if (/Canceled|UserCanceled/i.test(code)) msg = t('auth.canceled');
         else if (/NotConfigured/i.test(code)) msg = t('auth.notConfigured');
         this.$message.error(msg);
       } finally {
-        this.searchKey.checking = false;
+        state.checking = false;
       }
     },
     /** 搜索测试：按当前所选服务商发一条真实查询，成功与否都用提示条给出。 */
@@ -760,6 +786,9 @@ export default {
         this.$message.warning(t('settings.ai.searchTestNeedKey'));
         return;
       }
+      const search = this.ai.search;
+      const request = ++this._searchTestId;
+      const current = () => this.ai.search === search && request === this._searchTestId;
       this.searchTesting = true;
       const started = Date.now();
       try {
@@ -771,11 +800,11 @@ export default {
           freshness: this.ai.search.freshness,
           query: SEARCH_TEST_QUERIES[this.ai.search.provider] || 'hello world',
         }));
-        this.$message.success(t('settings.ai.testOk', { ms: Date.now() - started }));
+        if (current()) this.$message.success(t('settings.ai.testOk', { ms: Date.now() - started }));
       } catch (e) {
-        this.$message.error(this.aiErrorText(e));
+        if (current()) this.$message.error(this.aiErrorText(e));
       } finally {
-        this.searchTesting = false;
+        if (current()) this.searchTesting = false;
       }
     },
     /** 删除按钮的 hover 提示：popconfirm 的 reference 里包 tooltip 会互相抢触发，改用虚拟触发绑到按钮 DOM */
@@ -827,22 +856,8 @@ export default {
         contextK: contextK(model.contextTokens, model.id),
         outputK: outputK(model.outputTokens),
         supportImages: model.supportImages !== false,
-        reasoning: {
-          param: String((model.reasoning && model.reasoning.param) || ''),
-          values: ((model.reasoning && model.reasoning.values) || []).slice(),
-        },
+        thinkingLevel: model.thinkingLevel || 'default',
       };
-      this.reasonDraft = '';
-    },
-    addReasonValue() {
-      const v = String(this.reasonDraft || '').trim();
-      if (!v) return;
-      if (this.modelDlg.reasoning.values.includes(v)) {
-        this.$message.warning(t('settings.ai.reasonValueExists'));
-        return;
-      }
-      this.modelDlg.reasoning.values.push(v);
-      this.reasonDraft = '';
     },
     /** 下拉选「默认」（0）时按模型 ID 预置窗口 / 输出留空自适应；别名留空回落模型 ID。 */
     saveModelEdit() {
@@ -857,10 +872,7 @@ export default {
       model.contextTokens = toTokens(dlg.contextK, model.id);
       model.outputTokens = dlg.outputK > 0 ? dlg.outputK * K_UNIT : 0;
       model.supportImages = !!dlg.supportImages;
-      model.reasoning = {
-        param: String(dlg.reasoning.param || '').trim(),
-        values: dlg.reasoning.values.map((v) => String(v).trim()).filter(Boolean).slice(0, 10),
-      };
+      model.thinkingLevel = dlg.thinkingLevel;
       dlg.visible = false;
     },
     /** 模型行的测试连接：跳过 /models 捷径，用该模型真实补全一次才算数。 */
@@ -876,7 +888,7 @@ export default {
       }
       model.testing = true;
       try {
-        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiKey: svc.apiKey, model: model.id, requireModel: true }));
+        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiType: svc.apiType, apiKey: svc.apiKey, model: model.id, requireModel: true }));
         this.$message.success(t('settings.ai.testOk', { ms: r.ms }));
       } catch (e) {
         this.$message.error(this.aiErrorText(e));
@@ -958,16 +970,18 @@ export default {
       const existing = new Set((svc.models || []).map((m) => m.id));
       svc.picking = true;
       this.picker = { visible: true, service: svc, loading: true, error: '', filter: '', rows: [] };
+      const picker = this.picker;
       try {
-        const r = unwrap(await api.aiModels({ baseUrl: svc.baseUrl, apiKey: svc.apiKey }));
+        const r = unwrap(await api.aiModels({ baseUrl: svc.baseUrl, apiType: svc.apiType, apiKey: svc.apiKey }));
         // 网关回什么 ID 都有可能：含空格或超长的 ID 主进程收不下，别让用户勾一个存不进去的
-        this.picker.rows = (r.models || [])
+        if (this.picker !== picker || !picker.visible) return;
+        picker.rows = (r.models || [])
           .filter((id) => MODEL_ID_RE.test(String(id)))
           .map((id) => ({ id, added: existing.has(id), picked: false }));
       } catch (e) {
-        this.picker.error = this.aiErrorText(e);
+        if (this.picker === picker && picker.visible) picker.error = this.aiErrorText(e);
       } finally {
-        this.picker.loading = false;
+        picker.loading = false;
         svc.picking = false;
       }
     },
@@ -996,7 +1010,7 @@ export default {
       }
       svc.testing = true;
       try {
-        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiKey: svc.apiKey, model: svc.models[0] ? svc.models[0].id : '' }));
+        const r = unwrap(await api.aiTest({ baseUrl: svc.baseUrl, apiType: svc.apiType, apiKey: svc.apiKey, model: svc.models[0] ? svc.models[0].id : '' }));
         this.$message.success(t('settings.ai.testOk', { ms: r.ms }));
       } catch (e) {
         this.$message.error(this.aiErrorText(e));
@@ -1025,6 +1039,7 @@ export default {
         commandTimeoutSec: Number(this.ai.commandTimeoutSec) || AI_DEFAULTS.commandTimeoutSec,
         maxTurns: Number(this.ai.maxTurns) || AI_DEFAULTS.maxTurns,
         temperature: Number.isFinite(temp) ? temp : AI_DEFAULTS.temperature,
+        compaction: { ...this.ai.compaction },
         services,
         defaultRef: refOk ? { serviceId: ref.serviceId, modelId: ref.modelId } : null,
         search: {
@@ -1039,6 +1054,8 @@ export default {
     },
     /** 切换搜索服务商就清掉自填地址：自建代理只对配置时的那家有意义，残留会指向错误的端点。 */
     onSearchProviderChange() {
+      this._searchTestId++;
+      this.searchTesting = false;
       this.ai.search.baseUrl = '';
     },
     /** 保存前收尾：开着的模型编辑弹框一并提交（原行内编辑也是点保存即生效），手输框残留的 ID 必须先生效或清空。 */
@@ -1067,14 +1084,11 @@ export default {
         : t('settings.ai.baseUrlMissing', { name: t('settings.ai.serviceUnnamed') }));
       return false;
     },
-    /** 明文 HTTP 不拦（内网网关确实这么部署），但要提醒 Key 和命令内容会被窃听。 */
-    isInsecureUrl(url) {
-      return /^http:\/\//i.test(String(url || '').trim());
-    },
     /** 清掉本次留下的临时状态：这些都是「点了但没保存」的东西，重开弹窗时不能带进来。 */
     reset() {
+      this._permissionRequestId++;
+      this._searchTestId++;
       this.rulesOpen = false;
-      this.reasonDraft = '';
       this.modelDrag = { svcId: '', from: -1, to: -1 };
       this.searchKey = { visible: false, checking: false };
       this.searchTesting = false;
@@ -1164,9 +1178,9 @@ export default {
   --el-button-hover-link-text-color: var(--el-color-primary-light-3);
 }
 .svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.svc-grid-provider { grid-template-columns: minmax(150px, 1fr) 1.4fr 1.4fr; }
 .svc-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .svc-field > span { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
-.svc-warn { color: var(--warning); }
 .svc-models { margin-top: 10px; padding-top: 8px; border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent); }
 .svc-models-head { display: flex; align-items: center; gap: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); margin-bottom: 2px; }
 .svc-models-head .el-button.head-plus { padding: 0; height: 18px; font-size: calc(13px * var(--fs-scale)); color: var(--accent); }
@@ -1281,12 +1295,6 @@ export default {
 /* 通用 radio-group 是竖排且 margin-right:0，这里提高特异性让两项横排并留出间距 */
 .el-radio-group.mdlg-radio-row { display: inline-flex; flex-direction: row; align-items: center; gap: 24px; }
 .el-radio-group.mdlg-radio-row .el-radio { margin-right: 0; }
-.mdlg-reason { display: flex; flex-direction: column; gap: 8px; }
-.mdlg-reason-param { display: flex; align-items: center; gap: 10px; }
-.mdlg-reason-param > span { flex: none; width: 72px; font-size: calc(12px * var(--fs-scale)); color: var(--text-2); }
-.mdlg-reason-param .el-input { flex: 1; min-width: 0; }
-.mdlg-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; }
-.mdlg-tags .el-input { flex: 1; min-width: 150px; }
 .svc-key-reveal {
   display: inline-flex;
   align-items: center;

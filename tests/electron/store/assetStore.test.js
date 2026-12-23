@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,7 @@ Module._load = function (request) {
   if (request === 'electron') {
     return {
       app: { getPath: () => tmp, isPackaged: false },
+      ipcMain: { on() {} },
       safeStorage: {
         isAsyncEncryptionAvailable: async () => encryptionAvailable,
         encryptStringAsync: async (s) => {
@@ -29,14 +30,46 @@ Module._load = function (request) {
 };
 afterAll(() => { Module._load = origLoad; });
 
-const loadStore = () => import('../../../electron/store/assetStore');
+const loadStore = () => import('@/electron/store/assetStore');
 
 const CIPHER = 'novoterminal1:';
+
+it('最近连接补齐 Telnet 默认端口，并拒绝带端口的未知协议', async () => {
+  const { AssetStore } = await loadStore();
+  const asset = { id: 'a-fixture', name: 'Fixture', host: 'fixture.invalid' };
+  const store = {
+    data: { recent: [] }, findAsset: () => ({ asset }),
+    persistSoon: vi.fn(), recentCap: () => 50,
+  };
+  await expect(AssetStore.prototype.pushRecent.call(store, asset, { id: 'telnet' }))
+    .resolves.toMatchObject([{ method: 'telnet', port: 23 }]);
+  await expect(AssetStore.prototype.pushRecent.call(store, asset, { id: 'unknown', port: 1234 })).resolves.toBeNull();
+  expect(store.data.recent).toHaveLength(1);
+  expect(store.persistSoon).toHaveBeenCalledOnce();
+});
 
 function readStore(file) {
   const raw = fs.readFileSync(file, 'utf8');
   return JSON.parse(raw.startsWith(CIPHER) ? Buffer.from(raw.slice(CIPHER.length), 'base64').toString() : raw);
 }
+
+it('迟到的凭证答复不能重新启用已删除的访问方式', async () => {
+  const { AssetStore } = await loadStore();
+  const previous = { id: 'fixture', host: 'fixture.invalid', methods: { rdp: { port: 3389 } } };
+  const current = { ...previous, methods: {} };
+  const group = { nodes: [current] };
+  const library = {};
+  const store = {
+    library, findAsset: () => ({ asset: current, group }), L: (zh) => zh,
+    replaceData: vi.fn(), data: { groups: [group] },
+  };
+  const request = AssetStore.prototype.rememberMethodAuth.call(
+    store, previous.id, 'rdp', { mode: 'inline', user: 'fixture', pass: 'test-only' },
+    { asset: previous, library },
+  );
+  await expect(request).rejects.toMatchObject({ code: 'AUTH_CANCELED' });
+  expect(store.replaceData).not.toHaveBeenCalled();
+});
 
 describe('设置写入边界', () => {
   it('外部设置里的脏值按设置页同一套边界收敛', async () => {
@@ -81,6 +114,151 @@ describe('凭证加密落盘', () => {
 
   afterEach(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('连续缩放请求在串行写入时逐次累加缩放比例', async () => {
+    const { AssetStore, clampedZoom } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const registerAppIpc = Module.createRequire(import.meta.url)('@/electron/ipc/app');
+    const handlers = new Map();
+    const applyZoom = vi.fn();
+    registerAppIpc({ handle: (name, fn) => handlers.set(name, fn), store, applyZoom, clampedZoom });
+    const zoom = handlers.get('app:zoom-step');
+    const pending = Promise.withResolvers();
+    beforeEncrypt = () => pending.promise;
+    const sizing = [zoom({}, { delta: 10 }), zoom({}, { delta: 10 })];
+    pending.resolve();
+    await expect(Promise.all(sizing)).resolves.toEqual([{ zoom: 110 }, { zoom: 120 }]);
+    expect(applyZoom).toHaveBeenCalledTimes(2);
+    expect(readStore(store.file).settings.zoom).toBe(120);
+  });
+
+  it('备份恢复按最终资产和凭证校验主凭证与方式级引用', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const auth = { mode: 'credential', credentialId: 'main' };
+    const methods = { ssh: { auth: { ...auth, use: 'custom', credentialId: 'custom' } } };
+    const assets = JSON.stringify([{ id: 'g', nodes: [{ id: 'a', auth, methods }] }]);
+    const credentials = JSON.stringify([{ id: 'main' }, { id: 'custom' }]);
+    const missing = { code: 'BACKUP_MISSING_CREDENTIAL' };
+    await expect(store.importGroups(assets)).rejects.toMatchObject(missing);
+    await store.restoreData({ assets, credentials });
+    const before = fs.readFileSync(store.file);
+    for (const id of ['main', 'custom']) {
+      await expect(store.importCredentials(JSON.stringify([{ id }]))).rejects.toMatchObject(missing);
+      expect(store.snapshot().credentials).toHaveLength(2);
+      expect(fs.readFileSync(store.file)).toEqual(before);
+    }
+    await store.restoreData({ assets: '[]', credentials: '[]' });
+    expect(store.snapshot().credentials).toEqual([]);
+  });
+
+  it('拒绝同组和跨组的重复资产 ID，保留原库', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'original' });
+    const before = store.snapshot();
+    const node = { id: 'dup' };
+    for (const groups of [
+      [{ id: 'g', nodes: [node, node] }],
+      [{ id: 'g', nodes: [node] }, { id: 'h', nodes: [node] }],
+    ]) {
+      await expect(store.importGroups(JSON.stringify(groups))).rejects.toMatchObject({ code: 'BACKUP_BAD_FORMAT' });
+      expect(store.snapshot()).toEqual(before);
+    }
+  });
+
+  it('同级分组不能重名，跨级、改名与移动同样校验', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'ops' });
+    await expect(store.createGroup({ name: 'ops' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await expect(store.createGroup({ name: ' OPS ' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    const prod = (await store.createGroup({ name: 'prod' })).groups.find((g) => g.name === 'prod');
+    const sub = (await store.createGroup({ name: 'ops', pid: prod.id })).groups.find((g) => g.pid === prod.id);
+    expect(sub).toMatchObject({ name: 'ops', pid: prod.id });
+    await expect(store.updateGroup(prod.id, { name: 'OPS' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await expect(store.updateGroup(sub.id, { pid: '' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await expect(store.reorderGroups({ fromId: sub.id, toGid: '' })).rejects.toMatchObject({ code: 'GROUP_NAME_DUPLICATE' });
+    await store.updateGroup(prod.id, { name: 'PROD' });
+    await store.updateGroup(sub.id, { name: 'ops2' });
+    await store.reorderGroups({ fromId: sub.id, toGid: '' });
+    expect(store.getGroups().find((g) => g.id === sub.id).pid).toBe('');
+  });
+
+  it('已有库中资产 ID 重复时拒绝批量误删或误改', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'fixture' });
+    const nodes = store.data.groups[0].nodes;
+    nodes.push({ id: 'dup', host: 'first' }, { id: 'dup', host: 'second' });
+    const error = { code: 'DUPLICATE_ASSET_ID' };
+    await expect(store.deleteAsset('dup')).rejects.toMatchObject(error);
+    await expect(store.updateAsset('dup', { host: 'third' })).rejects.toMatchObject(error);
+    await expect(store.reorderAsset({ assetId: 'dup' })).rejects.toMatchObject(error);
+    expect(store.data.groups[0].nodes.map((a) => a.host)).toEqual(['first', 'second']);
+  });
+
+  it('手填凭证允许边界长度，超长时拒绝新建、编辑和记住凭证', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'fixture' });
+    const gid = store.getGroups()[0].id;
+    const auth = { mode: 'inline', user: 'u'.repeat(256), pass: 'p'.repeat(8192) };
+    const error = { code: 'CREDENTIAL_TOO_LONG' };
+    await expect(store.createAsset(gid, { auth: { ...auth, user: auth.user + 'u' } })).rejects.toMatchObject(error);
+    const { asset } = await store.createAsset(gid, { auth, methods: { ssh: {} } });
+    const custom = { ...auth, use: 'custom', pass: auth.pass + 'p' };
+    await expect(store.updateAsset(asset.id, { methods: { ssh: { auth: custom } } })).rejects.toMatchObject(error);
+    await expect(store.rememberMethodAuth(asset.id, 'ssh', custom)).rejects.toMatchObject(error);
+    expect(store.findAsset(asset.id).asset.auth).toEqual(auth);
+    expect(store.findAsset(asset.id).asset.methods.ssh.auth).toBeUndefined();
+  });
+
+  it('资产删除后忽略晚到的连接记录', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'fixture' });
+    const { asset } = await store.createAsset(store.getGroups()[0].id, { name: 'fixture' });
+    await store.pushRecent(asset, { id: 'ssh', port: 22 });
+    expect(store.snapshot().recent).toHaveLength(1);
+    await store.deleteAsset(asset.id);
+    await store.pushRecent(asset, { id: 'ssh', port: 22 });
+    expect(store.snapshot().recent).toEqual([]);
+    await store.flushPersist();
+  });
+
+  it('失败的分组、资产和凭证变更保持内存与磁盘一致，之后重试只保存一份', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'existing group' });
+    const gid = store.getGroups()[0].id;
+    const { asset } = await store.createAsset(gid, { name: 'existing asset' });
+    await store.createCredential({ name: 'existing credential', kind: 'password', pass: 'fixture' });
+    const cid = store.snapshot().credentials[0].id;
+    const previous = store.snapshot();
+
+    encryptionAvailable = false;
+    await expect(store.createGroup({ name: 'retry group' })).rejects.toMatchObject({ code: 'STORE_ENCRYPT_UNAVAILABLE' });
+    await expect(store.updateAsset(asset.id, { name: 'unsaved asset' })).rejects.toThrow();
+    await expect(store.updateCredential(cid, { name: 'unsaved credential', kind: 'password', pass: 'fixture' })).rejects.toThrow();
+    await expect(store.updateAsset(asset.id, { gid: 'missing', name: 'bad move' })).rejects.toThrow();
+    expect(store.snapshot()).toEqual(previous);
+
+    encryptionAvailable = true;
+    await store.createGroup({ name: 'retry group' });
+    const written = readStore(store.file);
+    expect(written.groups.filter((g) => g.name === 'retry group')).toHaveLength(1);
+    expect(written.groups.find((g) => g.id === gid).nodes[0].name).toBe('existing asset');
+    expect(written.credentials.find((c) => c.id === cid).name).toBe('existing credential');
   });
 
   it('失败的设置写入不会改变内存，后续正常写入也不会捎带失败设置', async () => {
@@ -161,6 +339,33 @@ describe('凭证加密落盘', () => {
     encryptionAvailable = true;
   });
 
+  it('分组、资产和凭证删除落盘失败后，下一次保存仍保留原数据', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'empty group' });
+    await store.createGroup({ name: 'group with asset' });
+    const empty = store.getGroups().find((g) => g.name === 'empty group');
+    const group = store.getGroups().find((g) => g.name === 'group with asset');
+    const { asset } = await store.createAsset(group.id, { name: 'asset', host: 'fixture.invalid' });
+    await store.importCredentials(JSON.stringify([{ id: 'fixture-credential', name: 'credential', pass: 'fixture' }]));
+    const before = readStore(store.file);
+
+    encryptionAvailable = false;
+    await expect(store.deleteGroup(empty.id)).rejects.toThrow(/encryption unavailable/);
+    await expect(store.deleteAsset(asset.id)).rejects.toThrow(/encryption unavailable/);
+    await expect(store.deleteCredential('fixture-credential')).rejects.toThrow(/encryption unavailable/);
+    expect(store.findGroup(empty.id)).toBeTruthy();
+    expect(store.findAsset(asset.id)).toBeTruthy();
+    expect(store.findCredential('fixture-credential')).toBeTruthy();
+
+    encryptionAvailable = true;
+    await store.updateSettings({ zoom: 120 });
+    const after = readStore(store.file);
+    expect(after.groups).toEqual(before.groups);
+    expect(after.credentials).toEqual(before.credentials);
+  });
+
   it('按 Electron 的异步解密返回格式读回加密资产库并验证主库', async () => {
     const { AssetStore } = await loadStore();
     const store = new AssetStore();
@@ -228,6 +433,138 @@ describe('凭证加密落盘', () => {
     expect(readStore(source).settings.lang).toBe('en');
     expect(readStore(destination)).toEqual({ settings: { lang: 'zh' }, groups: [] });
     expect(store.getSettings().lang).toBe('zh');
+  });
+
+  it('切换到损坏的库时保留原库和位置，发现有效备份后仍可切换', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'original group' });
+    const active = store.file;
+    const library = store.library;
+    const other = path.join(tmp, 'corrupt');
+    fs.mkdirSync(other);
+    const target = path.join(other, 'novoterminal.json');
+    fs.writeFileSync(target, 'unreadable');
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(store.setCustomPath(other)).rejects.toMatchObject({ code: 'STORE_UNREADABLE' });
+      expect(store.file).toBe(active);
+      expect(store.library).toBe(library);
+      expect(store.getGroups().some((g) => g.name === 'original group')).toBe(true);
+      expect(new AssetStore().file).toBe(active);
+      expect(fs.readFileSync(target, 'utf8')).toBe('unreadable');
+
+      fs.writeFileSync(target + '.bak', JSON.stringify({ settings: { lang: 'en' } }));
+      await store.setCustomPath(other);
+      expect(store.file).toBe(target);
+      expect(store.library).not.toBe(library);
+      expect(store.getSettings().lang).toBe('en');
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+
+  it('损坏库留档失败时保留主库和备份，重试留档成功后才写入新库', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    fs.mkdirSync(store.dataDir(), { recursive: true });
+    fs.writeFileSync(store.file, 'damaged main');
+    fs.writeFileSync(store.backupFile, 'damaged backup');
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await store.init().finally(() => quiet.mockRestore());
+    const copyFile = fs.copyFileSync;
+    const copy = vi.spyOn(fs, 'copyFileSync').mockImplementation((from, to, flags) => {
+      if (from === store.backupFile) throw Object.assign(new Error('archive unavailable'), { code: 'EPERM' });
+      return copyFile(from, to, flags);
+    });
+    try {
+      await expect(store.updateSettings({ lang: 'en' })).rejects.toMatchObject({ code: 'STORE_ARCHIVE_FAILED' });
+      expect(fs.readFileSync(store.file, 'utf8')).toBe('damaged main');
+      expect(fs.readFileSync(store.backupFile, 'utf8')).toBe('damaged backup');
+      expect(store.archiveBeforeOverwrite).toBe(true);
+    } finally {
+      copy.mockRestore();
+    }
+    await store.updateSettings({ lang: 'en' });
+    expect(readStore(store.file).settings.lang).toBe('en');
+    const archives = fs.readdirSync(store.dataDir()).filter((name) => name.startsWith('unreadable-'));
+    const complete = archives.map((name) => path.join(store.dataDir(), name))
+      .find((dir) => fs.existsSync(path.join(dir, 'novoterminal.json.bak')));
+    expect(complete).toBeTruthy();
+    expect(fs.readFileSync(path.join(complete, 'novoterminal.json'), 'utf8')).toBe('damaged main');
+    expect(fs.readFileSync(path.join(complete, 'novoterminal.json.bak'), 'utf8')).toBe('damaged backup');
+  });
+
+  it('搬迁到空目录时保留同一库的归档身份', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const scope = store.library;
+    const target = path.join(tmp, 'new-location');
+    await store.setCustomPath(target);
+    expect(store.library).toBe(scope);
+    expect(scope.dataDir).toBe(target);
+  });
+
+  it('选择当前数据目录的联接不会切库或重写数据位置', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const original = store.file;
+    const library = store.library;
+    const alias = path.join(tmp, 'alias');
+    fs.symlinkSync(store.dataDir(), alias, 'junction');
+    await expect(store.setCustomPath(alias)).resolves.toBe(original);
+    expect(store.file).toBe(original);
+    expect(store.library).toBe(library);
+  });
+
+  it('迁移目标位于附带目录时，在创建新库和修改指针前拒绝', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    const active = store.file;
+    const target = path.join(store.dataDir(), 'ai-sessions', 'new-library');
+    await expect(store.setCustomPath(target)).rejects.toMatchObject({ code: 'STORE_PATH_OVERLAP' });
+    expect(store.file).toBe(active);
+    expect(new AssetStore().file).toBe(active);
+    expect(fs.existsSync(path.join(target, 'novoterminal.json'))).toBe(false);
+  });
+
+  it('排队的 AI 审批写入不会把旧库的服务配置和规则带到新库', async () => {
+    const { AssetStore } = await loadStore();
+    const { AiManager } = await import('@/electron/ai/aiManager');
+    const store = new AssetStore();
+    await store.init();
+    await store.updateSettings({ ai: { enabled: true, services: [{ id: 'fixture', apiKey: 'local fixture' }] } });
+    const oldFile = store.file;
+    const target = path.join(tmp, 'other');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'novoterminal.json'), '{"settings":{"ai":{"enabled":false,"services":[]}}}');
+    const queued = Promise.withResolvers();
+    const waiting = store.runWrite(() => queued.promise);
+    const conv = { sessionId: 'ssh-fixture', library: store.library };
+    const switching = store.setCustomPath(target);
+    const manager = new AiManager({ store });
+    const remembering = manager._rememberRules([{ action: 'read', resource: 'test.txt', effect: 'allow' }], conv);
+    queued.resolve();
+    await Promise.all([waiting, switching, remembering]);
+    expect(store.getSettings().ai).toMatchObject({ enabled: false, services: [] });
+    expect(readStore(oldFile).settings.ai.services).toEqual([{ id: 'fixture', apiKey: 'local fixture' }]);
+  });
+
+  it('同一库的连续审批写入会按落盘顺序合并规则', async () => {
+    const { AssetStore } = await loadStore();
+    const { AiManager } = await import('@/electron/ai/aiManager');
+    const store = new AssetStore();
+    await store.init();
+    const manager = new AiManager({ store });
+    const conv = { sessionId: 'ssh-fixture', library: store.library };
+    await Promise.all(['first.txt', 'second.txt'].map((resource) => manager._rememberRules(
+      [{ action: 'read', resource, effect: 'allow' }], conv,
+    )));
+    expect(store.getSettings().ai.permissionRules.map((rule) => rule.resource)).toEqual(['first.txt', 'second.txt']);
   });
 });
 

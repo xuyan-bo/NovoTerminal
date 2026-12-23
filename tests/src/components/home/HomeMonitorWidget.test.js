@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { api, dashboard, monitoredAssets } from '../../../../src/store';
-import HomeMonitorWidget from '../../../../src/components/home/HomeMonitorWidget.vue';
+import { api, dashboard, monitoredAssets } from '@/src/store';
+import HomeMonitorWidget from '@/src/components/home/HomeMonitorWidget.vue';
 
-vi.mock('../../../../src/store', () => ({
+vi.mock('@/src/store', () => ({
   api: { homeMonitorSet: vi.fn() },
   unwrap: (response) => response,
   dashboard: { monitorIntervalSec: 4 },

@@ -332,7 +332,7 @@
       </div>
       <!-- 会话进度条：每条用户提问一个刻度，悬停拉长并预览该轮内容，点击跳转到那次对话 -->
       <div
-        v-if="railAnchors.length > 1"
+        v-if="workspace && railAnchors.length > 1"
         class="ai-rail"
         :style="{ height: Math.min(railAnchors.length * 12, 420) + 'px' }"
         @mouseleave="railHover = -1"
@@ -349,7 +349,7 @@
           @click="jumpAnchor(a, i)"
         ><i class="rail-bar"></i></button>
       </div>
-      <div v-if="railTip" class="rail-tip" :style="{ top: railTipTop + 'px' }">
+      <div v-if="workspace && railTip" class="rail-tip" :style="{ top: railTipTop + 'px' }">
         <div v-if="railTip.q" class="rail-tip-q">{{ railTip.q }}</div>
         <div v-if="railTip.a" class="rail-tip-a">{{ railTip.a }}</div>
       </div>
@@ -739,8 +739,8 @@
               <el-option v-for="m in g.options" :key="m.key" :label="m.label" :value="m.key" />
             </el-option-group>
           </el-select>
-          <el-tooltip v-if="ctx.window" placement="top">
-            <template #content>
+          <el-popover v-if="ctx.window" placement="top" trigger="click" :width="244">
+            <template #default>
             <div class="ctx-pop">
               <div class="ctx-line is-head"><span>{{ $t('ai.ctxTip') }}</span><b class="mono">{{ ctx.pct }}%</b></div>
               <div class="ctx-line"><span>{{ $t('ai.ctxWindow') }}</span><b class="mono">{{ fmtTok(ctx.window) }}</b></div>
@@ -752,18 +752,24 @@
                 <div class="ctx-line is-sub"><span>{{ $t('ai.ctxHistory') }}</span><b class="mono">{{ fmtTok(ctx.parts.messages) }}</b></div>
               </template>
               <div class="ctx-line"><span>{{ $t('ai.ctxLeft') }}</span><b class="mono">{{ fmtTok(ctxLeft) }}</b></div>
+              <el-button class="ctx-compact" :disabled="running || !items.length" :loading="compacting" @click="compactNow">
+                {{ $t('ai.compactNow') }}
+              </el-button>
             </div>
             </template>
-            <el-progress
-              class="ctx-ring"
-              type="circle"
-              :width="28"
-              :stroke-width="4"
-              :percentage="ctx.pct"
-              :color="ctxColor"
-              :show-text="false"
-            />
-          </el-tooltip>
+            <template #reference>
+              <button class="ctx-ring" type="button" :aria-label="$t('ai.ctxTip')">
+                <el-progress
+                  type="circle"
+                  :width="28"
+                  :stroke-width="4"
+                  :percentage="ctx.pct"
+                  :color="ctxColor"
+                  :show-text="false"
+                />
+              </button>
+            </template>
+          </el-popover>
           <button
             v-if="running"
             type="button"
@@ -793,17 +799,18 @@
 
 <script>
 import { ElImageViewer, ElMessageBox } from 'element-plus';
-import { api, unwrap, store, setAiTargets, setAiSession, dropAiSession, releaseAiTarget, releaseAiTargets, retainWorkspaceTargetTransport, aiTargetRefCount, findAsset, sshAssets } from '../../store';
-import { t } from '../../i18n';
-import { AI_PERMISSIONS } from '../../constants';
-import AiMarkdown from '../common/AiMarkdown.vue';
-import HomeAssetPickerDialog from '../home/HomeAssetPickerDialog.vue';
-import AiSessionList from './AiSessionList.vue';
-import { isElementIcon } from '../../lib/icons';
+import { api, unwrap, store, setAiTargets, setAiSession, dropAiSession, releaseAiTarget, releaseAiTargets, retainWorkspaceTargetTransport, aiTargetRefCount, findAsset, sshAssets } from '@/src/store';
+import { t } from '@/src/i18n';
+import { AI_PERMISSIONS } from '@/src/constants';
+import { computed } from 'vue';
+import AiMarkdown from '@/src/components/common/AiMarkdown.vue';
+import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
+import AiSessionList from '@/src/components/panels/AiSessionList.vue';
+import { isElementIcon } from '@/src/lib/icons';
 import {
   nextKey, nextUserId, pad2, clip, fmtS, fmtK, fmtBytes,
   isUserRow, EMPTY_CTX, newTurn, splitSegments, isBadStep, closeTurn, rowsFromRecord,
-} from '../../lib/aiSession';
+} from '@/src/lib/aiSession';
 
 const LINE_LIMIT = 120;
 const BOX_MIN_H = 88;
@@ -909,6 +916,7 @@ export default {
       running: false,
       /** 已点停止、等主进程收尾：按钮转圈并禁用，避免这段时间看起来「点了没反应」 */
       stopping: false,
+      compacting: false,
       error: null,
       /** 自动跟随底部；用户往上翻阅时暂停，出现「回到底部」胶囊。 */
       follow: true,
@@ -1195,7 +1203,7 @@ export default {
       return mapped;
     },
     errorNeedsSettings() {
-      return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL', 'AI_VISION'].includes(this.error && this.error.code);
+      return ['AI_NO_SERVICE', 'AI_NO_MODEL', 'AI_NO_KEY', 'AI_AUTH', 'AI_URL', 'AI_REDIRECT', 'AI_VISION'].includes(this.error && this.error.code);
     },
     /** 进度条刻度：每条用户提问一个锚点；只读行身份与提问文字，不碰流式正文，避免每拍跟着重算。 */
     railAnchors() {
@@ -1283,10 +1291,17 @@ export default {
     this._workspaceReconnectAvailable = new Set();
     this._workspaceTouched = false;
     this._draftTimer = null;
+    this._savedDraftKeys = new Set();
+    this._deletedConvs = new Set();
+    this._restoredConvs = new Map();
+    this._terminalRevision = 0;
+    this._aiLibraryRevision = store.aiLibraryRevision;
     this._flushDraft = () => this.flushDraft();
     // 正在发给主进程、还没被接手的提问：切走再切回时用它补视图，主进程落盘后作废
     // 按会话身份存放：并行会话可能同时卡在建连间隙里，单槽会让先发的那条提问再也补不回来
     this._pendingSends = {};
+    this._historyLoad = null;
+    this._historyFloor = null;
     // 被用户手动停止过的会话：排队消息暂停自动续发，避免「刚停下又自己开一轮」
     this._holdQueues = {};
     this._queueSeq = 0;
@@ -1301,6 +1316,7 @@ export default {
     this._typeBufs = new Map();
     this._typeTimer = null;
     this._typeDrain = false;
+    this._rowDeps = new WeakMap();
     // 右键菜单的全局监听用稳定引用，卸载时才能精确摘除
     this._sessMenuClose = (e) => {
       const el = this.$refs.sessMenuEl;
@@ -1346,7 +1362,8 @@ export default {
   },
   beforeUnmount() {
     window.removeEventListener('beforeunload', this._flushDraft);
-    this.flushDraft();
+    if (this._aiLibraryRevision === store.aiLibraryRevision) this.flushDraft();
+    else clearTimeout(this._draftTimer);
     this._disposed = true;
     if (this._railRaf) {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this._railRaf);
@@ -1381,22 +1398,23 @@ export default {
     subscribe() {
       if (this._offEvent || !api.onAiEvent) return;
       this._offEvent = api.onAiEvent((ev) => {
-        if (this._disposed || !ev || ev.sessionId !== this.sessionId) return;
+        if (this._disposed || !ev) return;
+        if (ev.type === 'sessions-restored') {
+          this.onSessionsRestored(ev.records);
+          return;
+        }
+        if (ev.sessionId !== this.sessionId) return;
         if (ev.type === 'hostHealth') {
           const checked = new Set(ev.checked || []);
           this.degradedAiSessions = [...this.degradedAiSessions.filter((id) => !checked.has(id)), ...(ev.degraded || [])];
           return;
         }
-        // 主进程已经接手这一轮（任何事件都意味着槽位与记录就绪）：本地「在途提问」兜底可以撤了
-        const eventKey = ev.convKey || '';
-        if (this._pendingSends[eventKey]?.dispatched && (ev.type === 'record' || (ev.type === 'state' && ev.running))) {
-          delete this._pendingSends[eventKey];
-        }
         // 审批/反问的出现与解除要让侧栏图标跟着在「转圈」和「铃铛」之间切换：
         // 列表接口不会主动推送，靠下一个事件顺手刷一把，否则会一直停在旧图标上
-        if (['approval', 'approval-resolved', 'ask', 'ask-resolved', 'input-answered'].includes(ev.type)) this.refreshHistory(true);
+        if (['approval', 'approval-resolved', 'ask', 'ask-resolved'].includes(ev.type)) this.refreshHistory(true);
         // 工作台并行会话：其他会话（后台跑着的）事件不能灌进当前视图，只同步侧栏
         if (this.workspace && ev.convKey && ev.convKey !== this.convKey) {
+          this.noteDispatched(ev);
           if (ev.type === 'record' || ev.type === 'title') {
             if (ev.type === 'record') this.markConvRunning(ev.convKey, ev.recordId);
             this.refreshHistory(true);
@@ -1416,7 +1434,7 @@ export default {
           }
           return;
         }
-        this.onEvent(ev);
+        this.receiveConversationEvent(ev);
       });
       // AI 后台通道与终端会话共用 ssh:state 广播：按 sessionId 回填 chips 的状态点
       if (api.onSshState && !this._offAiState) {
@@ -1453,6 +1471,19 @@ export default {
 
     /** 会话断开或换成另一条会话：旧对话不属于当前主机，直接清空，连上后再拉历史。 */
     clearConversation() {
+      this._terminalRevision += 1;
+      this._histSeq = (this._histSeq || 0) + 1;
+      this._historyLoad = null;
+      this._historyFloor = null;
+      this.running = false;
+      this.compacting = false;
+      this.stopping = false;
+      this.sessionLoading = false;
+      if (!this.workspace) {
+        this._pendingSends = {};
+        this._lastSent = {};
+        this._holdQueues = {};
+      }
       this.items = [];
       this.queued = [];
       this.clearAttachments();
@@ -1470,25 +1501,48 @@ export default {
       // 换会话/断开重连：范围键跟着换新，避免旧对话的限定范围泄进新对话。
       // 工作台例外：live 槽位身份（convKey）必须保持稳定，否则后台并行会话的句柄会丢
       this.pickDefaultModel();
-      if (!this.available) {
-        this.running = false;
-        return;
-      }
+      if (!this.available) return;
       if (!this.workspace) this.loadHistory();
+    },
+
+    noteDispatched(ev) {
+      const key = ev.convKey || '';
+      if (this._pendingSends[key]?.dispatched && (ev.type === 'record' || (ev.type === 'state' && ev.running))) {
+        delete this._pendingSends[key];
+      }
+    },
+
+    receiveConversationEvent(ev, replay = false) {
+      const load = this._historyLoad;
+      const floor = this._historyFloor;
+      if (Number.isSafeInteger(ev.eventSeq)) {
+        if (!replay && load?.sessionId === ev.sessionId && load.convId === (ev.convKey || '') && load.seq === this._histSeq) {
+          load.events.push(ev);
+          return;
+        }
+        this.noteDispatched(ev);
+        if (floor?.sessionId === ev.sessionId && floor.convId === (ev.convKey || '') && ev.eventSeq <= floor.eventSeq) return;
+      } else this.noteDispatched(ev);
+      this.onEvent(ev);
     },
 
     async loadHistory(open = false) {
       if (!this.available || !api.aiHistory) return;
       // 回包前先记住会话身份：等回包期间用户切走的话，这份历史不能灌进切过去的那场会话
       const ck = this.convKey;
+      const sessionId = this.sessionId;
       // 快速来回切同一场会话会并发两个回包：只认最后一次，否则先发后到的旧快照
       // 会盖掉新数据，表现为中间几段内容凭空消失
       const seq = (this._histSeq = (this._histSeq || 0) + 1);
+      const previous = this._historyLoad;
+      const events = previous?.sessionId === sessionId && previous.convId === ck ? previous.events : [];
+      const load = { sessionId, convId: ck, seq, events };
+      this._historyLoad = load;
       this.sessionLoading = true;
       try {
         // 这里不传 modelRef：下拉此时还停在设置默认模型上，主进程按会话覆盖值回退才是这条会话真正的窗口
-        const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: ck, open }));
-        if (this._disposed || !r || ck !== this.convKey || seq !== this._histSeq) return;
+        const r = unwrap(await api.aiHistory({ sessionId, convId: ck, open }));
+        if (this._disposed || !r || this.sessionId !== sessionId || ck !== this.convKey || seq !== this._histSeq) return;
         this.sessionPermission = r.permissionOverride || '';
         // 没有覆盖也要显式回落到默认：否则模型下拉会停留在上一条会话选过的模型上
         this.sessionModel = r.modelOverride || null;
@@ -1519,9 +1573,10 @@ export default {
         // 上一轮还在跑：优先复用 liveNodes 构造出的进行中 turn（补审批卡片），
         // 没有现场 turn 时才新起一条，避免切回后出现空白的「处理中」占位。
         this.running = !!r.running;
+        this.compacting = !!r.compacting;
         if (this.workspace && this.recordId && !this.running) this.markConvIdle(this.recordId, ck);
         if (!this.running) this.stopping = false;
-        if (this.running) {
+        if (this.running && !this.compacting) {
           const liveTurn = this.items.filter((i) => i.kind === 'turn' && i.running).pop();
           const turn = liveTurn || this.startTurn(r.turnId || '');
           // 切回正在跑的会话时，这一轮可能还没产生任何可见节点（模型还在思考、等网关首包）：
@@ -1535,14 +1590,21 @@ export default {
         if (this.workspace) this.queued = this.queuedByConv[this.convKey] || [];
         // 提问还没交给主进程时，这条会话在主进程里什么都没有：只按它重建会得到一张空白页
         this.restorePendingSend(ck);
-        // 切回来时上一轮可能已经结束（state 事件在后台被丢弃过）：空闲就地续发排队消息，不能永远挂着
-        if (!this.running) this.flushQueue();
+        this._historyFloor = { sessionId, convId: ck, eventSeq: r.eventSeq };
         this.follow = true;
         this.scrollToEnd();
       } catch (e) {
-        if (open && !this._disposed && ck === this.convKey && seq === this._histSeq) this.reportHistoryActionError(e);
+        if (open && !this._disposed && this.sessionId === sessionId && ck === this.convKey && seq === this._histSeq) this.reportHistoryActionError(e);
       } finally {
-        if (!this._disposed && seq === this._histSeq) this.sessionLoading = false;
+        if (this._historyLoad === load) {
+          const active = !this._disposed && this.sessionId === sessionId && ck === this.convKey && seq === this._histSeq;
+          if (active) {
+            for (const event of events) this.receiveConversationEvent(event, true);
+            this.sessionLoading = false;
+          }
+          this._historyLoad = null;
+          if (active && !this.running) this.flushQueue();
+        }
       }
     },
 
@@ -1615,6 +1677,7 @@ export default {
      * 否则输入框被 running 锁死，用户只能点停止。
      */
     hydratePending(turn, list) {
+      let restored;
       for (const p of list || []) {
         if (!p || !p.requestId || this.findNode((n) => n.requestId === p.requestId)) continue;
         const askedAt = Number(p.askedAt) || Date.now();
@@ -1630,7 +1693,11 @@ export default {
             save: Array.isArray(p.save) ? p.save : null, open: false,
           });
         }
+        if (!restored) restored = turn.nodes.at(-1);
         turn.live = '';
+      }
+      if (restored && !this.workspace && !this.open) {
+        this.needInput(restored.nk === 'choice' ? this.$t('ai.needChoice') : this.pinTitle(restored));
       }
     },
 
@@ -1691,10 +1758,8 @@ export default {
       const draining = this._typeDrain;
       for (const [node, pending] of this._typeBufs) {
         if (!pending) { this._typeBufs.delete(node); continue; }
-        // 一拍至少一个字；积压多时按比例追（约 0.22s 追平）。流式阶段单拍最多 8 字，
-        // 回得再快也是「打字」而不是整段糊上去；模型已结束但还有积压时进入排空，
-        // 上限放宽到 20 字，仍是平滑追平而不是一次贴完。
-        const cap = draining ? 20 : 8;
+        // 短分片沿用逐字节奏，大量积压按比例追赶，避免收尾后还要等待整段打字。
+        const cap = draining ? Math.max(20, Math.ceil(pending.length / 12)) : Math.max(8, Math.ceil(pending.length / 24));
         const ratio = draining ? 10 : 14;
         const step = pending.length > 12 ? Math.min(cap, Math.max(2, Math.ceil(pending.length / ratio))) : 1;
         node.text += pending.slice(0, step);
@@ -1754,6 +1819,7 @@ export default {
     onEvent(ev) {
       if (ev.type === 'state') {
         this.running = !!ev.running;
+        this.compacting = !!ev.compacting;
         if (!this.running) this.stopping = false;
         // done 事件会先把 running 置 false，这里不能比对新旧值；插话接续新一轮时 state 保持 true，不会误发
         if (!this.running) this.flushQueue();
@@ -1879,7 +1945,8 @@ export default {
         return;
       }
       if (ev.type === 'compress') {
-        const turn = this.turnOf(ev);
+        const turn = (ev.manual && this.items.findLast((item) => item.kind === 'turn')) || this.turnOf(ev);
+        if (ev.manual) turn.running = false;
         this.endThink(turn);
         this.closeSay(turn);
         turn.nodes.push({ key: nextKey(), nk: 'zip', moved: ev.moved, from: ev.from, to: ev.to });
@@ -2027,8 +2094,12 @@ export default {
       }
       if (ev.type === 'approval-resolved') {
         const node = this.findNode((n) => n.nk === 'ask' && n.requestId === ev.requestId);
-        if (node && !node.decided) {
-          node.decided = ev.decision === 'allow' ? 'allow' : ev.reason === 'canceled' ? 'canceled' : 'ended';
+        if (node) {
+          node.settled = true;
+          node.decided = ev.reason ? (ev.reason === 'canceled' ? 'canceled' : 'ended') : ev.decision;
+          if (ev.command) node.command = ev.command;
+          node.editing = false;
+          node.editCommand = '';
         }
         return;
       }
@@ -2047,8 +2118,11 @@ export default {
       }
       if (ev.type === 'ask-resolved') {
         const node = this.findNode((n) => n.nk === 'choice' && n.requestId === ev.requestId);
-        // 用户已经答过就不会有这条广播；晚到的广播不能把「你的选择」擦成「未做选择」
-        if (node && node.state === 'waiting') node.state = 'skipped';
+        if (node) {
+          node.settled = true;
+          node.picked = ev.choice || '';
+          node.state = ev.choice ? 'picked' : 'skipped';
+        }
         return;
       }
       if (ev.type === 'screen-request') {
@@ -2378,9 +2452,11 @@ export default {
       if (this.picking || !api.aiPickFiles) return;
       // 系统选择框可能开着很久：先记住发起时的会话，回来时附件归它
       const ck = this.convKey;
+      const sessionId = this.sessionId;
+      const revision = this._restoredConvs.get(ck);
       this.picking = true;
       try {
-        this.applyAttachments(unwrap(await api.aiPickFiles()), ck);
+        this.applyAttachments(unwrap(await api.aiPickFiles()), ck, sessionId, revision);
       } catch (_) {
         this.$message.warning(t('ai.attReadFailed'));
       } finally {
@@ -2605,6 +2681,8 @@ export default {
     async addFiles(files) {
       // 读文件与上传都要等：把归属会话先定下来，中途切走时附件要落回原会话的草稿
       const ck = this.convKey;
+      const sessionId = this.sessionId;
+      const revision = this._restoredConvs.get(ck);
       const paths = [];
       const pendingImages = [];
       const pendingTexts = [];
@@ -2634,18 +2712,21 @@ export default {
       })));
       const imageList = images.filter(Boolean);
       const textList = texts.filter(Boolean);
+      if (this._disposed || this._aiLibraryRevision !== store.aiLibraryRevision
+        || this.sessionId !== sessionId || this._deletedConvs.has(ck) || this._restoredConvs.get(ck) !== revision) return;
       if (!paths.length && !imageList.length && !textList.length) return;
       try {
-        this.applyAttachments(unwrap(await api.aiAddAttachments({ paths, images: imageList, texts: textList })), ck);
+        this.applyAttachments(unwrap(await api.aiAddAttachments({ paths, images: imageList, texts: textList })), ck, sessionId, revision);
       } catch (_) {
         this.$message.warning(t('ai.attReadFailed'));
       }
     },
 
-    applyAttachments(r, ck) {
+    applyAttachments(r, ck, sessionId, revision) {
       let files = (r && r.files) || [];
       // 上传期间切走了会话：附件存进发起时那场的草稿，不能贴到当前视图的编辑区
-      if (this._disposed) {
+      if (this._disposed || this._aiLibraryRevision !== store.aiLibraryRevision
+        || this.sessionId !== sessionId || this._deletedConvs.has(ck) || this._restoredConvs.get(ck) !== revision) {
         this.dropAttachmentIds(files.map((a) => a.id));
         return;
       }
@@ -2752,7 +2833,8 @@ export default {
       try {
         unwrap(await api.aiOpenAttachment(att.id));
       } catch (e) {
-        this.$message.warning(t(e.code === 'AI_ATTACH_GONE' ? 'err.AI_ATTACH_GONE' : 'ai.attReadFailed'));
+        const key = e.code === 'AI_ATTACH_GONE' ? 'err.AI_ATTACH_GONE' : 'err.AI_OPEN';
+        this.$message.warning(t(key));
       }
     },
 
@@ -2773,8 +2855,8 @@ export default {
       this.attachments = [];
       this.persistDraft('');
       const ids = attachments.map((a) => a.id);
-      if (this.running) {
-        if (mode === 'steer') this.sendSteer(text, ids, attachments);
+      if (this.running || this.compacting) {
+        if (mode === 'steer' && !this.compacting) this.sendSteer(text, ids, attachments);
         else this.queueText(text, ids, attachments);
         return;
       }
@@ -2805,6 +2887,10 @@ export default {
     },
 
     async sendSteer(text, attachmentIds, attachments) {
+      if (this.compacting) {
+        this.queueText(text, attachmentIds, attachments);
+        return;
+      }
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
       this.error = null;
       this._lastSent[this.convKey] = attachments || [];
@@ -2830,7 +2916,9 @@ export default {
     flushQueue() {
       // 用户刚点过停止：排队消息先留着，等他手动再发时恢复自动续发
       if (this._holdQueues[this.convKey]) return;
-      if (this.running || !this.queued.length || !this.available) return;
+      const load = this._historyLoad;
+      if (load && load.seq === this._histSeq && load.sessionId === this.sessionId && load.convId === this.convKey) return;
+      if (this.running || this.compacting || !this.queued.length || !this.available) return;
       const q = this.queued.shift();
       this.sendText(q.text, q.attachmentIds, q.attachments, q.msgId);
     },
@@ -2906,8 +2994,9 @@ export default {
     async copyMessage(item) {
       if (!api.clipboardWriteText) return;
       try {
-        await api.clipboardWriteText(item.text || '');
-        this.$message.success(t('ai.editCopied'));
+        const copied = unwrap(await api.clipboardWriteText(item.text || ''));
+        if (copied) this.$message.success(t('ai.editCopied'));
+        else this.$message.warning(t('ai.copyFailed'));
       } catch (_) {
         this.$message.warning(t('ai.copyFailed'));
       }
@@ -2943,6 +3032,7 @@ export default {
 
     async sendText(text, attachmentIds, attachments, msgId) {
       if (!api.aiSend) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
+      const terminalRevision = this._terminalRevision;
       this._lastSent[this.convKey] = attachments || [];
       const id = msgId || nextUserId();
       // 会话身份与上下文必须在任何 await 之前固化：turnTargets 建连的空隙里用户切走会话时，
@@ -2954,6 +3044,10 @@ export default {
         targetAssets: this.targetsAssetPayload,
         scopeAll: this.scopeAll,
       };
+      const restoreRevision = this._restoredConvs.get(convId);
+      const currentHost = () => !this._disposed && this._aiLibraryRevision === store.aiLibraryRevision
+        && this.sessionId === req.sessionId && this._terminalRevision === terminalRevision
+        && this._restoredConvs.get(convId) === restoreRevision;
       // 新一轮提问开始了：上一轮若还在排空打字的余量立刻贴完，别让两轮文字抢同一台打字机
       this.flushTypewriter();
       const bubble = {
@@ -2973,13 +3067,15 @@ export default {
       try {
         // 默认「全部资产」范围在这里就地建连（异步）：通道就绪后才把会话 id 清单递给主进程
         const targets = await this.turnTargets();
-        if (this._disposed || this._pendingSends[convId]?.id !== id) return;
+        if (!currentHost() || this._pendingSends[convId]?.id !== id) return;
         this._pendingSends[convId].dispatched = true;
         unwrap(await api.aiSend({ ...req, targets }));
+        if (!currentHost()) return;
         bubble.accepted = true;
         // 成功回执不等于主进程已经开跑：兜底继续留着，等第一个事件到了再撤，
         // 否则正好在这段空隙切走的会话，切回来会既没消息也没转圈
       } catch (e) {
+        if (!currentHost()) return;
         if (this._pendingSends[convId || ''] && this._pendingSends[convId || ''].id === id) delete this._pendingSends[convId || ''];
         const mine = convId === this.convKey;
         if (mine) {
@@ -3029,6 +3125,32 @@ export default {
       turn.running = false;
     },
 
+    async compactNow() {
+      if (!this.available || this.running || this.compacting) return;
+      const sessionId = this.sessionId;
+      const convId = this.convKey;
+      const active = () => !this._disposed && this.sessionId === sessionId && this.convKey === convId;
+      this.compacting = true;
+      try {
+        const result = unwrap(await api.aiCompact({ sessionId, convId, modelRef: this.modelRef }));
+        if (!active() || result.canceled) return;
+        if (result.compacted) this.$message.success(this.$t('ai.compactDone'));
+        else this.$message.info(this.$t('ai.compactUnchanged'));
+      } catch (error) {
+        this.logFail('compact', error);
+        if (active()) {
+          const key = 'err.' + (error.code || 'AI_REQUEST');
+          const message = this.$t(key);
+          this.$message.error(message === key ? this.$t('err.AI_REQUEST') : message);
+        }
+      } finally {
+        if (active()) {
+          this.compacting = false;
+          this.flushQueue();
+        }
+      }
+    },
+
     async cancel() {
       if (!this.sessionId || !api.aiCancel || this.stopping) return;
       // 主进程要等当前模型请求真正断开才回 done，中间可能静默几秒：先给出「正在停止」的反馈，
@@ -3036,6 +3158,10 @@ export default {
       this.stopping = true;
       // 停止意味着「这一轮到此为止」：排队消息不再自动接着发，避免停完又自己开一轮
       const convId = this.convKey;
+      const sessionId = this.sessionId;
+      const revision = this._terminalRevision;
+      const active = () => !this._disposed && this.sessionId === sessionId
+        && this.convKey === convId && this._terminalRevision === revision;
       this._holdQueues[convId] = true;
       if (this._pendingSends[convId] && !this._pendingSends[convId].dispatched) {
         delete this._pendingSends[convId];
@@ -3045,11 +3171,11 @@ export default {
         return;
       }
       try {
-        const r = unwrap(await api.aiCancel({ sessionId: this.sessionId, convId }));
+        const r = unwrap(await api.aiCancel({ sessionId, convId }));
         // 主进程说这一轮已经不在跑（done 事件丢了或断连过）：就地收尾，别让按钮和计时一直挂着
-        if (this.convKey === convId && r?.running === false) this.settleStopped();
+        if (active() && r?.running === false) this.settleStopped();
       } catch (_) {
-        if (this.convKey === convId) this.stopping = false;
+        if (active()) this.stopping = false;
       }
     },
 
@@ -3177,6 +3303,41 @@ export default {
       this.refreshContext();
     },
 
+    onSessionsRestored(records) {
+      const applicable = (records || []).filter((record) => this.workspace
+        ? record.assetId === 'a-workspace' && record.protocol === 'workspace'
+        : record.protocol === 'ssh' && (!this.historyAsset?.assetId || this.historyAsset.assetId === record.assetId));
+      if (!applicable.length) return;
+      for (const record of this.workspace ? applicable : []) {
+        const key = 'ws:' + record.id;
+        this._restoredConvs.set(key, (this._restoredConvs.get(key) || 0) + 1);
+        this._deletedConvs.delete(key);
+        this._savedDraftKeys.delete(key);
+        if (this.draftSlotKey === key) this.draftSlotKey = '';
+        delete this.drafts[key];
+        delete this._pendingSends[key];
+        delete this._lastSent[key];
+        delete this.liveRows[key];
+        if (this.queuedByConv[key]?.length || (key === this.convKey && this.queued.length)) this._holdQueues[key] = true;
+      }
+      const active = applicable.find((record) => this.workspace ? 'ws:' + record.id === this.convKey : record.id === this.recordId);
+      if (active) {
+        this.running = false;
+        this.stopping = false;
+        if (this.workspace) {
+          clearTimeout(this._draftTimer);
+          this._draftTimer = null;
+          this.loadHistory(true);
+        } else {
+          this._terminalRevision += 1;
+          this._pendingSends = {};
+          this.recordId = '';
+          this.loadSession(active);
+        }
+      }
+      this.refreshHistory(true);
+    },
+
     async openHistory() {
       this.historyOpen = true;
       this.editingId = '';
@@ -3206,13 +3367,11 @@ export default {
         }
         this.seenRecords = nextSeen;
         const incomingIds = Array.isArray(r.runningIds) ? r.runningIds : [];
-        // 工作台里「只有草稿、还没发送」的会话在主进程已落盘成空记录（为了让草稿跨重启可恢复），
-        // 但它不是一条真正的会话，不能在侧栏占位。发送第一条消息后 messages/steps 才有值，自然出现。
-        // 正在跑的会话即使还没落消息也要保留，否则 record 事件刚认领时它会闪一下消失。
+        // 只有配置、没有内容的记录不占侧栏；草稿必须保留入口，重启后才能打开。
         const rawSessions = r.sessions || [];
         const runningSet = new Set(incomingIds);
         this.historyRows = this.workspace
-          ? rawSessions.filter((s) => (s.messages || 0) > 0 || (s.steps || 0) > 0 || runningSet.has(s.id))
+          ? rawSessions.filter((s) => s.hasDraft || (s.messages || 0) > 0 || (s.steps || 0) > 0 || runningSet.has(s.id))
           : rawSessions;
         // 刚发出提问、主进程还没标 running 的那一小段，列表回包是空集：
         // 取并集，避免图标闪回空闲、切回时又找不到真实运行槽位
@@ -3338,14 +3497,16 @@ export default {
     },
 
     async persistDraft(draft, convId = this.convKey) {
-      if (!this.workspace || !api.aiWorkspaceDraft) return;
+      if (!this.workspace || !api.aiWorkspaceDraft || this._aiLibraryRevision !== store.aiLibraryRevision) return;
       this._workspaceTouched = true;
       const active = convId === this.convKey;
       if (active) {
         clearTimeout(this._draftTimer);
         this._draftTimer = null;
       }
-      const wasNew = active ? !this.recordId : !this.historyRows.some((row) => 'ws:' + row.id === convId);
+      const row = this.historyRows.find((item) => 'ws:' + item.id === convId);
+      const hasRecord = !!row || (active && !!this.recordId);
+      const hadDraft = this._savedDraftKeys.has(convId) || !!row?.hasDraft;
       const attachments = active ? this.attachments.slice() : this.drafts[convId]?.attachments || [];
       this.drafts[convId] = { input: draft, attachments };
       const hasContent = !!String(draft || '').trim() || attachments.length > 0;
@@ -3359,13 +3520,16 @@ export default {
         this.draftSlotKey = convId;
       }
       // 空草稿不落盘：没有内容就没有可恢复的东西，也不该在主进程留下空记录
-      if (!hasContent && wasNew) return;
+      if (!hasContent && !hasRecord && !hadDraft) return;
+      if (hasContent) this._savedDraftKeys.add(convId);
       try {
         unwrap(await api.aiWorkspaceDraft({
           sessionId: this.sessionId, convId, draft, draftAttachmentIds: attachments.map((file) => file.id),
         }));
-        // 草稿照常落盘以便跨重启恢复，但不在这里认领正式记录、不刷新历史列表：
-        // 「打字就冒出一条会话」正是旧逻辑里认领 + 刷新造成的。只有发送后才成为真正的会话。
+        // 新空草稿不用落盘，但清空已保存的草稿必须更新原记录。
+        if (!hasContent && !String(this.drafts[convId]?.input || '').trim()
+          && !this.drafts[convId]?.attachments?.length) this._savedDraftKeys.delete(convId);
+        if (!this._disposed && (hasContent ? !hasRecord && !hadDraft : hadDraft)) this.refreshHistory(true);
       } catch (e) {
         this.reportSessionWriteError(convId, e);
       }
@@ -3598,6 +3762,9 @@ export default {
         } else if (r?.cleared) this.clearLocal();
         const draft = this.drafts[draftKey];
         if (this.workspace) {
+          this._deletedConvs.add(draftKey);
+          this._savedDraftKeys.delete(draftKey);
+          if (this.draftSlotKey === draftKey) this.draftSlotKey = '';
           const ids = (draft?.attachments || []).map((a) => a.id).concat(
             (this.queuedByConv[draftKey] || []).flatMap((item) => item.attachmentIds || []),
           );
@@ -3622,10 +3789,14 @@ export default {
         : '';
       node.decided = decision;
       if (!api.aiApprove) return;
+      const sessionId = this.sessionId;
+      const convId = this.convKey;
+      const selection = this._loadSeq;
       try {
-        const payload = { sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, decision };
+        const payload = { sessionId, convId, requestId: node.requestId, decision };
         if (edited && edited !== node.command) payload.command = edited;
         const r = unwrap(await api.aiApprove(payload));
+        if (node.settled) return;
         // stale 说明主进程早已把这条审批结掉（整轮被停止或会话结束）。把卡片恢复成可点只会永远点不动，
         // 所以按「未执行」收场，命令本身确定没有跑过。
         if (r && r.ok === false) node.decided = 'canceled';
@@ -3635,8 +3806,11 @@ export default {
         node.editing = false;
         node.editCommand = '';
       } catch (e) {
+        if (node.settled) return;
         node.decided = '';
-        this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        if (!this._disposed && this.sessionId === sessionId && this.convKey === convId && this._loadSeq === selection) {
+          this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        }
       }
     },
 
@@ -3767,13 +3941,20 @@ export default {
       node.picked = option;
       node.state = 'picked';
       if (!api.aiApprove) return;
+      const sessionId = this.sessionId;
+      const convId = this.convKey;
+      const selection = this._loadSeq;
       try {
-        const r = unwrap(await api.aiApprove({ sessionId: this.sessionId, convId: this.convKey, requestId: node.requestId, choice: option, freeform: !!freeform }));
+        const r = unwrap(await api.aiApprove({ sessionId, convId, requestId: node.requestId, choice: option, freeform: !!freeform }));
+        if (node.settled) return;
         if (r && r.ok === false) { node.picked = ''; node.state = 'skipped'; }
       } catch (e) {
+        if (node.settled) return;
         node.picked = '';
         node.state = 'waiting';
-        this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        if (!this._disposed && this.sessionId === sessionId && this.convKey === convId && this._loadSeq === selection) {
+          this.error = { code: e.code || 'AI_REQUEST', message: e.message };
+        }
       }
     },
 
@@ -3868,6 +4049,15 @@ export default {
      * 运行中的行塞一个永不相等的新对象，保证每拍都跟；非运行行把模板读到的可变字段全列进依赖。
      */
     rowMemo(row) {
+      if (row.running) return [{}];
+      let memo = this._rowDeps.get(row);
+      if (!memo) {
+        memo = computed(() => this.rowDependencies(row));
+        this._rowDeps.set(row, memo);
+      }
+      return memo.value;
+    },
+    rowDependencies(row) {
       const deps = [row, this.actCap, this.$t('ai.turnDone')];
       if (row.kind === 'user' || row.kind === 'steer') {
         deps.push(row.text, row.editing, row.editText, row.failed, row.at, row.state, row.attachments);
@@ -3875,10 +4065,6 @@ export default {
       }
       if (row.kind === 'note') {
         deps.push(row.text);
-        return deps;
-      }
-      if (row.running) {
-        deps.push({});
         return deps;
       }
       deps.push(row.ms, row.usage, row.label, row.truncated, row.clipped, row.live, row.liveStart);
@@ -3906,7 +4092,7 @@ export default {
       // 收起时容器 display:none，布局塌缩引发的滚动不算用户上翻，否则收起前的位置就丢了
       if (!this.open || !this.$refs.logEl?.clientHeight) return;
       this.follow = this.atBottom();
-      this.queueRailActive();
+      if (this.workspace) this.queueRailActive();
     },
     goBottom() {
       this.follow = true;
@@ -4222,7 +4408,7 @@ export default {
 /* 底部渐隐：上翻离开底部时，最后几行朝输入区淡出，提示下面还有内容。
    贴底时不做——刚出的答复被淡掉会被误读成还没写完。用遮罩而不是 backdrop-filter：
    13px 正文经不起真模糊，糊一层反而更难读。 */
-.is-workspace .ai-log.is-faded {
+.ai-log.is-faded {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent 100%);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 56px), transparent 100%);
 }
@@ -5083,7 +5269,9 @@ export default {
 .model-select :deep(.el-select__caret) { font-size: 0.95em; }
 /* 输入卡下方不再挂常驻提示行 */
 /* 上下文环与发送键同一尺寸（28），右侧留出间隙：贴在一起会看成一个双色按钮 */
-.ctx-ring { flex: none; margin: 0 6px 0 8px; }
+.ctx-ring { flex: none; margin: 0 6px 0 8px; border: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
+.ctx-ring:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ctx-compact { margin-top: 8px; width: 100%; }
 .ctx-pop { min-width: 176px; }
 .ctx-line { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; font-size: calc(12px * var(--fs-scale)); line-height: 1.9; }
 .ctx-line.is-head { font-weight: 600; margin-bottom: 2px; }

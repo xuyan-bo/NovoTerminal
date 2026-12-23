@@ -28,7 +28,7 @@
 </template>
 
 <script>
-import { t } from '../../i18n';
+import { t } from '@/src/i18n';
 
 export default {
   name: 'SftpNameDialog',

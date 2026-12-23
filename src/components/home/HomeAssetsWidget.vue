@@ -40,9 +40,9 @@ import * as echarts from 'echarts/core';
 import { PieChart } from 'echarts/charts';
 import { TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
-import { store } from '../../store';
-import { ASSET_ICONS, assetIcon, assetIconGlyph } from '../../constants';
-import { t } from '../../i18n';
+import { store } from '@/src/store';
+import { ASSET_ICONS, assetIcon, assetIconGlyph } from '@/src/constants';
+import { t } from '@/src/i18n';
 
 echarts.use([PieChart, TooltipComponent, CanvasRenderer]);
 

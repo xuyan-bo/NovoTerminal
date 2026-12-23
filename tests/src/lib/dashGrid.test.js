@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DASH_COLS, boardHeight, compact, metrics, normalizeLayout, placeItem, rectOf, appendItem,
-} from '../../../src/lib/dashGrid';
-import { DASH_DEFAULT_LAYOUT } from '../../../src/lib/dashWidgets';
+} from '@/src/lib/dashGrid';
+import { DASH_DEFAULT_LAYOUT } from '@/src/lib/dashWidgets';
 
 const item = (id, x, y, w, h) => ({ id, x, y, w, h });
 
@@ -34,6 +34,22 @@ describe('dashGrid 像素换算', () => {
 });
 
 describe('dashGrid 压缩与避让', () => {
+  it('缺失或损坏的高度回落组件默认值，不传播 NaN', () => {
+    for (const height of [undefined, 'broken', NaN, Infinity]) {
+      const layout = normalizeLayout([item('assets', 0, 0, 4, height)]);
+      expect(layout).toEqual([item('assets', 0, 0, 4, 7)]);
+    }
+  });
+
+  it('大坐标的空隙压缩仍保持左右分栏及上下遮挡关系', () => {
+    const layout = compact([item('a', 0, 0, 6, 4), item('b', 6, 1e12, 6, 3), item('c', 0, 1e12 + 1, 12, 2)]);
+    expect(layout.map(({ id, y }) => [id, y])).toEqual([['a', 0], ['b', 0], ['c', 4]]);
+  });
+
+  it('非有限坐标归一后不会卡住压缩，也不保留非法值', () => {
+    expect(normalizeLayout([item('assets', 0, Infinity, 4, 7)])).toEqual([item('assets', 0, 0, 4, 7)]);
+  });
+
   it('竖直压缩把下面的卡片顶到没有空洞的位置', () => {
     const out = compact([item('a', 0, 5, 6, 3)]);
     expect(out[0].y).toBe(0);

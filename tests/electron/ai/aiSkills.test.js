@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discover, load } from '../../../electron/ai/aiSkills';
+import { discover, load } from '@/electron/ai/aiSkills';
 
 let root;
 
@@ -11,6 +11,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -38,11 +39,35 @@ describe('技能发现与加载', () => {
     expect(load(root, 'not-exist')).toBe('');
   });
 
-  it('目录没变化时命中缓存，不重复读盘', () => {
+  it('文件没变化时命中缓存，不重复读取内容', () => {
     fs.mkdirSync(path.join(root, 'skills', 'a'), { recursive: true });
     fs.writeFileSync(path.join(root, 'skills', 'a', 'SKILL.md'), '---\nname: A\n---\nbody');
     const first = discover(root);
     expect(first).toHaveLength(1);
+    const read = vi.spyOn(fs, 'readFileSync');
     expect(discover(root)).toBe(first);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('修改技能内容时更新名称和描述，即使顶层目录时间没有变化', () => {
+    const dir = path.join(root, 'skills');
+    const file = path.join(dir, 'a', 'SKILL.md');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '---\nname: Before\ndescription: old\n---\nbody');
+    expect(discover(root)[0].name).toBe('Before');
+    const stamp = fs.statSync(dir).mtimeMs;
+    fs.writeFileSync(file, '---\nname: After\ndescription: new description\n---\nbody');
+    expect(fs.statSync(dir).mtimeMs).toBe(stamp);
+    expect(discover(root)[0]).toEqual({ id: 'a', name: 'After', description: 'new description' });
+  });
+
+  it('在已有技能子目录中创建或删除正文时立即刷新可用列表', () => {
+    const file = path.join(root, 'skills', 'a', 'SKILL.md');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    expect(discover(root)).toEqual([]);
+    fs.writeFileSync(file, '---\nname: A\n---\nbody');
+    expect(discover(root)).toHaveLength(1);
+    fs.unlinkSync(file);
+    expect(discover(root)).toEqual([]);
   });
 });

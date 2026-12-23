@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { cleanSettings } = require('./assetStore');
+const { Worker, parentPort, workerData } = require('node:worker_threads');
 
 /** 包格式标识（同时作为 GCM 的 AAD，被认证，防止换头） */
 const MAGIC = Buffer.from('NTBK1', 'ascii');
@@ -24,6 +24,9 @@ const SETTINGS_ENTRY = 'settings.json';
 const ASSETS_ENTRY = 'assets.json';
 const CREDENTIALS_ENTRY = 'credentials.json';
 const AI_PREFIX = 'ai-sessions/';
+const ATTACHMENT_DIR = 'ai-uploads';
+const ATTACHMENT_PREFIX = ATTACHMENT_DIR + '/';
+const ATTACHMENT_ID = /^[a-f0-9]{32}$/;
 /** scrypt 参数：N=2^14 时内存约 16MB，单次派生几十毫秒，适合交互式备份 */
 const SCRYPT = { N: 1 << 14, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const KEY_LEN = 32;
@@ -161,38 +164,64 @@ function readZip(buf) {
   const min = Math.max(0, buf.length - 22 - 0xffff);
   let eocd = -1;
   for (let i = buf.length - 22; i >= min; i -= 1) {
-    if (buf.readUInt32LE(i) === 0x06054b50) {
+    if (buf.readUInt32LE(i) === 0x06054b50 && i + 22 + buf.readUInt16LE(i + 20) === buf.length) {
       eocd = i;
       break;
     }
   }
   if (eocd < 0) throw fail('BACKUP_BAD_FORMAT', 'zip end record not found');
   const count = buf.readUInt16LE(eocd + 10);
-  let ptr = buf.readUInt32LE(eocd + 16);
+  const centralStart = buf.readUInt32LE(eocd + 16);
+  const centralEnd = centralStart + buf.readUInt32LE(eocd + 12);
+  if (buf.readUInt16LE(eocd + 4) || buf.readUInt16LE(eocd + 6)
+    || buf.readUInt16LE(eocd + 8) !== count || centralEnd > eocd) {
+    throw fail('BACKUP_BAD_FORMAT', 'invalid zip directory range');
+  }
+  let ptr = centralStart;
   const out = [];
+  const names = new Set();
   for (let i = 0; i < count; i += 1) {
-    if (ptr + 46 > buf.length || buf.readUInt32LE(ptr) !== 0x02014b50) {
+    if (ptr + 46 > centralEnd || buf.readUInt32LE(ptr) !== 0x02014b50) {
       throw fail('BACKUP_BAD_FORMAT', 'corrupt central directory');
     }
     const method = buf.readUInt16LE(ptr + 10);
     const compSize = buf.readUInt32LE(ptr + 20);
+    const rawSize = buf.readUInt32LE(ptr + 24);
+    const expectedCrc = buf.readUInt32LE(ptr + 16);
     const nameLen = buf.readUInt16LE(ptr + 28);
     const extraLen = buf.readUInt16LE(ptr + 30);
     const commentLen = buf.readUInt16LE(ptr + 32);
     const localOff = buf.readUInt32LE(ptr + 42);
+    const next = ptr + 46 + nameLen + extraLen + commentLen;
+    if (next > centralEnd || localOff + 30 > centralStart || buf.readUInt32LE(localOff) !== 0x04034b50) {
+      throw fail('BACKUP_BAD_FORMAT', 'invalid zip entry range');
+    }
     const name = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
+    if (names.has(name) || (buf.readUInt16LE(ptr + 8) & 1) || buf.readUInt16LE(localOff + 8) !== method) {
+      throw fail('BACKUP_BAD_FORMAT', 'invalid zip entry');
+    }
+    names.add(name);
     // 数据起点按本地头的名字/扩展长度算，可能与中央目录不同
     const lNameLen = buf.readUInt16LE(localOff + 26);
     const lExtraLen = buf.readUInt16LE(localOff + 28);
     const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > centralStart) throw fail('BACKUP_BAD_FORMAT', 'invalid zip payload range');
     const comp = buf.subarray(dataStart, dataStart + compSize);
     let data;
     if (method === 0) data = Buffer.from(comp);
-    else if (method === 8) data = zlib.inflateRawSync(comp);
+    else if (method === 8) {
+      try {
+        data = zlib.inflateRawSync(comp, { maxOutputLength: Math.max(1, rawSize) });
+      } catch (_) {
+        throw fail('BACKUP_BAD_FORMAT', 'invalid compressed entry');
+      }
+    }
     else throw fail('BACKUP_BAD_FORMAT', 'unsupported compression method ' + method);
+    if (data.length !== rawSize || crc32(data) !== expectedCrc) throw fail('BACKUP_BAD_FORMAT', 'zip entry checksum mismatch');
     out.push({ name, data });
-    ptr += 46 + nameLen + extraLen + commentLen;
+    ptr = next;
   }
+  if (ptr !== centralEnd) throw fail('BACKUP_BAD_FORMAT', 'invalid zip directory size');
   return out;
 }
 
@@ -251,6 +280,32 @@ function listFiles(root, rel = '') {
   return out;
 }
 
+function attachmentPayloadName(id, metadata) {
+  let meta;
+  try { meta = JSON.parse(metadata.toString('utf8')); }
+  catch (_) { throw fail('BACKUP_BAD_FORMAT', 'invalid AI attachment metadata'); }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    throw fail('BACKUP_BAD_FORMAT', 'invalid AI attachment metadata');
+  }
+  const name = meta?.storedName ?? id + '.bin';
+  if (typeof name === 'string' && !/[\\/:*?"<>|\x00-\x1f]/.test(name)
+    && (name === id + '.bin' || name.startsWith(id + '-'))) return name;
+  throw fail('BACKUP_BAD_FORMAT', 'invalid AI attachment filename');
+}
+
+function collectAttachmentIds(data, ids) {
+  let record;
+  try { record = JSON.parse(data.toString('utf8')); } catch (_) { return; }
+  if (Array.isArray(record?.draftAttachmentIds)) {
+    for (const id of record.draftAttachmentIds) if (typeof id === 'string' && ATTACHMENT_ID.test(id)) ids.add(id);
+  }
+  if (!Array.isArray(record?.messages)) return;
+  for (const message of record.messages) {
+    if (!Array.isArray(message?.attachments)) continue;
+    for (const att of message.attachments) if (typeof att?.id === 'string' && ATTACHMENT_ID.test(att.id)) ids.add(att.id);
+  }
+}
+
 function normalizeInclude(include) {
   const wanted = Array.isArray(include) ? include.filter((c) => CATEGORIES.includes(c)) : [];
   return CATEGORIES.filter((c) => wanted.includes(c));
@@ -289,8 +344,32 @@ function packBackup({ store, include, password, appVersion }) {
     const root = path.join(store.dataDir(), AI_DIR);
     // index.list 是可重建的摘要缓存，不随包搬运（还原后 mtime 全变，带了也得重建），也不计入会话数
     const files = listFiles(root).filter((rel) => path.basename(rel) !== AI_INDEX);
+    const ids = new Set();
     for (const rel of files) {
-      entries.push({ name: AI_PREFIX + rel, data: fs.readFileSync(path.join(root, rel)) });
+      const data = fs.readFileSync(path.join(root, rel));
+      entries.push({ name: AI_PREFIX + rel, data });
+      if (rel.endsWith('.json')) collectAttachmentIds(data, ids);
+    }
+    const attachmentDir = path.join(store.dataDir(), ATTACHMENT_DIR);
+    for (const id of ids) {
+      const metaName = id + '.json';
+      let metadata;
+      try {
+        metadata = fs.readFileSync(path.join(attachmentDir, metaName));
+      } catch (error) {
+        // Temporary attachments can expire after a conversation has been recorded.
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+      const name = attachmentPayloadName(id, metadata);
+      try {
+        const data = fs.readFileSync(path.join(attachmentDir, name));
+        entries.push({ name: ATTACHMENT_PREFIX + metaName, data: metadata });
+        entries.push({ name: ATTACHMENT_PREFIX + name, data });
+      } catch (error) {
+        if (error.code === 'ENOENT') throw fail('BACKUP_ATTACHMENT_MISSING', 'AI attachment payload missing');
+        throw error;
+      }
     }
     counts.sessions = files.length;
   }
@@ -305,6 +384,37 @@ function packBackup({ store, include, password, appVersion }) {
   };
   entries.unshift({ name: MANIFEST, data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') });
   return encrypt(writeZip(entries), password);
+}
+
+function runBackupWorker(operation, payload) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(__filename, { workerData: { operation, payload } });
+    worker.once('message', ({ result, error }) => {
+      if (error) reject(Object.assign(new Error(error.message), { code: error.code }));
+      else resolve(result);
+    });
+    worker.once('error', reject);
+    worker.once('exit', (code) => reject(fail('BACKUP_WORKER', `backup worker exited (${code})`)));
+  });
+}
+
+async function packBackupInWorker({ store, include, password, appVersion }) {
+  const cats = normalizeInclude(include);
+  if (!cats.length) throw fail('BACKUP_EMPTY', 'nothing selected to export');
+  const snapshot = {
+    settings: cats.includes('settings') ? store.getSettings() : null,
+    groups: cats.includes('assets') ? store.getGroups() : [],
+  };
+  const credentials = cats.includes('credentials') ? store.exportCredentials() : [];
+  const dataDir = cats.includes('ai') ? store.dataDir() : null;
+  return runBackupWorker('pack', { include: cats, snapshot, credentials, dataDir, password, appVersion });
+}
+
+async function unpackBackupInWorker({ data, password }) {
+  const result = await runBackupWorker('unpack', { data, password });
+  // Worker IPC 将 Buffer 反序列化为 Uint8Array。主进程恢复原接口，复用转移后的内存。
+  for (const entry of result.entries) entry.data = Buffer.from(entry.data.buffer, entry.data.byteOffset, entry.data.byteLength);
+  return result;
 }
 
 /** 解密 + 解包，返回 manifest 与全部条目。 */
@@ -342,7 +452,15 @@ function readEntryList(entry, label) {
   return text;
 }
 
-async function restoreBackup({ store, entries }) {
+function restoreBackup({ store, entries, expectedDir = store.dataDir(), beforeAiRestore }) {
+  return store.runWrite(() => restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore));
+}
+
+async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) {
+  const activeDir = store.dataDir();
+  if (path.resolve(activeDir) !== path.resolve(expectedDir)) {
+    throw fail('BACKUP_LIBRARY_CHANGED', 'The active data library changed during backup import');
+  }
   const summary = { settings: false, assets: false, credentials: false, aiSessions: 0 };
   const byName = new Map(entries.map((e) => [e.name, e]));
   const assetsJson = readEntryList(byName.get(ASSETS_ENTRY), 'assets');
@@ -351,17 +469,19 @@ async function restoreBackup({ store, entries }) {
   let settings;
   const settingsEntry = byName.get(SETTINGS_ENTRY);
   if (settingsEntry) {
+    const { cleanSettings } = require('@/electron/store/assetStore');
     let incoming;
     try {
       incoming = JSON.parse(settingsEntry.data.toString('utf8'));
     } catch (_) {
       throw fail('BACKUP_BAD_FORMAT', 'settings unreadable');
     }
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      throw fail('BACKUP_BAD_FORMAT', 'settings must be an object');
+    }
     const clean = {};
-    if (incoming && typeof incoming === 'object') {
-      for (const key of RESTORE_SETTINGS_KEYS) {
-        if (key in incoming) clean[key] = incoming[key];
-      }
+    for (const key of RESTORE_SETTINGS_KEYS) {
+      if (Object.hasOwn(incoming, key)) clean[key] = incoming[key];
     }
     // 备份包是外部文件：设置字段与设置页保存走同一道清洗，脏值不能绕过边界直接落库
     // homeDashboard 只放布局与资产 id，渲染端 loadDashboard 会逐字段归一，
@@ -369,19 +489,37 @@ async function restoreBackup({ store, entries }) {
     settings = cleanSettings(clean);
   }
 
-  const dataDir = fs.realpathSync(store.dataDir());
-  const aiRoot = path.join(dataDir, AI_DIR);
+  const dataDir = fs.realpathSync(activeDir);
   const aiEntries = [...byName.values()].filter((entry) => entry.name.startsWith(AI_PREFIX));
+  const attachmentEntries = [];
+  for (const entry of byName.values()) {
+    if (!entry.name.startsWith(ATTACHMENT_PREFIX)) continue;
+    const name = entry.name.slice(ATTACHMENT_PREFIX.length);
+    const id = name.slice(0, -5);
+    if (!name.endsWith('.json') || !ATTACHMENT_ID.test(id)) continue;
+    const payload = byName.get(ATTACHMENT_PREFIX + attachmentPayloadName(id, entry.data));
+    if (!payload) throw fail('BACKUP_BAD_FORMAT', 'AI attachment payload missing');
+    attachmentEntries.push(entry, payload);
+  }
   let staging;
   const staged = [];
   const applied = [];
+  let finishAiRestore;
+  let committed = false;
   try {
-    for (const entry of aiEntries) {
-      const parts = entry.name.slice(AI_PREFIX.length).split('/');
+    for (const entry of [...attachmentEntries, ...aiEntries]) {
+      const parts = entry.name.split('/');
       if (parts.some((part) => !part || part === '.' || part === '..' || /[\\:\0]/.test(part))) continue;
-      const dest = path.join(aiRoot, ...parts);
+      staging ||= fs.mkdtempSync(path.join(dataDir, '.restore-'));
+      const next = path.join(staging, String(staged.length));
+      await fs.promises.writeFile(next, entry.data);
+      staged.push({ parts, next, dest: path.join(dataDir, ...parts), previous: null, session: parts[0] === AI_DIR });
+    }
+    // 临时文件写完后再校验、备份当前目标并原子替换，期间不能让其他会话写入插进来。
+    for (const item of staged) {
+      const { parts, dest, next } = item;
       let dir = dataDir;
-      for (const part of [AI_DIR, ...parts.slice(0, -1)]) {
+      for (const part of parts.slice(0, -1)) {
         dir = path.join(dir, part);
         if (!fs.existsSync(dir)) fs.mkdirSync(dir);
         if (fs.realpathSync(dir) !== dir || !fs.statSync(dir).isDirectory()) {
@@ -390,13 +528,13 @@ async function restoreBackup({ store, entries }) {
       }
       const current = fs.lstatSync(dest, { throwIfNoEntry: false });
       if (current && !current.isFile()) throw fail('BACKUP_BAD_FORMAT', 'invalid AI session file');
-      staging ||= fs.mkdtempSync(path.join(dataDir, '.restore-'));
-      const next = path.join(staging, String(staged.length));
-      const previous = current ? next + '.bak' : null;
-      if (previous) fs.copyFileSync(dest, previous);
-      fs.writeFileSync(next, entry.data);
-      staged.push({ dest, next, previous });
+      if (current) {
+        item.previous = next + '.bak';
+        fs.copyFileSync(dest, item.previous);
+      }
     }
+    const sessionPaths = staged.filter((item) => item.session).map((item) => path.relative(path.join(dataDir, AI_DIR), item.dest));
+    if (sessionPaths.length) finishAiRestore = beforeAiRestore?.(sessionPaths);
     for (const item of staged) {
       fs.renameSync(item.next, item.dest);
       applied.push(item);
@@ -404,6 +542,7 @@ async function restoreBackup({ store, entries }) {
     if (settingsEntry || assetsJson !== null || credentialsJson !== null) {
       await store.restoreData({ settings, assets: assetsJson, credentials: credentialsJson });
     }
+    committed = true;
   } catch (error) {
     const rollbackErrors = [];
     for (const { dest, previous } of applied.reverse()) {
@@ -423,22 +562,47 @@ async function restoreBackup({ store, entries }) {
     }
     throw error;
   } finally {
+    finishAiRestore?.(committed);
     if (staging) {
-      try { fs.rmSync(staging, { recursive: true, force: true }); }
+      try { await fs.promises.rm(staging, { recursive: true, force: true }); }
       catch (error) { store.logEvent('warn', 'backup staging cleanup failed', { code: error.code }); }
     }
   }
   summary.settings = !!settingsEntry;
   summary.credentials = credentialsJson !== null;
   summary.assets = assetsJson !== null;
-  summary.aiSessions = applied.length;
+  summary.aiSessions = applied.filter((item) => item.session).length;
   return summary;
 }
 
 module.exports = {
   packBackup,
+  packBackupInWorker,
   unpackBackup,
+  unpackBackupInWorker,
   restoreBackup,
   MIN_PASSWORD,
   MAX_PASSWORD,
 };
+
+if (parentPort && workerData?.operation) {
+  try {
+    const { operation, payload } = workerData;
+    if (operation === 'pack') {
+      const { snapshot, credentials, dataDir, ...options } = payload;
+      const store = { snapshot: () => snapshot, exportCredentials: () => credentials, dataDir: () => dataDir };
+      const data = packBackup({ ...options, store });
+      const result = Uint8Array.from(data);
+      parentPort.postMessage({ result }, [result.buffer]);
+    } else if (operation === 'unpack') {
+      const result = unpackBackup(payload);
+      const transfer = result.entries.map((entry) => {
+        entry.data = Uint8Array.from(entry.data);
+        return entry.data.buffer;
+      });
+      parentPort.postMessage({ result }, transfer);
+    }
+  } catch (error) {
+    parentPort.postMessage({ error: { message: error.message, code: error.code } });
+  }
+}

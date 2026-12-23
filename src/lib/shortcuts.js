@@ -6,19 +6,23 @@
  * onkeyevent 都发生在目标/冒泡阶段，命中快捷键时这里 stopPropagation 掉，
  * 它们就收不到该按键，远端会话也不会被误输入。
  */
+import { computed } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { t } from '../i18n';
-import { api } from '../api';
+import { t } from '@/src/i18n';
+import { api } from '@/src/api';
 import {
   store,
   closeTab,
+  isLiveTab,
+  hostedInGroup,
+  copySessionToGroup,
   focusSessionTab,
   duplicateSessionTab,
   layoutSplitTab,
   layoutRegionOfTab,
   layoutRegionTabs,
   layoutUnsplit,
-} from '../store';
+} from '@/src/store';
 
 export const IS_MAC =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent || '');
@@ -167,9 +171,13 @@ export function resolveBindings(saved) {
   return out;
 }
 
-export function currentBindings() {
+const resolvedBindings = computed(() => {
   const settings = (store.snapshot && store.snapshot.settings) || {};
   return resolveBindings(settings.shortcuts);
+});
+
+export function currentBindings() {
+  return resolvedBindings.value;
 }
 
 /* ---------------- 按键 → 组合键字符串 ---------------- */
@@ -332,14 +340,23 @@ function activeTab() {
   return store.tabs.find((tab) => tab.id === store.activeTab) || null;
 }
 
-function isLive(tab) {
-  return !!(tab && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId);
+function duplicateActive(zone) {
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'ssh' || tab.detached) return false;
+  if (hostedInGroup()) {
+    copySessionToGroup(tab.id, zone).catch(() => ElMessage.error(t('tab.copyFail')));
+    return true;
+  }
+  const id = duplicateSessionTab(tab.id);
+  if (!id) return false;
+  if (zone) layoutSplitTab(id, layoutRegionOfTab(tab.id), zone);
+  return true;
 }
 
 async function closeActiveTab(force) {
   const tab = activeTab();
   if (!tab || !tab.closable) return false;
-  if (!force && isLive(tab)) {
+  if (!force && isLiveTab(tab)) {
     try {
       await ElMessageBox.confirm(t('tab.closeConfirmMsg', { name: tab.title || tab.assetName || '' }), t('tab.closeConfirmTitle'), {
         confirmButtonText: t('msg.confirm'),
@@ -350,7 +367,7 @@ async function closeActiveTab(force) {
       return true;
     }
   }
-  closeTab(tab.id);
+  closeTab(tab.id, tab);
   return true;
 }
 
@@ -388,10 +405,7 @@ function splitActive(zone) {
     layoutSplitTab(id, region, zone);
     return true;
   }
-  const dup = duplicateSessionTab(id);
-  if (!dup || dup === id) return false;
-  layoutSplitTab(dup, region, zone);
-  return true;
+  return duplicateActive(zone);
 }
 
 function zoomStep(payload) {
@@ -489,7 +503,7 @@ const ACTIONS = {
     closeActiveTab(true);
     return true;
   },
-  'tab.duplicate': () => store.workspaceMode !== 'ai' && !!duplicateSessionTab(store.activeTab),
+  'tab.duplicate': () => duplicateActive(),
   'tab.switchPrev': () => switchTabSibling(-1),
   'tab.switchNext': () => switchTabSibling(1),
   'tab.switchTo': (slot) => switchTabAt(slot),

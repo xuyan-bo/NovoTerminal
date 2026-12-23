@@ -5,7 +5,7 @@
 </template>
 
 <script>
-import PaneLayout from '../session/PaneLayout.vue';
+import PaneLayout from '@/src/components/session/PaneLayout.vue';
 import {
   store,
   api,
@@ -16,8 +16,8 @@ import {
   reportActiveTab,
   markSessionHandover,
   focusSessionTab,
-} from '../../store';
-import { t } from '../../i18n';
+} from '@/src/store';
+import { t } from '@/src/i18n';
 
 /**
  * 独立窗口也是页签宿主：页签一律住在分屏区域里（左上角第一个区域是主栏，
@@ -53,13 +53,16 @@ export default {
   },
   created() {
     setHostedGroup(this.groupId);
+    this._groupRevision = 0;
     this._offGroup = null;
     this._offHandover = null;
     this._offConfirm = null;
     this._offTabFocus = null;
     if (api.onSessionGroup) {
       this._offGroup = api.onSessionGroup((payload) => {
-        if (payload && String(payload.groupId || '') === this.groupId) applyGroupTabs(payload.tabs);
+        if (!payload || String(payload.groupId || '') !== this.groupId) return;
+        this._groupRevision++;
+        applyGroupTabs(payload.tabs);
       });
     }
     // 页签交给别的窗口时，本侧销毁视图不能断开那条连接。
@@ -80,6 +83,7 @@ export default {
     this.loadGroup();
   },
   beforeUnmount() {
+    this._groupRevision++;
     if (this._offGroup) this._offGroup();
     if (this._offHandover) this._offHandover();
     if (this._offConfirm) this._offConfirm();
@@ -89,10 +93,13 @@ export default {
   methods: {
     async loadGroup() {
       if (!api.sessionGroupTabs) return;
+      const groupId = this.groupId;
+      const revision = ++this._groupRevision;
       try {
-        applyGroupTabs(unwrap(await api.sessionGroupTabs({ groupId: this.groupId })).tabs);
+        const result = unwrap(await api.sessionGroupTabs({ groupId }));
+        if (revision === this._groupRevision && groupId === this.groupId) applyGroupTabs(result.tabs);
       } catch (e) {
-        this.logFailure('group tabs failed', e);
+        if (revision === this._groupRevision) this.logFailure('group tabs failed', e);
       }
     },
     /**
@@ -100,10 +107,12 @@ export default {
      * 说清有几条活动会话、断开后内容丢失，确认后由主进程关窗，会话随该窗口的 webContents 一起释放。
      */
     confirmClose(payload) {
-      const wanted = payload && Array.isArray(payload.tabIds) ? payload.tabIds : [];
-      const live = store.tabs.filter(
-        (tab) => wanted.includes(tab.id) && (tab.connState === 'connecting' || tab.connState === 'ready')
-      ).length;
+      const wanted = Array.isArray(payload?.tabIds) ? payload.tabIds : [];
+      const active = new Set(Array.isArray(payload?.activeTabIds) ? payload.activeTabIds : wanted);
+      const local = new Map(store.tabs.map((tab) => [tab.id, tab.connState]));
+      const live = wanted.filter((id) => local.has(id)
+        ? ['connecting', 'ready'].includes(local.get(id))
+        : active.has(id)).length;
       if (!live) {
         this.answerClose(true, 0);
         return;

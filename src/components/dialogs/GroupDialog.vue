@@ -67,9 +67,9 @@
 </template>
 
 <script>
-import { connectionErrorMessage, store, createGroup, updateGroup } from '../../store';
-import { t } from '../../i18n';
-import { cascaderOptions, folderIdPath, subtreeIds } from '../../lib/assetTree';
+import { connectionErrorMessage, store, createGroup, updateGroup } from '@/src/store';
+import { t } from '@/src/i18n';
+import { cascaderOptions, folderIdPath, subtreeIds, siblingGroupNameTaken } from '@/src/lib/assetTree';
 
 const HEX_RE = /^#[0-9A-Fa-f]{6}$/;
 
@@ -109,7 +109,11 @@ export default {
         '#64748B',
         '#0F172A',
       ],
-      rules: {
+    };
+  },
+  computed: {
+    rules() {
+      return {
         name: [
           {
             required: true,
@@ -127,6 +131,24 @@ export default {
             },
             trigger: 'blur',
           },
+          {
+            validator: (rule, value, cb) => {
+              const editId = store.groupDialog && store.groupDialog.editId;
+              const original = editId ? this.groups.find((g) => g.id === editId) : null;
+              const norm = (v) => String(v || '').trim().toLowerCase();
+              // 已有同名老数据只改颜色等字段时放行，避免改不动
+              const sameSlot =
+                !!original &&
+                norm(original.name) === norm(value) &&
+                (original.pid || '') === (this.form.pid || '');
+              if (!sameSlot && siblingGroupNameTaken(this.groups, value, this.form.pid, editId)) {
+                cb(new Error(t('group.nameDuplicate')));
+              } else {
+                cb();
+              }
+            },
+            trigger: 'blur',
+          },
         ],
         color: [
           {
@@ -139,10 +161,8 @@ export default {
             trigger: ['blur', 'change'],
           },
         ],
-      },
-    };
-  },
-  computed: {
+      };
+    },
     visible: {
       get() {
         return store.groupDialog.visible;
@@ -188,6 +208,7 @@ export default {
   methods: {
     onParentChange(val) {
       this.form.pid = Array.isArray(val) && val.length ? val[val.length - 1] : '';
+      if (this.$refs.form) this.$refs.form.validateField('name', () => {});
       // Element 的选项是 aria-hidden 的 el-radio 原生 input，面板收起时焦点还在它上面，Chrome 会报 a11y 警告
       const focused = document.activeElement;
       if (focused && focused.closest('.el-cascader__dropdown')) focused.blur();
@@ -201,26 +222,24 @@ export default {
         this.$refs.form.validateField('color', () => {});
       }
     },
-    save() {
-      this.$refs.form.validate(async (valid) => {
-        if (!valid) return;
-        this.saving = true;
+    async save() {
+      if (this.saving) return;
+      const dialog = store.groupDialog;
+      const current = () => this.visible && store.groupDialog === dialog;
+      this.saving = true;
+      try {
+        const valid = await this.$refs.form.validate().catch(() => false);
+        if (!valid || !current()) return;
         const payload = { name: this.form.name.trim(), color: normalizeHex(this.form.color), pid: this.form.pid };
-        try {
-          if (this.isEdit) {
-            await updateGroup(store.groupDialog.editId, payload);
-            this.$message.success(t('msg.groupUpdated'));
-          } else {
-            await createGroup(payload);
-            this.$message.success(t('msg.groupCreated'));
-          }
-          this.visible = false;
-        } catch (e) {
-          this.$message.error(connectionErrorMessage(e));
-        } finally {
-          this.saving = false;
-        }
-      });
+        if (dialog.editId) await updateGroup(dialog.editId, payload);
+        else await createGroup(payload);
+        this.$message.success(t(dialog.editId ? 'msg.groupUpdated' : 'msg.groupCreated'));
+        if (current()) this.visible = false;
+      } catch (e) {
+        this.$message.error(connectionErrorMessage(e));
+      } finally {
+        this.saving = false;
+      }
     },
   },
 };

@@ -81,8 +81,8 @@ import * as echarts from 'echarts/core';
 import { LineChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
-import { dashboard, store, unwrap, api, findAsset, monitoredAssets } from '../../store';
-import { t } from '../../i18n';
+import { dashboard, store, unwrap, api, findAsset, monitoredAssets } from '@/src/store';
+import { t } from '@/src/i18n';
 
 echarts.use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -111,6 +111,9 @@ export default {
     },
     ids() {
       return this.assets.map((asset) => asset.id);
+    },
+    idSet() {
+      return new Set(this.ids);
     },
     monitorConfig() {
       const credentials = this.assets.length ? (store.snapshot.credentials || []) : [];
@@ -290,15 +293,15 @@ export default {
       }
     },
     onMonitorEvent(payload) {
-      if (!payload || !this.ids.includes(payload.assetId)) return;
+      if (!payload || !this.idSet.has(payload.assetId)) return;
       if (!this.visible) {
         this.bufferEvent(payload);
         return;
       }
       if (payload.type === 'state') {
         if (payload.resetSamples) this.clearSamples(this, payload.assetId);
-        this.states = { ...this.states, [payload.assetId]: payload };
-        if (payload.status !== 'ok') this.skipped = { ...this.skipped, [payload.assetId]: false };
+        this.states[payload.assetId] = payload;
+        if (payload.status !== 'ok') this.skipped[payload.assetId] = false;
         // 快照可能先于状态事件到达：那时 ok 分支还没渲染，图表容器不存在
         if (payload.status === 'ok' && this.snapshots[payload.assetId]) {
           this.$nextTick(() => this.renderNetChart(payload.assetId));
@@ -306,13 +309,13 @@ export default {
         return;
       }
       if (payload.type === 'snapshot') {
-        this.snapshots = { ...this.snapshots, [payload.assetId]: payload.snapshot };
+        this.snapshots[payload.assetId] = payload.snapshot;
         const h = this.hist[payload.assetId] || { rx: [], tx: [] };
         h.rx.push((payload.snapshot.net && payload.snapshot.net.rxKBs) || 0);
         h.tx.push((payload.snapshot.net && payload.snapshot.net.txKBs) || 0);
         while (h.rx.length > HISTORY) h.rx.shift();
         while (h.tx.length > HISTORY) h.tx.shift();
-        this.hist = { ...this.hist, [payload.assetId]: h };
+        this.hist[payload.assetId] = h;
         this.$nextTick(() => this.renderNetChart(payload.assetId));
       }
     },
@@ -329,12 +332,12 @@ export default {
       const p = this._pending;
       if (payload.type === 'state') {
         if (payload.resetSamples) this.clearSamples(p, payload.assetId);
-        p.states = { ...p.states, [payload.assetId]: payload };
-        if (payload.status !== 'ok') p.skipped = { ...p.skipped, [payload.assetId]: false };
+        p.states[payload.assetId] = payload;
+        if (payload.status !== 'ok') p.skipped[payload.assetId] = false;
         return;
       }
       if (payload.type !== 'snapshot') return;
-      p.snapshots = { ...p.snapshots, [payload.assetId]: payload.snapshot };
+      p.snapshots[payload.assetId] = payload.snapshot;
       const src = p.hist[payload.assetId] || { rx: [], tx: [] };
       // slice 出新数组再追加，避免把响应式 hist 里的数组原地改出渲染
       const h = { rx: src.rx.slice(), tx: src.tx.slice() };
@@ -342,7 +345,7 @@ export default {
       h.tx.push((payload.snapshot.net && payload.snapshot.net.txKBs) || 0);
       while (h.rx.length > HISTORY) h.rx.shift();
       while (h.tx.length > HISTORY) h.tx.shift();
-      p.hist = { ...p.hist, [payload.assetId]: h };
+      p.hist[payload.assetId] = h;
     },
     clearSamples(target, id) {
       delete target.snapshots[id];

@@ -1,8 +1,8 @@
 const { isDeepStrictEqual } = require('node:util');
-const collectors = require('./monitor/collectors');
-const { PowerShellChannel } = require('./monitor/PowerShellChannel');
-const { exec, platformOf } = require('./exec');
-const { createSshConnection } = require('./connection');
+const collectors = require('@/electron/ssh/monitor/collectors');
+const { PowerShellChannel } = require('@/electron/ssh/monitor/PowerShellChannel');
+const { exec, platformOf } = require('@/electron/ssh/exec');
+const { createSshConnection } = require('@/electron/ssh/connection');
 
 const PROBE_TIMEOUT_MS = 6000;
 const POLL_TIMEOUT_MS = 8000;
@@ -14,6 +14,14 @@ const MAX_FAILURE_COUNT = 3;
 const MAX_AUTO_RETRY = 3;
 const RETRY_BACKOFF_MS = 30000;
 const DEFAULT_INTERVAL_MS = 4000;
+const START_CONCURRENCY = 8;
+/**
+ * 视图卸载只是撤销订阅，不是停止监控：页签重建、窗口搬运会在几十毫秒内再订阅回来。
+ * 留一段宽限期让连接被复用，避免每次重建都重新认证一次 SSH 登录。
+ */
+const UNSUBSCRIBE_GRACE_MS = 3000;
+/** 连接稳定采满这么久才算真正恢复，才回补自动重连额度；抖动连接不能靠一帧数据把额度刷回来 */
+const RETRY_RESET_STABLE_MS = 60000;
 
 /** 监控连接是看板自己的后台轮询，不是用户会话：日志统一打这个标记，首页会话审计据此排除。 */
 const LOG_ORIGIN = 'home-monitor';
@@ -55,6 +63,9 @@ class HomeAssetMonitor {
     this.log = tagLog(log);
     this.verifyHostKey = verifyHostKey;
     this.runners = new Map();
+    this.pendingStops = new Map();
+    this.startQueue = new Map();
+    this.starting = 0;
     this.intervalMs = DEFAULT_INTERVAL_MS;
   }
 
@@ -69,10 +80,10 @@ class HomeAssetMonitor {
     }
     for (const [id, runner] of [...this.runners]) {
       if (wanted.has(id)) continue;
-      this.stopRunner(runner);
-      this.runners.delete(id);
+      this.scheduleStop(runner);
     }
     for (const item of wanted.values()) {
+      this.cancelStop(item.assetId);
       const existing = this.runners.get(item.assetId);
       const connection = {
         host: item.host,
@@ -113,12 +124,14 @@ class HomeAssetMonitor {
         busy: false,
         failures: 0,
         autoRetries: 0,
+        stableSince: 0,
         stopRequested: false,
         aiSamples: sameConnection ? existing.aiSamples : undefined,
       };
       this.runners.set(item.assetId, runner);
-      this.startRunner(runner, !sameConnection).catch(() => {});
+      this.queueStart(runner, !sameConnection);
     }
+    this.drainStarts();
     return this.states();
   }
 
@@ -126,24 +139,52 @@ class HomeAssetMonitor {
   retry(assetId) {
     const runner = this.runners.get(String(assetId || ''));
     if (!runner || runner.status === 'connecting' || runner.status === 'ok') return this.states();
+    this.cancelStop(assetId);
     this.teardownTransport(runner);
     runner.stopRequested = false;
     runner.failures = 0;
     runner.autoRetries = 0;
     runner.error = '';
-    this.startRunner(runner).catch(() => {});
+    this.queueStart(runner);
     return this.states();
   }
 
   states() {
-    return [...this.runners.values()].map((r) => ({
-      assetId: r.assetId,
-      name: r.name,
-      host: r.host,
-      port: r.port,
-      status: r.status,
-      error: r.error,
-    }));
+    return [...this.runners.values()]
+      .filter((r) => !this.pendingStops.has(r.assetId))
+      .map((r) => ({
+        assetId: r.assetId,
+        name: r.name,
+        host: r.host,
+        port: r.port,
+        status: r.status,
+        error: r.error,
+      }));
+  }
+
+  /** 撤销订阅：连接留在池里等可能的重建，宽限期到了才真正停。 */
+  scheduleStop(runner) {
+    if (this.pendingStops.has(runner.assetId)) return;
+    const timer = setTimeout(() => {
+      if (this.pendingStops.get(runner.assetId) !== timer) return;
+      this.pendingStops.delete(runner.assetId);
+      if (this.runners.get(runner.assetId) !== runner) return;
+      this.stopRunner(runner);
+      this.runners.delete(runner.assetId);
+    }, UNSUBSCRIBE_GRACE_MS);
+    this.pendingStops.set(runner.assetId, timer);
+    this.log && this.log.info('ssh', 'home monitor unsubscribed, connection retained', {
+      assetId: runner.assetId, host: runner.host, graceMs: UNSUBSCRIBE_GRACE_MS,
+    });
+  }
+
+  /** 重新订阅命中宽限期内的连接：取消销毁并复用现有采样。 */
+  cancelStop(assetId) {
+    const timer = this.pendingStops.get(assetId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.pendingStops.delete(assetId);
+    this.log && this.log.info('ssh', 'home monitor resubscribed, connection reused', { assetId });
   }
 
   emitState(runner, resetSamples = false) {
@@ -177,12 +218,37 @@ class HomeAssetMonitor {
     return this.runners.get(assetId)?.aiSamples || [];
   }
 
+  isCurrentTransport(runner, conn) {
+    return !!conn && runner.conn === conn && !runner.stopRequested && this.runners.get(runner.assetId) === runner;
+  }
+
+  queueStart(runner, resetSamples = false) {
+    runner.status = 'connecting';
+    this.startQueue.set(runner, resetSamples);
+    this.drainStarts();
+  }
+
+  drainStarts() {
+    for (const [runner, resetSamples] of this.startQueue) {
+      if (this.starting >= START_CONCURRENCY) break;
+      if (this.pendingStops.has(runner.assetId)) continue;
+      this.startQueue.delete(runner);
+      if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) continue;
+      this.starting++;
+      this.startRunner(runner, resetSamples).catch(() => {}).finally(() => {
+        this.starting--;
+        this.drainStarts();
+      });
+    }
+  }
+
   async startRunner(runner, resetSamples = false) {
     runner.status = 'connecting';
     runner.error = '';
     this.emitState(runner, resetSamples);
+    let conn;
     try {
-      const conn = createSshConnection({
+      conn = createSshConnection({
         host: runner.host,
         port: runner.port,
         username: runner.username,
@@ -200,14 +266,15 @@ class HomeAssetMonitor {
       });
       runner.conn = conn;
       conn.once('closed', (err) => {
-        if (runner.stopRequested) return;
+        if (!this.isCurrentTransport(runner, conn)) return;
         if (runner.status === 'ok') this.markFail(runner, err || monitorError('SSH_ENDED', 'SSH connection closed'));
       });
-      runner.client = await conn.ready;
-      if (runner.stopRequested) return;
+      const client = await conn.ready;
+      if (!this.isCurrentTransport(runner, conn)) return;
+      runner.client = client;
 
       const info = await platformOf(runner, PROBE_TIMEOUT_MS);
-      if (runner.stopRequested) return;
+      if (!this.isCurrentTransport(runner, conn)) return;
       const collector = collectors[info.platform];
       if (!collector) {
         throw monitorError('SSH_MONITOR_PLATFORM', info.uname ? 'unsupported platform' : 'platform probe inconclusive');
@@ -219,16 +286,18 @@ class HomeAssetMonitor {
       if (collector.resident) {
         snapshot = await this.openResident(runner);
       } else {
-        const seed = await exec(runner.client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        const seed = await exec(client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        if (!this.isCurrentTransport(runner, conn)) return;
         const seeded = collector.parsePoll(seed.stdout, null);
         if (seeded) runner.state = seeded.prev;
         await new Promise((resolve) => setTimeout(resolve, SEED_GAP_MS));
-        if (runner.stopRequested) return;
-        const out = await exec(runner.client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        if (!this.isCurrentTransport(runner, conn)) return;
+        const out = await exec(client, collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
+        if (!this.isCurrentTransport(runner, conn)) return;
         snapshot = this.applyPoll(runner, out.stdout);
       }
+      if (!this.isCurrentTransport(runner, conn)) return;
       if (!snapshot) throw monitorError('SSH_MONITOR_PARSE', 'monitor first frame unparseable');
-      if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) return;
 
       runner.status = 'ok';
       runner.failures = 0;
@@ -243,7 +312,7 @@ class HomeAssetMonitor {
         intervalMs: runner.intervalMs,
       });
     } catch (e) {
-      this.markFail(runner, e);
+      if (!conn || this.isCurrentTransport(runner, conn)) this.markFail(runner, e);
     }
   }
 
@@ -256,24 +325,25 @@ class HomeAssetMonitor {
 
   async pollOnce(runner) {
     // 首帧采样发生在 connecting 阶段；失败态的定时器已在 teardownTransport 里清掉
-    if (runner.stopRequested || runner.busy) return null;
+    const conn = runner.conn;
+    if (!this.isCurrentTransport(runner, conn) || runner.busy) return null;
     runner.busy = true;
     try {
-      if (runner.collector.resident) return await this.pollResident(runner);
+      if (runner.collector.resident) return await this.pollResident(runner, conn);
       const out = await exec(runner.client, runner.collector.pollCommand, runner.charset, POLL_TIMEOUT_MS);
-      return this.applyPoll(runner, out.stdout);
+      return this.isCurrentTransport(runner, conn) ? this.applyPoll(runner, out.stdout) : null;
     } catch (e) {
-      this.handleFailure(runner, e);
+      if (this.isCurrentTransport(runner, conn)) this.handleFailure(runner, e);
       return null;
     } finally {
-      runner.busy = false;
+      if (runner.conn === conn) runner.busy = false;
     }
   }
 
-  async pollResident(runner) {
+  async pollResident(runner, conn) {
     if (runner.shell && runner.shell.alive) {
       const block = await runner.shell.run(runner.collector.frameCommand, FRAME_TIMEOUT_MS);
-      return this.applyPoll(runner, block);
+      return this.isCurrentTransport(runner, conn) ? this.applyPoll(runner, block) : null;
     }
     this.dropShell(runner);
     this.log && this.log.warn('ssh', 'home monitor powershell channel lost, reopening', {
@@ -286,17 +356,15 @@ class HomeAssetMonitor {
   }
 
   async openResident(runner) {
+    const conn = runner.conn;
     const shell = await PowerShellChannel.open({ client: runner.client, charset: 'UTF-8', log: this.log });
-    if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) {
+    if (!this.isCurrentTransport(runner, conn)) {
       shell.destroy();
       return null;
     }
     runner.shell = shell;
     const block = await shell.run(runner.collector.bootCommand, BOOT_TIMEOUT_MS);
-    if (runner.stopRequested || this.runners.get(runner.assetId) !== runner) {
-      this.dropShell(runner);
-      return null;
-    }
+    if (!this.isCurrentTransport(runner, conn)) return null;
     const boot = runner.collector.parseBoot(block);
     if (boot && boot.error === 'counters') {
       throw monitorError('SSH_MONITOR_COUNTERS', 'perf counters unavailable, repair with: lodctr /R');
@@ -327,8 +395,10 @@ class HomeAssetMonitor {
   applySnapshot(runner, snapshot) {
     if (!snapshot) return null;
     runner.failures = 0;
-    // 真的采到数据才算这条路恢复健康，自动重连的次数额度随之重置
-    runner.autoRetries = 0;
+    // 一次成功采样不足以证明连接稳定：短命连接连上采一帧就断会把额度反复刷回零、永远重连。
+    // 稳定采满一段时间才回补额度，偶尔抖动仍可自动恢复，反复抖动则耗尽额度后停下等人处理。
+    if (!runner.stableSince) runner.stableSince = Date.now();
+    else if (Date.now() - runner.stableSince >= RETRY_RESET_STABLE_MS) runner.autoRetries = 0;
     this.emitSnapshot(runner, snapshot);
     return snapshot;
   }
@@ -389,7 +459,7 @@ class HomeAssetMonitor {
     runner.retryTimer = setTimeout(() => {
       runner.retryTimer = null;
       if (!runner.stopRequested && this.runners.get(runner.assetId) === runner && runner.status === 'fail') {
-        this.startRunner(runner).catch(() => {});
+        this.queueStart(runner);
       }
     }, RETRY_BACKOFF_MS);
   }
@@ -407,7 +477,9 @@ class HomeAssetMonitor {
     const conn = runner.conn;
     runner.conn = null;
     runner.client = null;
+    runner.busy = false;
     runner.state = null;
+    runner.stableSince = 0;
     if (conn) {
       try {
         conn.close();
@@ -417,6 +489,7 @@ class HomeAssetMonitor {
 
   stopRunner(runner) {
     runner.stopRequested = true;
+    this.startQueue.delete(runner);
     this.teardownTransport(runner);
     this.log && this.log.info('ssh', 'home monitor stopped', {
       assetId: runner.assetId,
@@ -426,6 +499,8 @@ class HomeAssetMonitor {
   }
 
   destroyAll() {
+    for (const timer of this.pendingStops.values()) clearTimeout(timer);
+    this.pendingStops.clear();
     for (const runner of this.runners.values()) this.stopRunner(runner);
     this.runners.clear();
   }

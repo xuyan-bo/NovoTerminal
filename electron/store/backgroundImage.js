@@ -8,6 +8,8 @@
  *
  * 单独成文件是为了能脱离 Electron 运行时做单元测试。
  */
+const { randomUUID } = require('node:crypto');
+
 const MAX_BYTES = 20 * 1024 * 1024;
 const EXT_RE = /\.(png|jpe?g|webp|gif|bmp)$/i;
 const DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif|bmp);base64,([A-Za-z0-9+/=]+)$/i;
@@ -30,7 +32,11 @@ function prepareBackgroundUpload(payload) {
   let ext = '';
 
   if (typeof p.dataUrl === 'string' && p.dataUrl) {
-    const matchedDataUrl = DATA_URL_RE.exec(p.dataUrl.trim());
+    const dataUrl = p.dataUrl.trim();
+    if (dataUrl.length > Math.ceil(MAX_BYTES / 3) * 4 + 'data:image/jpeg;base64,'.length) {
+      throw fail('background image too large', 'BG_TOO_LARGE');
+    }
+    const matchedDataUrl = DATA_URL_RE.exec(dataUrl);
     if (!matchedDataUrl) throw fail('unsupported background image', 'BG_TYPE');
     bytes = Buffer.from(matchedDataUrl[2], 'base64');
     ext = '.' + matchedDataUrl[1].toLowerCase();
@@ -44,7 +50,7 @@ function prepareBackgroundUpload(payload) {
 
   if (!bytes.length) throw fail('empty background image', 'BG_EMPTY');
   if (bytes.length > MAX_BYTES) throw fail('background image too large', 'BG_TOO_LARGE');
-  return { bytes, ext, name: `bg-${Date.now()}${ext}` };
+  return { bytes, ext, name: `bg-${randomUUID()}${ext}` };
 }
 
 module.exports = { MAX_BYTES, prepareBackgroundUpload };

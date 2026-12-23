@@ -1,12 +1,13 @@
-import { reactive } from 'vue';
-import { api, unwrap } from './api';
-import { applySettings, t } from './i18n';
-import { resolveAdvanced } from './constants';
-import { getProtocol } from './protocols';
-import { DASH_DEFAULT_LAYOUT } from './lib/dashWidgets.js';
-import { normalizeLayout } from './lib/dashGrid.js';
+import { reactive, toRaw } from 'vue';
+import { api, unwrap } from '@/src/api';
+import { applySettings, t } from '@/src/i18n';
+import { resolveAdvanced } from '@/src/constants';
+import { getProtocol } from '@/src/protocols';
+import { DASH_DEFAULT_LAYOUT } from '@/src/lib/dashWidgets.js';
+import { normalizeLayout } from '@/src/lib/dashGrid.js';
 
 export const store = reactive({
+  aiLibraryRevision: 0,
   snapshot: { groups: [], credentials: [], recent: [], settings: { theme: 'system', lang: 'zh', dataPath: '', zoom: 100, font: 'default' } },
   activeTab: 'home',
   workspaceMode: 'traditional',
@@ -19,13 +20,14 @@ export const store = reactive({
   /** 资产树侧栏是否收起；由侧栏按钮和快捷键共同控制 */
   treeHidden: false,
   credentialDialog: false,
-  /** 更新检查结果 { current, latest, notes, url }；弹窗开关独立，关闭结果仍保留 */
+  /** 更新检查结果包含展示标签 latest 和用于下载、安装的版本号 version。 */
   update: null,
   updateDialog: false,
-  /** 下载进度：state 走 idle/downloading/downloaded/dmg-ready/error，percent 0-100 */
-  updateJob: { state: 'idle', percent: 0, transferred: 0, total: 0, version: '', file: '', message: '' },
+  /** 当前发行版的下载与安装状态。 */
+  updateJob: updateJob(),
   /** 备份弹窗模式：'' 关闭，'export' 导出，'import' 导入 */
   backupDialog: '',
+  restoredSettingsRevision: 0,
   logDialog: false,
   assetDialog: { visible: false, editId: null, gid: null, cloneId: null, viewId: null },
   groupDialog: { visible: false, editId: null },
@@ -66,6 +68,8 @@ export const store = reactive({
   aiSessions: {},
   /** 分屏布局树（主窗口与独立窗口共用同一模型）：split 节点带方向比例，叶子区域持有一组页签 */
   layout: null,
+  /** 布局根与各区域格的实测视口矩形：标题栏把各区域页签条对齐到各自的列 */
+  paneLayout: null,
 });
 
 /**
@@ -133,15 +137,15 @@ export function loadDashboard(settings) {
   dashboard.carouselSec = n.carouselSec;
 }
 
-export async function saveDashboard() {
-  await api.updateSettings({
+export async function saveDashboard(config = dashboard) {
+  unwrap(await api.updateSettings({
     homeDashboard: {
-      layout: dashboard.layout.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
-      cfg: { monitor: dashboard.cfg.monitor.slice() },
-      monitorIntervalSec: dashboard.monitorIntervalSec,
-      carouselSec: dashboard.carouselSec,
+      layout: config.layout.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
+      cfg: { monitor: config.cfg.monitor.slice() },
+      monitorIntervalSec: config.monitorIntervalSec,
+      carouselSec: config.carouselSec,
     },
-  });
+  }));
 }
 
 const workspaceTargetTransports = new Set();
@@ -229,11 +233,29 @@ export function sshAssets() {
   return out;
 }
 
+let recentRevision = 0;
+let refreshRevision = 0;
+let appliedRefreshRevision = 0;
+
+export function onStoreChanged(payload) {
+  if (payload?.reason === 'recent' && Array.isArray(payload.recent)) {
+    recentRevision++;
+    store.snapshot.recent = payload.recent;
+    return;
+  }
+  refresh().catch(() => {});
+}
+
 export async function refresh() {
+  const request = ++refreshRevision;
+  const recentAtRequest = recentRevision;
   // 主进程出错时返回的是 {__error}，不 unwrap 会把错误对象当成快照写进去，资产树静默变空
   const snap = unwrap(await api.getSnapshot());
-  // recent 等无关变更也会广播刷新；groups 未变时沿用旧引用，避免侧边栏资产树整棵重建
-  if (snap && JSON.stringify(snap.groups) === JSON.stringify(store.snapshot.groups)) {
+  if (request < appliedRefreshRevision) return;
+  appliedRefreshRevision = request;
+  if (snap && recentAtRequest !== recentRevision) snap.recent = store.snapshot.recent;
+  // groups 未变时沿用旧引用，避免侧边栏资产树整棵重建。
+  if (snap && JSON.stringify(snap.groups) === JSON.stringify(toRaw(store.snapshot.groups))) {
     snap.groups = store.snapshot.groups;
   }
   store.snapshot = snap;
@@ -242,22 +264,41 @@ export async function refresh() {
   store.localeTick++;
 }
 
+let updateCheckSequence = 0;
+
 /** 有新版本才落状态并开弹窗；无更新与失败都交给调用方决定要不要提示用户。
  *  silent 用于启动时的自动检查：用户忽略过的版本不再打扰，手动检查仍照常弹窗。 */
 export async function checkForUpdates(silent = false) {
-  const r = unwrap(await api.checkUpdate());
+  const sequence = ++updateCheckSequence;
+  let r;
+  try {
+    r = unwrap(await api.checkUpdate());
+  } catch (error) {
+    if (sequence !== updateCheckSequence) return null;
+    throw error;
+  }
+  if (sequence !== updateCheckSequence) return null;
   if (r.hasUpdate && !(silent && r.ignored)) {
+    if (store.updateJob.version !== r.version) store.updateJob = updateJob(r.version);
     store.update = r;
     store.updateDialog = true;
+  } else if (!r.hasUpdate) {
+    store.updateDialog = false;
+    store.update = null;
+    store.updateJob = updateJob();
   }
   return r;
+}
+
+function updateJob(version = '', state = 'idle') {
+  return { state, percent: 0, transferred: 0, total: 0, version, file: '', message: '' };
 }
 
 /** 记住被忽略的版本：主进程按数值比较，同版本启动时不再提示。 */
 export async function ignoreUpdateVersion(version) {
   const v = String(version || '').trim();
   if (!v) return;
-  await api.updateSettings({ skippedUpdateVersion: v });
+  unwrap(await api.updateSettings({ skippedUpdateVersion: v }));
   await refresh();
 }
 
@@ -265,12 +306,13 @@ export async function ignoreUpdateVersion(version) {
 export function bindUpdateEvents() {
   if (!api.onUpdateEvent) return () => {};
   return api.onUpdateEvent((payload) => {
-    if (!payload || !payload.type) return;
+    if (!payload?.type || !payload.version || payload.version !== store.update?.version) return;
     const job = store.updateJob;
     if (payload.type === 'start') {
-      store.updateJob = { state: 'downloading', percent: 0, transferred: 0, total: payload.size || 0, version: payload.version || '', file: '', message: '' };
+      store.updateJob = { ...updateJob(payload.version, 'downloading'), total: payload.size || 0 };
       return;
     }
+    if (payload.version !== job.version) return;
     if (payload.type === 'progress') {
       job.state = 'downloading';
       job.percent = Math.max(0, Math.min(100, Number(payload.percent) || 0));
@@ -281,7 +323,6 @@ export function bindUpdateEvents() {
     if (payload.type === 'downloaded') {
       job.state = 'downloaded';
       job.percent = 100;
-      job.version = payload.version || job.version;
       return;
     }
     if (payload.type === 'dmg-ready') {
@@ -299,24 +340,35 @@ export function bindUpdateEvents() {
 
 /** 下载更新：auto 形态下完成后可直接重启安装，dmg 形态下会顺手打开安装窗口。 */
 export async function downloadUpdate() {
-  store.updateJob = { state: 'downloading', percent: 0, transferred: 0, total: 0, version: '', file: '', message: '' };
+  const version = store.update?.version;
+  if (!version) return;
+  store.updateJob = updateJob(version, 'downloading');
   try {
-    const r = unwrap(await api.downloadUpdate());
-    if (store.updateJob.state === 'downloading') store.updateJob.state = 'downloaded';
+    const r = unwrap(await api.downloadUpdate(version));
+    if (store.updateJob.version === version && store.updateJob.state === 'downloading' && r.version === version) {
+      Object.assign(store.updateJob, { state: r.state, percent: 100, file: r.file });
+    }
     return r;
   } catch (e) {
-    store.updateJob = { state: 'error', percent: 0, transferred: 0, total: 0, version: '', file: '', message: e.message || '' };
+    if (store.updateJob.version === version) {
+      store.updateJob = { ...updateJob(version, 'error'), message: connectionErrorMessage(e) };
+    }
     throw e;
   }
 }
 
 /** 安装失败（例如 AppImage 目录不可写）必须在弹窗里显示出来，不能静默 */
 export async function installUpdate() {
+  const version = store.update?.version;
+  if (!version || store.updateJob.version !== version || store.updateJob.state !== 'downloaded') return;
+  store.updateJob.state = 'starting';
   try {
-    return unwrap(await api.installUpdate());
+    return unwrap(await api.installUpdate(version));
   } catch (e) {
-    store.updateJob.state = 'error';
-    store.updateJob.message = e.message || '';
+    if (store.updateJob.version === version) {
+      store.updateJob.state = 'error';
+      store.updateJob.message = connectionErrorMessage(e);
+    }
     throw e;
   }
 }
@@ -336,10 +388,15 @@ export function openTab(tab, anchorTabId) {
   if (anchorTabId) placeTabAfterAnchor(tab.id, anchorTabId);
 }
 
-export function closeTab(id) {
+export function isLiveTab(tab) {
+  return tab.connState === 'connecting' || tab.connState === 'ready';
+}
+
+export function closeTab(id, expectedTab) {
   const i = store.tabs.findIndex((t) => t.id === id);
   if (i < 0 || !store.tabs[i].closable) return;
   const tab = store.tabs[i];
+  if (expectedTab && (tab !== expectedTab || tab.detached)) return;
   // 宿主页签关闭：它的 AI 多机目标范围一并撤销，引用归零的后台通道断开。
   if (store.aiTargets[id]) releaseAiTargets(id);
   // Close ends the session now, in the same click; waiting for the view to be destroyed would keep
@@ -351,12 +408,6 @@ export function closeTab(id) {
   store.tabs.splice(i, 1);
   // 分屏布局同步摘除：区域空了就地收拢，视图立刻卸载而不是等下一帧快照。
   removeTabFromLayout(id);
-  if (store.activeTab === id) {
-    // 独立窗口里 store.tabs 只含本组页签，关掉最后一条后会变空：此时没有可激活的邻位，
-    // activeTab 置空即可（主窗口始终留着首页，不会走到这里）。直接索引 [0].id 会抛错。
-    const next = store.tabs[Math.max(0, i - 1)];
-    store.activeTab = next ? next.id : '';
-  }
   // 独立窗口里的页签归主进程记账：主窗口那份副本要靠这条广播一起消失。
   if (hostedGroupId && api.sessionTabClose) api.sessionTabClose({ tabId: id }).catch(() => {});
   // 主窗口自己关页签时要清掉主进程按 tabId 记账的搬运描述符与监控偏好，独立窗口那份由上面的广播顺带清理。
@@ -365,13 +416,26 @@ export function closeTab(id) {
 
 export async function removeRecent(id, method) {
   unwrap(await api.removeRecent({ id, method }));
-  await refresh();
 }
 
 export function refreshSessionTab(id) {
   const tab = findTab(id);
   if (tab) tab.liveSessionId = null;
   store.tabRefreshKeys = { ...store.tabRefreshKeys, [id]: (store.tabRefreshKeys[id] || 0) + 1 };
+}
+
+/**
+ * 激活页签并切到它所在的分屏区域：顶栏点击与快捷键共用，只切视图不重建连接。
+ */
+export function activateTab(tabId) {
+  const tab = findTab(tabId);
+  if (!tab) return;
+  store.activeTab = tabId;
+  tab.activity = false;
+  if (store.layout) {
+    const g = regionOfTab(store.layout, tabId);
+    if (g) g.active = tabId;
+  }
 }
 
 /**
@@ -382,13 +446,7 @@ export function focusSessionTab(tabId) {
   const tab = findTab(tabId);
   if (!tab) return;
   store.workspaceMode = 'traditional';
-  tab.activity = false;
-  store.activeTab = tabId;
-  // 分屏窗口里让页签所在区域切到它，否则视图停在别的页签上看不见。
-  if (store.layout) {
-    const g = regionOfTab(store.layout, tabId);
-    if (g) g.active = tabId;
-  }
+  activateTab(tabId);
   if (tab.connState === 'connecting' || tab.connState === 'ready') return;
   refreshSessionTab(tabId);
 }
@@ -449,11 +507,12 @@ export function clearPendingRegionDrop(tabId) {
   if (pendingRegionDrop && pendingRegionDrop.tabId === tabId) pendingRegionDrop = null;
 }
 
-/**
- * 独立窗口"复制会话"的锚点：页签 id 由主窗口代分，请求前只记源页签，快照回来若恰好
- * 新增一枚就把复制页签落进源页签所在区域、紧跟其后（与主窗口的复制行为一致）。
- */
-let pendingCopyAnchor = null;
+const pendingCopies = new Map();
+
+function clearPendingCopy(requestId) {
+  clearTimeout(pendingCopies.get(requestId)?.timer);
+  pendingCopies.delete(requestId);
+}
 
 /**
  * Apply the authoritative detached state broadcast by the main process. A detached session leaves
@@ -481,12 +540,6 @@ export function applyDetached(tabId, detached) {
   }
   // 拆出后立即从布局树摘除：区域空了就地收拢，停放副本不再占任何区域。
   removeTabFromLayout(tabId);
-  if (store.activeTab !== tabId) return;
-  const i = store.tabs.indexOf(tab);
-  const next =
-    store.tabs.slice(i + 1).find((t) => !t.detached) ||
-    store.tabs.slice(0, i).reverse().find((t) => !t.detached);
-  store.activeTab = next ? next.id : 'home';
 }
 
 /**
@@ -497,6 +550,7 @@ let hostedGroupId = '';
 
 export function setHostedGroup(gid) {
   hostedGroupId = String(gid || '');
+  for (const requestId of pendingCopies.keys()) clearPendingCopy(requestId);
   store.layout = null;
   if (!hostedGroupId) return;
   // 组快照到达前，本地那份（含主窗口的首页）必须先清空，否则独立窗口会先闪出一条"首页"页签。
@@ -513,6 +567,7 @@ export function tabPayload(tab) {
     title: tab.title || '',
     icon: tab.icon || '',
     assetId: tab.assetId || '',
+    temporary: !!tab.temporary,
     methodId: tab.methodId || tab.kind,
     host: tab.host || '',
     port: tab.port === undefined || tab.port === null ? '' : String(tab.port),
@@ -530,7 +585,7 @@ export function applyGroupTabs(tabs) {
   const previous = new Map(store.tabs.map((tab) => [tab.id, tab]));
   const list = (Array.isArray(tabs) ? tabs : []).map((tab) => {
     const held = previous.get(tab.id);
-    return {
+    return Object.assign(held || {}, {
       ...tab,
       closable: true,
       detached: false,
@@ -538,26 +593,27 @@ export function applyGroupTabs(tabs) {
       connState: held ? held.connState : tab.connState || 'idle',
       activity: held ? !!held.activity : false,
       liveSessionId: held ? held.liveSessionId || null : tab.liveSessionId || null,
-    };
+    });
   });
   store.tabs = list;
   const added = list.filter((tab) => !previous.has(tab.id));
   if (added.length === 1 && previous.has(store.activeTab)) store.activeTab = added[0].id;
-  else if (!list.some((tab) => tab.id === store.activeTab)) store.activeTab = list.length ? list[0].id : '';
-  // 一次消费：快照到达时若记着拖放落点，把新页签从主栏挪进瞄准的区域与位置；
-  // 记着复制锚点且恰好新增一枚时，把复制页签落进源页签所在区域紧跟其后。
+  else if (!list.some((tab) => tab.id === store.activeTab)) store.activeTab = '';
   const drop = pendingRegionDrop;
-  const anchor = pendingCopyAnchor;
   reconcileLayout();
+  if (!store.activeTab) store.activeTab = layoutMainRegion()?.active || '';
   if (drop && list.some((tab) => tab.id === drop.tabId) && store.layout) {
     pendingRegionDrop = null;
     placeDroppedTab(drop);
-  } else if (anchor && added.length === 1 && list.some((tab) => tab.id === anchor)) {
-    placeTabAfterAnchor(added[0].id, anchor);
-    pendingCopyAnchor = null;
-  } else if (anchor && (added.length > 1 || !list.some((tab) => tab.id === anchor))) {
-    // 锚点已消失或一次来了多枚新页签，无法确定复制对象：放弃锚定，避免滞留影响以后的快照。
-    pendingCopyAnchor = null;
+  }
+  for (const { id, copyRequestId } of added) {
+    const anchor = pendingCopies.get(copyRequestId);
+    if (!anchor) continue;
+    clearPendingCopy(copyRequestId);
+    const region = layoutRegionOfTab(anchor.tabId);
+    if (!region) continue;
+    if (anchor.zone) layoutSplitTab(id, region, anchor.zone);
+    else placeTabAfterAnchor(id, anchor.tabId);
   }
 }
 
@@ -580,12 +636,14 @@ export function reportActiveTab(tabId) {
 }
 
 /** 独立窗口里的"复制会话"：本窗口只提请求，页签由主窗口代建后再交回来；源页签记为落位锚点。 */
-export async function copySessionToGroup(tabId) {
-  pendingCopyAnchor = tabId;
+export async function copySessionToGroup(tabId, zone) {
+  const requestId = crypto.randomUUID();
+  const timer = setTimeout(() => clearPendingCopy(requestId), 30000);
+  pendingCopies.set(requestId, { tabId, zone, timer });
   try {
-    unwrap(await api.sessionTabCopy({ tabId }));
+    unwrap(await api.sessionTabCopy({ tabId, requestId }));
   } catch (e) {
-    pendingCopyAnchor = null;
+    clearPendingCopy(requestId);
     throw e;
   }
 }
@@ -595,7 +653,7 @@ export async function copySessionToGroup(tabId) {
  * 但连接必须交给最终宿主发起：建好就立刻标成停放，本窗口既不显示它也不挂载视图，
  * 那个窗口拿到的是一条「连接中」的新页签，与在主窗口里点复制的动作完全一致。
  */
-export async function openCopyForGroup(source, groupId) {
+export async function openCopyForGroup(source, groupId, copyRequestId) {
   const gid = String(groupId || '');
   if (!gid) return;
   const hit = findAsset(source && source.assetId);
@@ -608,7 +666,8 @@ export async function openCopyForGroup(source, groupId) {
   tab.detached = true;
   store.tabs.push(tab);
   try {
-    unwrap(await api.sessionDetach({ tab: tabPayload(tab), fromDrag: false, groupId: gid }));
+    const result = unwrap(await api.sessionDetach({ tab: tabPayload(tab), fromDrag: false, groupId: gid, copyRequestId }));
+    if (!result?.ok || result.cancelled) throw new Error('Session copy was not handed off');
   } catch (e) {
     // 交不出去就当场撤销这条代建页签：它没连过任何东西，留着只会是一条谁都看不见的记录。
     const i = store.tabs.findIndex((t) => t.id === tab.id);
@@ -662,11 +721,7 @@ export function dropDetachedTab(tabId) {
   if (tab.detached && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId && api.sshDisconnect) {
     api.sshDisconnect(tab.liveSessionId).catch(() => {});
   }
-  if (store.activeTab === tabId) {
-    // 独立窗口收回的最后一条页签可能让列表变空，直接索引会抛错；主窗口恒有首页兜底
-    const next = store.tabs[Math.max(0, i - 1)];
-    store.activeTab = next ? next.id : '';
-  }
+  if (store.activeTab === tabId) removeTabFromLayout(tabId);
 }
 
 /** 连接状态只存在于当前宿主窗口，回灌给主窗口的副本，否则收回后小圆点与关闭确认都是旧的。 */
@@ -768,22 +823,22 @@ function handoverAllLive() {
   }
 }
 
-/** 摘除一枚页签后区域的回退活动页签：取被摘位置上的下一枚（否则末枚），而不是总回首页——
- * 否则把第二条会话拆出去时，左边剩下的第一条会话会被首页顶掉。 */
-function activeAfterRemoval(g, removedId) {
-  const idx = g.tabs.indexOf(removedId);
-  const at = idx >= 0 ? Math.min(idx, g.tabs.length - 1) : g.tabs.length - 1;
-  return g.tabs[at] || null;
+/** 从区域摘除页签并回退活动项：取被摘位置上的下一枚（否则上一枚），而不是总回首页——
+ * 否则把第二条会话拆出去时，左边剩下的第一条会话会被首页顶掉；空区域由 pruneLayout 收拢。 */
+function removeRegionTab(g, tabId) {
+  const index = g.tabs.indexOf(tabId);
+  g.tabs.splice(index, 1);
+  if (g.active === tabId) g.active = g.tabs[index] || g.tabs[index - 1] || null;
+  pruneLayout();
 }
 
-export function removeTabFromLayout(tabId) {
-  if (!store.layout) return;
+function removeTabFromLayout(tabId) {
   handoverAllLive();
   const g = regionOfTab(store.layout, tabId);
-  if (!g) return;
-  g.tabs.splice(g.tabs.indexOf(tabId), 1);
-  if (g.active === tabId) g.active = activeAfterRemoval(g, tabId);
-  pruneLayout();
+  if (g) removeRegionTab(g, tabId);
+  if (store.activeTab === tabId) {
+    store.activeTab = g?.active || layoutMainRegion()?.active || store.tabs.find((tab) => !tab.detached)?.id || '';
+  }
 }
 
 export function reconcileLayout() {
@@ -838,7 +893,7 @@ function placeTabAfterAnchor(tabId, anchorId) {
   layoutMoveTab(tabId, g.id, g.tabs[g.tabs.indexOf(anchorId) + 1] || null);
 }
 
-/** 区域平铺顺序同步给主进程（仅独立窗口）：下一次搬入的 beforeTabId 落位才不跑偏。 */
+/** 每个区域持有的页签数组按区域栏内顺序；独立窗口同步给主进程，下一次搬入的 beforeTabId 落位才不跑偏。 */
 export function reportRegionOrder() {
   if (!hostedGroupId || !api.sessionGroupOrder) return;
   const ids = [];
@@ -858,6 +913,22 @@ export function layoutMainRegionId() {
   return layoutMainRegion()?.id || '';
 }
 
+export function layoutSetSplitRatio(node, ratio) {
+  if (!Number.isFinite(ratio)) return false;
+  const target = toRaw(node);
+  const pending = [store.layout];
+  while (pending.length) {
+    const split = pending.pop();
+    if (split?.type !== 'split') continue;
+    if (toRaw(split) === target) {
+      split.ratio = Math.max(0.15, Math.min(0.85, ratio));
+      return true;
+    }
+    pending.push(split.a, split.b);
+  }
+  return false;
+}
+
 function placeDroppedTab({ tabId, regionId, beforeId, zone }) {
   if (!store.layout) return;
   const target = findRegion(store.layout, regionId) || layoutMainRegion();
@@ -875,9 +946,7 @@ export function layoutMoveTab(tabId, toRegionId, beforeTabId) {
   const target = findRegion(store.layout, toRegionId);
   if (!target) return;
   if (from && from.id !== toRegionId) {
-    from.tabs.splice(from.tabs.indexOf(tabId), 1);
-    if (from.active === tabId) from.active = activeAfterRemoval(from, tabId);
-    pruneLayout();
+    removeRegionTab(from, tabId);
   }
   const to = findRegion(store.layout, toRegionId);
   if (!to) return;
@@ -900,9 +969,7 @@ export function layoutSplitTab(tabId, regionId, zone) {
   const from = regionOfTab(store.layout, tabId);
   if (from && from.id === regionId && from.tabs.length === 1) return;
   if (from) {
-    from.tabs.splice(from.tabs.indexOf(tabId), 1);
-    if (from.active === tabId) from.active = activeAfterRemoval(from, tabId);
-    pruneLayout();
+    removeRegionTab(from, tabId);
   }
   const ng = newRegion([tabId], tabId);
   const dir = zone === 'left' || zone === 'right' ? 'row' : 'col';
@@ -953,10 +1020,9 @@ export function layoutUnsplit() {
   else store.activeTab = main.active || main.tabs[0] || '';
 }
 
-/** 同资产同方式再开一条会话；非 SSH 的页签 id 稳定，会命中原页签而不是新开。 */
 export function duplicateSessionTab(tabId) {
-  const tab = store.tabs.find((t) => t.id === tabId);
-  if (!tab || !tab.assetId || !tab.kind) return '';
+  const tab = findTab(tabId);
+  if (hostedInGroup() || !tab?.assetId || tab.kind !== 'ssh' || tab.detached) return '';
   const hit = findAsset(tab.assetId);
   if (!hit) return '';
   const method = enabledMethods(hit.asset).find((m) => m.id === (tab.methodId || tab.kind));
@@ -1091,7 +1157,7 @@ export function assetDisplayUser(asset, credentials) {
   if (!auth) return '';
   if (auth.mode === 'inline') return auth.user || '';
   if (auth.mode !== 'credential') return '';
-  const hit = (credentials || []).find((c) => c.id === auth.credentialId);
+  const hit = credentials instanceof Map ? credentials.get(auth.credentialId) : (credentials || []).find((c) => c.id === auth.credentialId);
   return hit ? hit.user || '' : '';
 }
 
@@ -1155,6 +1221,7 @@ function buildSessionTab(asset, method, protocol) {
     icon: protocol.icon,
     kind: method.id,
     assetId: asset.id,
+    temporary: !!asset.temporary,
     methodId: method.id,
     host: asset.host || '',
     port: method.port || protocol.defaultPort,

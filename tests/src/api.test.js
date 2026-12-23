@@ -17,7 +17,7 @@ describe('api 桥接边界', () => {
   async function loadBridge(bridge) {
     globalThis.window = { novoTerminal: bridge };
     vi.resetModules();
-    const { api } = await import('../../src/api.js');
+    const { api } = await import('@/src/api.js');
     return api;
   }
 
@@ -41,6 +41,21 @@ describe('api 桥接边界', () => {
     // 到手时必须是纯数据：既能克隆，内容也没被改坏
     expect(() => structuredClone(calls[0])).not.toThrow();
     expect(calls[0]).toEqual(plain);
+  });
+
+  it('复制到独立窗口被取消时移除停放页签', async () => {
+    await loadBridge({ sessionDetach: () => ({ ok: true, cancelled: true }) });
+    const { openCopyForGroup, store } = await import('@/src/store');
+    store.snapshot = { groups: [{ id: 'group', nodes: [{ id: 'fixture', host: 'fixture.invalid', methods: { ssh: { port: 22 } } }] }], settings: {} };
+    const before = store.tabs.length;
+    await openCopyForGroup({ kind: 'ssh', assetId: 'fixture' }, 'group-window');
+    expect(store.tabs).toHaveLength(before);
+  });
+
+  it('看板保存将 IPC 错误交给页面处理', async () => {
+    await loadBridge({ updateSettings: () => ({ __error: true, code: 'STORE_ENCRYPT_UNAVAILABLE' }) });
+    const { saveDashboard } = await import('@/src/store.js');
+    await expect(saveDashboard()).rejects.toMatchObject({ code: 'STORE_ENCRYPT_UNAVAILABLE' });
   });
 
   it('层层嵌套的数组与对象也会被逐层展开', async () => {

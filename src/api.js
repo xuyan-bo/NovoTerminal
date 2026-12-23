@@ -1,6 +1,6 @@
 /** Renderer API wrapper with local mock fallback when preload missing. */
-import { t } from './i18n';
-import { AI_DEFAULTS } from './constants';
+import { t } from '@/src/i18n';
+import { AI_DEFAULTS } from '@/src/constants';
 
 const hasBridge = typeof window !== 'undefined' && !!window.novoTerminal;
 
@@ -172,6 +172,18 @@ const mockBridge = new Proxy({
       async sessionDetach() {
         return { __error: true, message: t('msg.previewDetach'), code: 'NO_BRIDGE' };
       },
+      async externalSshTake() {
+        return { assets: [], errors: [] };
+      },
+      async sshDefaultStatus() {
+        return { available: false, enabled: false };
+      },
+      async setSshDefault() {
+        return { __error: true, message: t('msg.needElectron'), code: 'NO_BRIDGE' };
+      },
+      onExternalSshPending() {
+        return () => {};
+      },
       async sessionCloseAnswer() {
         return { ok: false, code: 'NO_BRIDGE' };
       },
@@ -339,6 +351,9 @@ const mockBridge = new Proxy({
       },
       async aiCancel() {
         return { ok: true, running: false };
+      },
+      async aiCompact() {
+        return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };
       },
       async aiOneShot() {
         return { __error: true, message: t('msg.previewMode'), code: 'NO_BRIDGE' };

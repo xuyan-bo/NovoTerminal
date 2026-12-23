@@ -1,7 +1,7 @@
 <template>
   <div class="about-hero">
     <div class="about-logo">
-      <img src="../../../assets/logo.svg" alt="Logo" width="30" height="30" />
+      <img src="@/src/assets/logo.svg" alt="Logo" width="30" height="30" />
     </div>
     <div class="about-title">
       NovoTerminal<span class="about-ver">v{{ appVersion }}</span>
@@ -37,6 +37,8 @@
       <dd>Vue 3 · Element Plus</dd>
       <dt>{{ $t('settings.aboutBuild') }}</dt>
       <dd>Vite</dd>
+      <dt>{{ $t('settings.aboutAi') }}</dt>
+      <dd>Pi</dd>
       <dt>{{ $t('settings.aboutSsh') }}</dt>
       <dd>xterm.js · ssh2</dd>
       <dt>{{ $t('settings.aboutRdp') }}</dt>
@@ -77,8 +79,8 @@
 </template>
 
 <script>
-import { api, checkForUpdates } from '../../../store';
-import { t } from '../../../i18n';
+import { api, checkForUpdates } from '@/src/store';
+import { t } from '@/src/i18n';
 
 export default {
   name: 'SettingsAbout',
@@ -92,26 +94,36 @@ export default {
       appVersion: import.meta.env.VITE_APP_VERSION || '1.0.0',
     };
   },
+  created() {
+    this._updateCheckId = 0;
+  },
+  beforeUnmount() {
+    this.reset();
+  },
   methods: {
     openUrl(url) {
       if (api.openExternal) api.openExternal(url).catch(() => {});
     },
     /** 手动检查必须给结果；有新版本时弹窗已由 store 打开，这里只补「没有更新」「还没有发行版」两种反馈。 */
     async checkUpdate() {
+      if (this.checkingUpdate) return;
+      const request = ++this._updateCheckId;
+      const current = () => request === this._updateCheckId;
       this.checkingUpdate = true;
       try {
         const r = await checkForUpdates();
-        if (r.hasUpdate) return;
+        if (!current() || !r || r.hasUpdate) return;
         if (r.reason === 'no_release') this.$message.info(t('update.noRelease'));
         else this.$message.success(t('update.latest', { version: r.current }));
       } catch (e) {
         // 具体失败原因（哪一路、HTTP 状态）已经落在运行日志里，界面只给可操作的通用提示
-        this.$message.error(t('update.checkFailed'));
+        if (current()) this.$message.error(t('update.checkFailed'));
       } finally {
-        this.checkingUpdate = false;
+        if (current()) this.checkingUpdate = false;
       }
     },
     reset() {
+      this._updateCheckId++;
       this.checkingUpdate = false;
     },
   },

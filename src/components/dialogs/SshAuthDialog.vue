@@ -36,7 +36,7 @@
 </template>
 
 <script>
-import { api, unwrap } from '../../store';
+import { api, unwrap } from '@/src/store';
 
 export default {
   name: 'SshAuthDialog',

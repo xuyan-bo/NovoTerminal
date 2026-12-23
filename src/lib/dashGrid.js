@@ -1,4 +1,4 @@
-import { DASH_WIDGETS } from './dashWidgets.js';
+import { DASH_WIDGETS } from '@/src/lib/dashWidgets.js';
 
 /** 看板网格：12 列、行高 30、间距 10。布局项存 { id, x, y, w, h }（网格单位），渲染时按列宽换算成像素。 */
 export const DASH_COLS = 12;
@@ -45,11 +45,13 @@ export function compact(items) {
   const sorted = items.slice().sort((a, b) => (a.y - b.y) || (a.x - b.x));
   for (const item of sorted) {
     const next = { ...item };
-    while (next.y > 0) {
-      const probe = { ...next, y: next.y - 1 };
-      if (placed.some((p) => collides(probe, p))) break;
-      next.y -= 1;
+    let y = 0;
+    for (const p of placed) {
+      // 直接求下降路径上最先碰到的行，避免按空隙高度逐行扫描。
+      const candidate = Math.min(next.y - 1, p.y + p.h - 1);
+      if (candidate >= 0 && collides({ ...next, y: candidate }, p)) y = Math.max(y, candidate + 1);
     }
+    next.y = y;
     placed.push(next);
   }
   return placed;
@@ -248,11 +250,13 @@ export function normalizeLayout(list) {
       continue;
     }
     const w = clamp(Math.round(Number(raw.w)), limits.minW, limits.maxW);
-    const h = clamp(Math.round(Number(raw.h)), limits.minH, limits.maxH);
+    const height = Number(raw.h);
+    const h = clamp(Math.round(Number.isFinite(height) ? height : DASH_WIDGETS[id].h), limits.minH, limits.maxH);
+    const y = Number(raw.y);
     out.push({
       id,
       x: clamp(Math.round(Number(raw.x)), 0, DASH_COLS - w),
-      y: Math.max(0, Math.round(Number(raw.y)) || 0),
+      y: Math.max(0, Number.isFinite(y) ? Math.round(y) : 0),
       w,
       h,
     });

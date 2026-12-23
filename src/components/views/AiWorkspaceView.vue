@@ -23,8 +23,8 @@
 </template>
 
 <script>
-import AiAssistantPanel from '../panels/AiAssistantPanel.vue';
-import { releaseAllWorkspaceTargets } from '../../store';
+import AiAssistantPanel from '@/src/components/panels/AiAssistantPanel.vue';
+import { releaseAllWorkspaceTargets } from '@/src/store';
 
 export default {
   name: 'AiWorkspaceView',

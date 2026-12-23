@@ -89,8 +89,8 @@
 </template>
 
 <script>
-import { authSourceOf } from '../../constants';
-import { METHOD_ORDER, getProtocol } from '../../protocols';
+import { authSourceOf } from '@/src/constants';
+import { METHOD_ORDER, getProtocol } from '@/src/protocols';
 
 export default {
   name: 'MethodConfig',

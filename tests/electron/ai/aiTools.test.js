@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,11 +8,73 @@ import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 
 const require = createRequire(import.meta.url);
-const { isReadOnly, createTools } = require('../../../electron/ai/aiTools');
-const { spawn, channelDegraded } = require('../../../electron/ssh/exec');
-const { runWorkflow } = require('../../../electron/ai/aiOps');
+const { isReadOnly, createTools } = require('@/electron/ai/aiTools');
+const { spawn, channelDegraded, acquireChannel } = require('@/electron/ssh/exec');
+const { runWorkflow } = require('@/electron/ai/aiOps');
 
 describe('SSH 通道限流', () => {
+  it('一万个排队请求在通道打开失败后迭代结算，不耗尽调用栈', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100000);
+    const client = new EventEmitter();
+    const first = await acquireChannel(client);
+    const second = await acquireChannel(client);
+    const waiting = Array.from({ length: 10000 }, () => acquireChannel(client).then(() => 'unexpected', (error) => error.code));
+    try {
+      expect(() => first(false)).not.toThrow();
+      expect(new Set(await Promise.all(waiting))).toEqual(new Set(['SSH_CHANNEL_BACKOFF']));
+      first(false);
+      second();
+    } finally {
+      client.emit('close');
+      await Promise.all(waiting);
+      now.mockRestore();
+    }
+  });
+
+  it('取消后晚到的通道仍处理错误事件并释放资源', async () => {
+    let reply;
+    const client = new EventEmitter();
+    client.exec = (_command, cb) => { reply = cb; };
+    const task = spawn(client, 'fixture');
+    await task.started;
+    task.cancel('SSH_EXEC_CANCELED', 'fixture canceled');
+    await expect(task.done).rejects.toMatchObject({ code: 'SSH_EXEC_CANCELED' });
+    const channel = new EventEmitter();
+    channel.destroy = vi.fn(() => channel.emit('close'));
+    reply(null, channel);
+    expect(channel.destroy).toHaveBeenCalledOnce();
+    expect(() => channel.emit('error', new Error('late channel error'))).not.toThrow();
+    client.emit('close');
+  });
+
+  it('命令通道报错会关闭它并把槽位交给排队任务', async () => {
+    const channels = [];
+    const client = new EventEmitter();
+    client.exec = (_command, cb) => {
+      const channel = new EventEmitter();
+      channel.close = vi.fn(() => channel.emit('close', null));
+      channel.destroy = vi.fn();
+      channels.push(channel);
+      cb(null, channel);
+    };
+    const first = spawn(client, 'first');
+    const second = spawn(client, 'second');
+    const queued = spawn(client, 'queued');
+    const finishing = [first.done, second.done, queued.done].map((done) => done.catch(() => {}));
+    try {
+      await Promise.all([first.started, second.started]);
+      channels[0].emit('error', new Error('channel failed'));
+      await expect(first.done).rejects.toThrow('channel failed');
+      expect(channels[0].close).toHaveBeenCalledOnce();
+      expect(channels[0].destroy).toHaveBeenCalledOnce();
+      await queued.started;
+      expect(channels).toHaveLength(3);
+    } finally {
+      client.emit('close');
+      await Promise.all(finishing);
+    }
+  });
+
   it('同一连接最多打开两个通道，取消排队不会下发命令', async () => {
     const channels = [];
     const client = { exec(command, open) {

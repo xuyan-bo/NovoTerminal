@@ -53,10 +53,10 @@
 </template>
 
 <script>
-import { api, unwrap, refresh, findAsset, enabledMethods, store, connectionErrorMessage } from '../../store';
-import { t } from '../../i18n';
+import { api, unwrap, refresh, findAsset, enabledMethods, store, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
 import RFB from '@novnc/novnc';
-import createFullscreenMixin from '../session/fullscreen';
+import createFullscreenMixin from '@/src/components/session/fullscreen';
 
 /** 页签状态点：ended 与 idle 同样归为未连接的灰色。 */
 const DOT_STATE = { connecting: 'connecting', ready: 'ready', error: 'error' };
@@ -128,6 +128,7 @@ export default {
       this.$emit('connection', connected);
     },
     active(v) {
+      this._refreshClipboardPoll?.();
       if (v && this._rfb) {
         this.$nextTick(() => {
           this._rfb.focus();
@@ -147,10 +148,6 @@ export default {
   },
   beforeUnmount() {
     this._disposed = true;
-    if (this._resizeObserver) {
-      this._resizeObserver.disconnect();
-      this._resizeObserver = null;
-    }
     this.disconnectNow(true);
   },
   methods: {
@@ -272,6 +269,10 @@ export default {
             this._cleanupClipboard();
             this._cleanupClipboard = null;
           }
+          if (this._resizeObserver) {
+            this._resizeObserver.disconnect();
+            this._resizeObserver = null;
+          }
           if (this.status !== 'ended' && this.status !== 'error') {
             this.status = 'ended';
           }
@@ -369,7 +370,7 @@ export default {
       const flushKeys = async () => {
         while (!disposed && keyQueue.length) {
           const { args, paste, keyFocus } = keyQueue.shift();
-          if (paste && !await syncLocal(true)) continue;
+          if (paste) await syncLocal(true);
           if (!disposed && (!args[2] || (keyFocus === focusRevision && canSync()))) {
             forwardKey(...args);
           }
@@ -397,12 +398,25 @@ export default {
         }
       };
 
-      const onFocus = () => { if (canSync()) syncLocal(); };
+      let timer = null;
+      const stopPoll = () => {
+        clearInterval(timer);
+        timer = null;
+      };
+      const onFocus = () => {
+        if (!canSync()) {
+          stopPoll();
+          return;
+        }
+        if (!timer) timer = setInterval(onFocus, 250);
+        syncLocal();
+      };
       const onBlur = () => {
+        stopPoll();
         focusRevision++;
         keyboard._allKeysUp();
       };
-      const timer = setInterval(onFocus, 250);
+      this._refreshClipboardPoll = onFocus;
       screenEl.addEventListener('focusin', onFocus);
       screenEl.addEventListener('focusout', onBlur);
       window.addEventListener('focus', onFocus);
@@ -412,7 +426,8 @@ export default {
 
       return () => {
         disposed = true;
-        clearInterval(timer);
+        stopPoll();
+        this._refreshClipboardPoll = null;
         screenEl.removeEventListener('focusin', onFocus);
         screenEl.removeEventListener('focusout', onBlur);
         window.removeEventListener('focus', onFocus);
@@ -486,9 +501,14 @@ export default {
         this._cleanupClipboard();
         this._cleanupClipboard = null;
       }
-      if (this._rfb) {
-        try { this._rfb.disconnect(); } catch (_) {}
-        this._rfb = null;
+      if (this._resizeObserver) {
+        this._resizeObserver.disconnect();
+        this._resizeObserver = null;
+      }
+      const rfb = this._rfb;
+      this._rfb = null;
+      if (rfb) {
+        try { rfb.disconnect(); } catch (_) {}
       }
       if (sid && api.vncDisconnect) {
         try {

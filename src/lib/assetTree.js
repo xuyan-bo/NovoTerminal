@@ -6,9 +6,14 @@
 
 import { toRaw } from 'vue';
 
-function childFolders(groups, pid) {
-  const parent = pid || '';
-  return (groups || []).filter((g) => (g.pid || '') === parent);
+function foldersByParent(groups) {
+  const byParent = new Map();
+  for (const group of groups || []) {
+    const parent = group.pid || '';
+    if (!byParent.has(parent)) byParent.set(parent, []);
+    byParent.get(parent).push(group);
+  }
+  return byParent;
 }
 
 function findGroup(groups, gid) {
@@ -36,8 +41,18 @@ export function isDescendantOf(groups, gid, ancestorId) {
 
 /** 自身 + 全部子孙文件夹的 id，用于删除前的占用判断和级联选项裁剪 */
 export function subtreeIds(groups, gid) {
-  const out = [gid];
-  childFolders(groups, gid).forEach((c) => out.push(...subtreeIds(groups, c.id)));
+  const byParent = foldersByParent(groups);
+  const out = [];
+  const seen = new Set();
+  const pending = [gid];
+  while (pending.length) {
+    const id = pending.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    const children = byParent.get(id || '') || [];
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i].id);
+  }
   return out;
 }
 
@@ -64,14 +79,28 @@ export function folderIdPath(groups, gid) {
   return ancestorsOf(groups, gid).concat(gid);
 }
 
+/** 同级分组名查重：忽略首尾空白与大小写；excludeId 用于编辑时排除自身 */
+export function siblingGroupNameTaken(groups, name, pid, excludeId = null) {
+  const target = String(name || '').trim().toLowerCase();
+  if (!target) return false;
+  const parent = pid || '';
+  return (groups || []).some(
+    (g) =>
+      g.id !== excludeId &&
+      (g.pid || '') === parent &&
+      String(g.name || '').trim().toLowerCase() === target
+  );
+}
+
 /**
  * 级联选择用的树；omitIds 用于编辑文件夹时排除自身与子孙，避免把父级选成自己的后代。
  * value 取文件夹 id，因此即使同名文件夹也能唯一回显。
  */
 export function cascaderOptions(groups, omitIds = []) {
   const skip = new Set(omitIds);
+  const byParent = foldersByParent(groups);
   const build = (pid) =>
-    childFolders(groups, pid)
+    (byParent.get(pid) || [])
       .filter((g) => !skip.has(g.id))
       .map((g) => {
         const children = build(g.id);
@@ -92,8 +121,9 @@ export function cascaderOptions(groups, omitIds = []) {
  * root.data 恒不相等，于是整棵树重建、所有节点展开态被打回 default-expanded-keys 的旧值。
  */
 export function buildAssetTree(groups) {
+  const byParent = foldersByParent(groups);
   const build = (pid) =>
-    childFolders(groups, pid).map((g) => {
+    (byParent.get(pid) || []).map((g) => {
       const folders = build(g.id);
       return {
         key: 'f:' + g.id,

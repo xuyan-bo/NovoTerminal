@@ -1,8 +1,8 @@
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFile } = require('child_process');
-const { BaseAdapter } = require('./BaseAdapter');
-const { tcpProbe } = require('../testers');
+const { BaseAdapter } = require('@/electron/session/adapters/BaseAdapter');
+const { tcpProbe } = require('@/electron/session/testers');
 
 // 资产里存的是裸 IPv6，mstsc 的 /v 要加方括号才能和端口区分开
 function bracketedHost(host) {

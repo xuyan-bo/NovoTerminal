@@ -1,13 +1,32 @@
-import { describe, it, expect } from 'vitest';
-import { prepareBackgroundUpload, MAX_BYTES } from '../../../electron/store/backgroundImage';
+import { describe, it, expect, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Module from 'node:module';
+import { prepareBackgroundUpload, MAX_BYTES } from '@/electron/store/backgroundImage';
 
 describe('prepareBackgroundUpload', () => {
   const pngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
 
+  it('超大 Base64 在分配解码缓冲区之前拒绝', () => {
+    const dataUrl = 'data:image/png;base64,' + 'A'.repeat(Math.ceil(MAX_BYTES / 3) * 4 + 16);
+    const decode = vi.spyOn(Buffer, 'from');
+    let error;
+    let calls;
+    try {
+      try { prepareBackgroundUpload({ dataUrl }); } catch (caught) { error = caught; }
+      calls = decode.mock.calls.filter((args) => args[1] === 'base64').length;
+    } finally {
+      decode.mockRestore();
+    }
+    expect(error).toMatchObject({ code: 'BG_TOO_LARGE' });
+    expect(calls).toBe(0);
+  });
+
   it('parses the data URL that the renderer sends', () => {
     const out = prepareBackgroundUpload({ name: 'wall.PNG', dataUrl: pngDataUrl });
     expect(out.ext).toBe('.png');
-    expect(out.name).toMatch(/^bg-\d+\.png$/);
+    expect(out.name).toMatch(/^bg-[a-f0-9-]{36}\.png$/);
     expect(Array.from(out.bytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
   });
 
@@ -58,4 +77,64 @@ describe('prepareBackgroundUpload', () => {
     expect(() => prepareBackgroundUpload({ name: 'a.webp', data: new Uint8Array(MAX_BYTES + 1) }))
       .toThrowError(expect.objectContaining({ code: 'BG_TOO_LARGE' }));
   });
+});
+
+it('背景图一次只接收一张，后续上传替换草稿并保留已保存图片', async () => {
+  const require = Module.createRequire(import.meta.url);
+  const load = Module._load;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-background-'));
+  const file = require.resolve('@/electron/ipc/app');
+  const read = fs.promises.readdir;
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const readdir = vi.spyOn(fs.promises, 'readdir').mockImplementationOnce(async (dir, ...args) => {
+    reading.resolve();
+    await resume.promise;
+    return read(dir, ...args);
+  });
+  try {
+    let register;
+    try {
+      Module._load = function (name, parent, ...args) {
+        if (name === 'electron' && parent?.filename === file) return { ipcMain: { on() {} } };
+        return load.call(this, name, parent, ...args);
+      };
+      register = require(file);
+    } finally {
+      Module._load = load;
+      delete require.cache[file];
+    }
+    const handlers = new Map();
+    const settings = { bgImage: 'saved.png' };
+    register({
+      handle: (name, fn) => handlers.set(name, fn),
+      isMainWindow: () => true,
+      store: { backgroundsDir: () => root, getSettings: () => settings },
+      logger: { info: vi.fn() },
+    });
+    fs.writeFileSync(path.join(root, 'saved.png'), 'saved');
+    fs.writeFileSync(path.join(root, 'stale.png'), 'stale');
+    const upload = handlers.get('appearance:upload-bg-image');
+    const image = { name: 'fixture.png', data: Uint8Array.of(1) };
+    await expect(upload({}, image)).rejects.toMatchObject({ code: 'BG_IMAGE_EXISTS' });
+    await expect(upload({}, { ...image, replace: true })).rejects.toMatchObject({ code: 'BG_IMAGE_EXISTS' });
+    const payload = { ...image, removedCurrent: true };
+    const pending = upload({}, payload);
+    await reading.promise;
+    try {
+      await expect(upload({}, payload)).rejects.toMatchObject({ code: 'BG_UPLOAD_BUSY' });
+    } finally {
+      resume.resolve();
+    }
+    const first = await pending;
+    const second = await upload({}, payload);
+    expect(second.name).not.toBe(first.name);
+    expect(fs.readdirSync(root).sort()).toEqual([second.name, 'saved.png'].sort());
+    settings.bgImage = second.name;
+    await handlers.get('appearance:clear-bg-image')({});
+    expect(fs.readdirSync(root)).toEqual([second.name]);
+  } finally {
+    readdir.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

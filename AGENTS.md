@@ -16,7 +16,7 @@
 
 ## 2. 技术栈与职责边界
 
-当前采用 Electron 45、Vue 3.5 Options API、Element Plus、Vite 8；渲染进程使用 ESM，Electron 代码使用 CommonJS，根构建配置为 `vite.config.mjs`。状态集中于 `reactive`，没有 Vuex、Pinia 或 vue-router。工具链要求 Node `^22.12.0 || >=24.0.0`（`package.json` 的 `engines`，即 Vite 8 与 Vitest 5 的下限），Electron 主进程运行在自带的 Node 24 上。
+当前采用 Electron 45、Vue 3.5 Options API、Element Plus、Vite 8；渲染进程使用 ESM，Electron 代码使用 CommonJS，根构建配置为 `vite.config.mjs`。状态集中于 `reactive`，没有 Vuex、Pinia 或 vue-router。工具链要求 Node `^22.19.0 || >=24.0.0`（`package.json` 的 `engines`），其中 Node 22 的下限来自 Pi SDK。Electron 主进程运行在自带的 Node 24 上。
 
 **本仓库是从 Vue 2 升级到 Vue 3 的**，历史代码里可能残留 Vue 2 写法（`$set`、事件总线、`beforeDestroy`、`.sync` 等）。新增与修改一律按 Vue 3 语义写，看到旧写法就地纠正，不得以「和周围保持一致」为由复制，细则见第 4 节。
 
@@ -42,23 +42,26 @@
 | `electron/ipc/` | IPC 通道实现，按职责分文件：`app.js`（外观/剪贴板/更新/窗口控制/日志）、`store.js`（资产/凭证/设置/备份）、`session.js`（SSH·Telnet·VNC·RDP 会话、监控、拆分窗与页签搬运）、`sftp.js`（文件面板与传输）、`ai.js`（AI 助手）、`home.js`（首页仪表盘）。每个文件导出 `registerXxxIpc(ctx)`，只通过 `ctx` 取主进程状态与编排函数，不得直接访问 `main.js` 的模块级变量 |
 | `electron/session/` | 外部会话适配及连接探测；RDP 分内置（IronRDP-WASM，由渲染端连接）与外部客户端（mstsc/xfreerdp/wfreerdp，由本目录适配器启动）两条路径 |
 | `electron/ssh/`、`electron/telnet/`、`electron/vnc/`、`electron/rdp/`、`electron/sftp/` | 各自的连接、代理、资源和传输管理；`telnet/` 为基于 `net.Socket` 的字符终端，与 SSH 共用 `ssh:*` 数据通道并复用 `TerminalView`；`vnc/`、`rdp/` 只管本地代理的生命周期与按窗口归属回收，代理协议本身在 `electron/session/` |
-| `electron/ai/` | AI 助手的回合循环、工具与只读判定、流式客户端与会话记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
+| `electron/ai/` | AI 助手的 Pi 回合调度、OpenAI/Anthropic 流式客户端、Pi 消息窗口与压缩及会话恢复、产品工具与权限、聊天记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
 | `electron/store/`、`electron/auth/` | 持久化与系统身份验证；UI 不绕过这些边界自行实现 |
 | `electron/logs/` | `logStore.js`：日志落盘、查询与脱敏；各 manager 通过注入的 `logger` 写入，渲染端经 preload 的 `logWrite` 写入 |
 | `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
-| `website/` | 独立官网工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/dist/` 可直接静态托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；下载链接指向代码托管平台 Releases，不自建资源托管 |
-| `tests/` | Vitest 单测集中目录，按被测源码层级镜像（`tests/src/…`、`tests/electron/…`）；统一用 `*.test.js`，不把测试放进业务目录；导入路径按新位置调整，`createRequire`、`require.resolve` 等按测试文件位置解析的依赖也要同步改写 |
+| `website/frontend/` | 官网前端工程（Vite + Vue 3，自带 `vite.config.mjs`，产物 `website/frontend/dist/` 由后端一体托管）；只复用根 `node_modules` 与 `screenshots/`，不引用渲染端 `src/`、不改动应用打包配置；模块引用仍统一使用 `@/` 别名；下载链接指向代码托管平台 Releases，不自建资源托管 |
+| `website/backend/` | 官网 Node 服务（`server.js`，`node:http` + `node:sqlite` 零依赖）：一体托管静态站点、访问/下载打点接口与一个带双页签和分页的 Basic Auth 日志页；静态产物读取 `website/frontend/dist/`，SQLite 文件落在 `website/backend/data/`（均不入库）；反代场景需设 `SITE_TRUST_PROXY=1` 才能识别真实 IP；不引入第三方依赖，不访问渲染端 `src/` |
+| `tests/` | Vitest 单测集中目录，按被测源码层级镜像（`tests/src/…`、`tests/electron/…`）；统一用 `*.test.js`，不把测试放进业务目录；模块引用统一使用 `@/` 别名，`tests/setup.js` 为 `createRequire` 等 CommonJS 解析补齐同一别名；`require.resolve`、`createRequire` 等按测试文件位置解析的路径也同步使用 `@/` |
 | `.github/workflows/` | CI（`ci.yml`）：Node 24 + `npm ci` 后只跑 `npm run lint` 与 `npm test`；不打包、不发布，也不替代三平台手工验证 |
 
 - 普通页面使用 store 页签；SFTP 使用独立窗口的 `#/sftp` 入口（会话由 `sftp:add-session` 事件交给面板，不靠 URL 传资产），拆分出去的会话窗口使用 `#window?gid=…`（一个窗口承载多条页签），两者都不擅自迁移为另一套路由。
 - SSH 实际使用主进程 ssh2 与渲染进程 xterm；VNC 使用主进程代理与 noVNC；不能把 `SessionManager` 的 SSH/VNC 占位适配器当作真实连接实现。
+- 外部 `ssh://` 与 SSH 命令行请求由 `electron/session/ExternalSsh.js` 解析并保存在主进程内存，复用终端连接流程；临时会话不得进入资产库、凭据库、最近连接、首页统计/连接动态或 AI 历史，不开放 SFTP、监控与 AI 入口。日志使用 `origin: 'external-ssh'` 排除首页动态，凭据不进入页签描述符。系统协议关联仅由设置中的「SSH 默认终端」开关触发，不在启动时覆盖默认客户端；Linux 关闭时清理本应用写入的 `mimeapps.list` 条目。
 - 重型会话组件通过异步 import 按需加载，不能为了读取常量反向引入整个视图或主进程模块。
 - `README.md` 可作背景参考，实现与其不一致时应核对代码；项目不再维护设计说明、路线图与交互原型，历史目标一律以当前代码为准，不得据此推断已实现功能。
 
 ## 3. 编码风格
 
 - 沿用当前 JavaScript 风格：两空格缩进、单引号、分号；Vue 单文件组件按 template、script、style 排列。
+- **模块引用路径**：项目源码（`src/`、`electron/`、`tests/`、`website/frontend/src/`）内的模块引用统一使用 `@/` 别名，`@` 指向仓库根（`vite.config.mjs` 与 `website/frontend/vite.config.mjs` 的 `resolve.alias`），例如 `@/src/store`、`@/electron/sftp/EditManager`、`@/screenshots/ssh-1.png`；包括 JS/Vue 的 `import`、动态 `import()`、`require`、`require.resolve`、`vi.mock` 以及模板资源（如 `<img src="@/src/assets/logo.svg">`）。禁止使用 `./`、`../`、`../../../../` 等相对路径；CommonJS 侧由 `electron/main.js` 与 `tests/setup.js` 注册 `@/` 解析钩子，`jsconfig.json` 的 `paths` 同步映射 `@/*` 供 IDE 解析。
 - Vue 组件文件使用 PascalCase，普通变量与函数使用 camelCase，协议 ID 使用稳定的小写字符串，常量使用 UPPER_SNAKE_CASE。
 - 不为局部需求引入 TypeScript、把既有组件改写成 Composition API/`setup`，或新状态库（Pinia/Vuex）。注意区分：**不为了风格而迁移写法**，不等于可以用 Vue 2 API——语义必须符合 Vue 3，见第 4 节。第三方依赖（现成轮子）可以引入，但必须先给出候选、实测体积与模块格式、说明取舍并获得用户批准；做技术调研时应主动优先推荐可用的轮子，而不是默认自研。
 - 简单条件赋值优先用清晰的三目表达式；复杂分支使用早返回，不堆叠多层三目或重复状态守卫。
@@ -151,12 +154,15 @@
 
 ## 7. SFTP 改动约束
 
+- SFTP 连接、目录与文件 IO、传输调度在 `electron/sftp/SftpWorker.js` 的 Node Worker 中执行，主进程通过 `SftpWorkerClient` 转发受限操作、认证交互、状态与日志；文件内容不经过主线程。目录操作与文件传输分别使用独立 SSH/TCP 连接，不能仅在同一 SSH 连接上拆 SFTP 通道（大文件排队仍会阻塞目录请求）；两条连接共用资产配置和认证入口，主线程保留主机密钥验证回调直到会话关闭，以支持重协商。文件句柄只能在创建它的通道上读写、设权限与关闭。任务归属在 Worker 权威状态中校验，不依赖主线程异步镜像；窗口关闭与应用退出必须等待取消和临时文件清理，再回收两条连接并终止 Worker。
+- 文件 IO 块大小保留资产配置，网络请求分片与磁盘块大小解耦。所有并发文件共用传输连接的自适应请求窗口，按应答延迟调节在途量，不能让每个文件各自填满窗口或在低速转发链路积压大量数据。
+- 递归扫描和文件提交分别使用有界并发，文件夹内已提交但未完成的传输达到上限时等待完成事件补充，暂停、取消和断线必须唤醒并收口等待队列。网络窗口按实际在途字节计量，小文件不能与整块数据占用同样份额；进度汇总只重算变化目录及祖先，避免随着已扫描文件数增长反复遍历整树。
 - `SftpPage.vue` 持有状态与协调逻辑；面板和队列只负责展示/事件；任务、传输、拖放分别维护在对应 methods 模块。
 - 保持 `.sftp-panel`、`.file-list`、`.file-row` 的层级及 `data-side`、`data-name`、`data-isdir`、`data-parent` 属性，现有拖放解析依赖这些信息。
 - 面板、根节点和 document 的多层监听不能导致同一次 drop 重复传输；保持事件传播控制和去重锁。
 - 不随意合并 `onZoneDrop` 与 `runDrop`：前者处理面板直传，后者是区域判定与 document 兜底；两者的文件/文件夹分发统一收敛在 `transferMethods.runTransfers(items, zoneSide, destDir)`（文件走 `uploadPaths`/`downloadPaths`，文件夹走 `transferFolderUpload`/`transferFolderDownload` 聚合任务），目标目录由 `dragDropMethods.localDropDir` 解析。
 - 面板 `selected` 是名称数组，选中状态由 `selectionMethods` 持有：普通单击替换、多选修饰键切换（macOS 用 Cmd、其他平台用 Ctrl）、Shift 按锚点范围选、空白区橡皮筋框选、Ctrl/Cmd+A 全选、Escape 清空；导航与刷新必须同时清空选中与锚点。框选只能从 `.file-list` 空白处起手，行上按下要保持 HTML5 拖拽语义。
-- 本机文件管理器复制的文件用 Ctrl/Cmd+V 上传到远端当前目录（`transferMethods.pasteFromClipboard`，与远端空白区右键「粘贴」共用同一条路径），未连接时不劫持按键。Windows 下 Electron 读不到 `CF_HDROP`（Chromium 不透出该格式，`FileNameW` 只有首项），完整列表由主进程经 `Get-Clipboard -Format FileDropList` 获取，仅在真正粘贴时调用；菜单置灰判断走廉价的 `FileNameW` 探测。
+- 本机文件管理器复制的文件用 Ctrl/Cmd+V 上传到远端当前目录（`transferMethods.pasteFromClipboard`，与远端空白区右键「粘贴」共用同一条路径），未连接时不劫持按键。主进程通过 Electron 45 的 `clipboard.read()` 读取原生文件引用映射的 `text/uri-list`，菜单可用性与粘贴共用同一文件列表入口。
 - 拖拽载荷是 `{ side, list }`：被拖行属于选中集时携带全部选中项，否则只携带该行；右键菜单项随选中数量变化（多项时不提供重命名，删除按数量切换确认文案）。空白处右键固定包含新建目录、刷新、全选（远端侧另有粘贴）。
 - 列头排序由页面按侧持有 `{ key: 'name'|'size'|'time', dir }`，统一经 `utils.sortItems` 排序：`..` 恒在首位、目录先于文件、组内按列排序。按时间排序依赖主进程 `SftpManager.list`/`localList` 返回的原始 `mtimeMs`，不要用本地化后的 `mtime` 字符串比较；新增列表字段时同步两处。
 - 保持本机/远端路径规则独立，不能用 Windows 分隔符拼远端路径，也不能让路径工具变更悄悄改变已有目标位置。
@@ -196,7 +202,7 @@
 | `npm run lint` | `eslint .`（flat config `eslint.config.mjs`）：`no-unused-vars` / `no-empty` / `no-multi-spaces` 三条为 warn，另对 `electron/ipc/**` 单开 `no-undef` 为 error（漏写 `ctx` 解构会在这里暴露）；忽略 `.vue`、`references/` 等目录，模板问题仍需 `vue/compiler-sfc` 检查 |
 | `npm test` | `vitest run --no-file-parallelism`；node 环境，测试文件集中在 `tests/`（镜像 `src/`、`electron/` 的目录层级），扫描范围由 `vite.config.mjs` 的 `test.include` 限定在 `tests/`，防止把 gitignore 的 `references/` 卷进来；不启动 Electron，不验证 IPC、UI 或真实连接 |
 
-- 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只允许主进程真正 `require` 的模块（现为 `iconv-lite`、`openai`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（实测约省 48 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。
+- 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只放主进程加载的模块（Pi 的 `pi-agent-core`、`pi-ai`、`pi-coding-agent`，以及 `iconv-lite`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（实测约省 48 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。
 - `npm test` 不覆盖 Electron IPC、系统身份验证、UI 与真实 SSH/VNC/SFTP 连接；`electron/session/testers.js` 是产品联网探测，不能当作离线测试运行。
 - `scripts/gen-os-icons.js` 会生成/改写资源和代码，不属于检查命令，不为验证代码而运行。
 - 依赖必须有实际需要，并且按第 3 节的流程先经用户批准才能引入；变更依赖时同步锁文件，不为执行一次检查擅自安装工具或升级依赖。

@@ -1,4 +1,4 @@
-import { api } from '../../store';
+import { api } from '@/src/store';
 
 /** Multi-select modifier follows the platform convention: Cmd on macOS, Ctrl elsewhere. */
 function isMultiKey(e) {
@@ -27,9 +27,9 @@ export default {
     this.setSel(side, [], '');
   },
   selItems(side) {
-    const names = this.selNames(side);
+    const names = new Set(this.selNames(side));
     // 盘符行不参与批量操作：选中它等于上传整块盘
-    return this.itemsOf(side).filter((x) => !x.isParent && !x.isDrive && names.indexOf(x.name) >= 0);
+    return this.itemsOf(side).filter((x) => !x.isParent && !x.isDrive && names.has(x.name));
   },
   selectableNames(side) {
     return this.itemsOf(side)

@@ -135,8 +135,8 @@
 </template>
 
 <script>
-import { store, api, unwrap, refresh, connectionErrorMessage } from '../../store';
-import { applyTheme, applyFont, setLocale, t } from '../../i18n';
+import { store, api, unwrap, refresh, connectionErrorMessage } from '@/src/store';
+import { applyTheme, applyFont, setLocale, t } from '@/src/i18n';
 import {
   BG_PRESETS,
   ACCENT_PRESETS,
@@ -145,24 +145,25 @@ import {
   defaultPresetId,
   findBgPreset,
   buildCustomPreset,
+  adaptAccentToMode,
   systemPrefersLight,
   systemThemeTick,
   applyAppearance as applyAppearanceVars,
-} from '../../lib/appearance';
+} from '@/src/lib/appearance';
 import {
   CUSTOM_THEME_DEFAULT,
   resolveSshTheme,
   LOG_TOTAL_DEFAULT_MB,
   LOG_TOTAL_MIN_MB,
   LOG_TOTAL_MAX_MB,
-} from '../../constants';
-import { resolveBindings, defaultBindings, countConflicts } from '../../lib/shortcuts';
-import SettingsGeneral from './settings/SettingsGeneral.vue';
-import SettingsData from './settings/SettingsData.vue';
-import SettingsAppearance from './settings/SettingsAppearance.vue';
-import SettingsAi from './settings/SettingsAi.vue';
-import SettingsShortcuts from './settings/SettingsShortcuts.vue';
-import SettingsAbout from './settings/SettingsAbout.vue';
+} from '@/src/constants';
+import { resolveBindings, defaultBindings, countConflicts } from '@/src/lib/shortcuts';
+import SettingsGeneral from '@/src/components/dialogs/settings/SettingsGeneral.vue';
+import SettingsData from '@/src/components/dialogs/settings/SettingsData.vue';
+import SettingsAppearance from '@/src/components/dialogs/settings/SettingsAppearance.vue';
+import SettingsAi from '@/src/components/dialogs/settings/SettingsAi.vue';
+import SettingsShortcuts from '@/src/components/dialogs/settings/SettingsShortcuts.vue';
+import SettingsAbout from '@/src/components/dialogs/settings/SettingsAbout.vue';
 
 /** 自定义配色的初值副本：编辑弹窗会就地改对象，不能让它改到常量本身 */
 function defaultCustomTheme() {
@@ -174,6 +175,11 @@ function legacyAccentCustom(s) {
   const color = String((s && s.accentColor) || '').toLowerCase();
   if (!color || ACCENT_PRESETS.some((p) => p.hex === color)) return '';
   return String(s.accentColor);
+}
+
+/** 当前主题对应的实际明暗；手动 light/dark 直接由值决定，system 跟随系统偏好。 */
+function themeLight(theme) {
+  return theme === 'light' || (theme === 'system' && systemPrefersLight());
 }
 
 /** 把一份完整设置裁剪成外观字段：广播负载里绝不能带上 AI Key 与快捷键 */
@@ -278,6 +284,8 @@ export default {
       set(v) {
         store.settingsDialog = v;
         if (!v) {
+          this._settingsLoadId++;
+          this.settingsLoaded = false;
           this.resetTransient();
           // 没保存就不该留下预览效果：按已落盘的设置重新应用一遍（保存路径里 snapshot 已刷新，等于保持新外观）
           const saved = (store.snapshot && store.snapshot.settings) || {};
@@ -294,7 +302,10 @@ export default {
     lightMode() {
       // 「跟随系统」的实际明暗要等主进程改完 themeSource 才翻转，读一下版本号才会跟着换组
       void systemThemeTick.value;
-      return this.form.theme === 'light' || (this.form.theme === 'system' && systemPrefersLight());
+      return themeLight(this.form.theme);
+    },
+    systemThemeTickValue() {
+      return systemThemeTick.value;
     },
     visiblePresets() {
       const mode = this.lightMode ? 'light' : 'dark';
@@ -327,9 +338,8 @@ export default {
       const cur = this.form.terminalTheme || {};
       return resolveSshTheme(cur.custom || CUSTOM_THEME_DEFAULT);
     },
-    /** 备份弹窗开着时设置表单会停在旧值；备份关掉后按最新设置重载，避免用户随手保存又覆盖回去。 */
-    backupMode() {
-      return store.backupDialog;
+    restoredSettingsRevision() {
+      return store.restoredSettingsRevision;
     },
     persistedSettings() {
       return store.snapshot.settings;
@@ -344,12 +354,20 @@ export default {
         this.load();
       }
     },
-    backupMode(v) {
-      if (!v && this.visible) this.load();
+    restoredSettingsRevision() {
+      if (this.visible) this.load();
     },
     /** 任何 store:changed 都会 refresh() 并按已落盘值重贴外观，弹窗开着时未保存的预览不能被它打回。 */
     persistedSettings() {
       if (this.visible) this.applyAppearance(this.form);
+    },
+    /** 跟随系统时 OS 明暗翻转会晚一步生效：与手动切深浅一样，背景回该明暗的默认首项并同步推荐主题色。 */
+    systemThemeTickValue() {
+      if (!this.visible || !this.settingsLoaded || this.form.theme !== 'system') return;
+      const light = systemPrefersLight();
+      this.form.bgPreset = defaultPresetId(light);
+      this.form.accentColor = adaptAccentToMode(this.form.accentColor, light);
+      this.previewAppearance();
     },
   },
   created() {
@@ -466,16 +484,25 @@ export default {
       this.applyAppearance(this.form);
     },
     onTheme(id) {
+      const beforeLight = themeLight(this.form.theme);
       this.form.theme = id;
-      // 主题切换后原来的预设可能明暗不符，这里不强行改写用户选择，交由 currentPresetId 回落默认
+      // 实际明暗真的变了才重置：背景回新明暗的默认首项，已选推荐主题色换到同槽位色值，避免被误判成自定义
+      const afterLight = themeLight(id);
+      if (afterLight !== beforeLight) {
+        this.form.bgPreset = defaultPresetId(afterLight);
+        this.form.accentColor = adaptAccentToMode(this.form.accentColor, afterLight);
+      }
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
     onBgPreset(id) {
       const preset = findBgPreset(id);
+      const beforeLight = themeLight(this.form.theme);
       this.form.bgPreset = id;
       // 预设自带明暗，选浅色预设就同时把主题切到浅色，避免文本色与背景打架
       if (preset) this.form.theme = preset.mode;
+      const afterLight = themeLight(this.form.theme);
+      if (afterLight !== beforeLight) this.form.accentColor = adaptAccentToMode(this.form.accentColor, afterLight);
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
@@ -491,8 +518,11 @@ export default {
       this.applyBgCustom();
     },
     applyBgCustom() {
+      const beforeLight = themeLight(this.form.theme);
+      const mode = buildCustomPreset(this.form.bgCustom).mode;
       this.form.bgPreset = 'custom';
-      this.form.theme = buildCustomPreset(this.form.bgCustom).mode;
+      this.form.theme = mode;
+      if ((mode === 'light') !== beforeLight) this.form.accentColor = adaptAccentToMode(this.form.accentColor, mode === 'light');
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
@@ -554,9 +584,13 @@ export default {
     },
     async save() {
       if (!this.settingsLoaded || this.browsingDataPath || this.saving) return;
+      const form = this.form;
+      const loadId = this._settingsLoadId;
+      const current = () => this.visible && this.form === form && loadId === this._settingsLoadId;
       this.saving = true;
       try {
         const valid = await this.$refs.form.validate().catch(() => false);
+        if (!current()) return;
         if (!valid) {
           this.activeMenu = 'general';
           return;
@@ -574,7 +608,9 @@ export default {
         }
         // 手动代理没写地址就等于把整个应用的出网掐掉，宁可不保存
         const net = this.form.network || {};
+        const bgChanged = (store.snapshot?.settings?.bgImage || '') !== this.form.bgImage;
         await ai.mergePersistedRules();
+        if (!current()) return;
         unwrap(
           await api.updateSettings({
             theme: this.form.theme,
@@ -604,8 +640,9 @@ export default {
           })
         );
         await refresh();
-        // 背景图是保存成功后才真正删文件：取消设置时旧图还要能回来
-        if (this._bgCleared && !this.form.bgImage && api.clearBackgroundImage) {
+        if (!current()) return;
+        // 删除和替换都要等保存成功才清理旧文件。
+        if ((bgChanged || this._bgCleared) && api.clearBackgroundImage) {
           this._bgCleared = false;
           api.clearBackgroundImage().catch(() => {});
         }
@@ -613,7 +650,7 @@ export default {
         this.$message.success(t('msg.settingsSaved'));
         this.visible = false;
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (current()) this.$message.error(connectionErrorMessage(e));
       } finally {
         this.saving = false;
       }

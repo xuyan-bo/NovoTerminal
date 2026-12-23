@@ -1,18 +1,4 @@
 ﻿<template>
-  <div class="set-group-title">{{ $t('settings.groupStartup') }}</div>
-  <el-form-item :label="$t('settings.autoLaunch')">
-    <el-switch
-      :model-value="autoLaunch"
-      @update:model-value="$emit('update:auto-launch', $event)"
-    />
-  </el-form-item>
-  <el-form-item :label="$t('settings.autoUpdateCheck')">
-    <el-switch
-      :model-value="autoUpdateCheck"
-      @update:model-value="$emit('update:auto-update-check', $event)"
-    />
-  </el-form-item>
-
   <div class="set-group-title">{{ $t('settings.groupLanguage') }}</div>
   <el-form-item :label="$t('settings.lang')" prop="lang">
     <div class="theme-picks">
@@ -102,12 +88,39 @@
       <el-button :loading="testing" @click="test">{{ $t('settings.proxyTest') }}</el-button>
     </el-form-item>
   </template>
+
+  <div class="set-group-title">{{ $t('settings.groupStartup') }}</div>
+  <el-form-item :label="$t('settings.autoLaunch')">
+    <el-switch
+      :model-value="autoLaunch"
+      @update:model-value="$emit('update:auto-launch', $event)"
+    />
+  </el-form-item>
+  <el-form-item :label="$t('settings.autoUpdateCheck')">
+    <el-switch
+      :model-value="autoUpdateCheck"
+      @update:model-value="$emit('update:auto-update-check', $event)"
+    />
+  </el-form-item>
+  <el-form-item>
+    <template #label>
+      {{ $t('settings.sshDefaultTerminal') }}
+      <el-tooltip :content="$t('settings.sshDefaultTip')" placement="top">
+        <el-icon><InfoFilled /></el-icon>
+      </el-tooltip>
+    </template>
+    <el-switch
+      :model-value="sshDefault"
+      :disabled="!sshDefaultAvailable || sshDefaultBusy"
+      @update:model-value="setSshDefault"
+    />
+  </el-form-item>
 </template>
 
 <script>
-import { api, unwrap } from '../../../store';
-import { t } from '../../../i18n';
-import { LOG_TOTAL_MIN_MB, LOG_TOTAL_MAX_MB } from '../../../constants';
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { LOG_TOTAL_MIN_MB, LOG_TOTAL_MAX_MB } from '@/src/constants';
 
 const PROXY_REFRESH_MS = 5000;
 
@@ -138,6 +151,9 @@ export default {
     return {
       systemProxy: null,
       testing: false,
+      sshDefault: false,
+      sshDefaultAvailable: false,
+      sshDefaultBusy: false,
     };
   },
   computed: {
@@ -146,6 +162,14 @@ export default {
     },
   },
   watch: {
+    network: {
+      deep: true,
+      handler() { this.invalidateProxyTest(); },
+    },
+    active(value) {
+      if (!value) this.invalidateProxyTest();
+      else this.loadSshDefault();
+    },
     showSystemProxy(show) {
       this.stopProxyRefresh();
       this.systemProxy = null;
@@ -158,12 +182,44 @@ export default {
     this.LOG_TOTAL_MAX_MB = LOG_TOTAL_MAX_MB;
     this._proxyRefresh = null;
     this._proxyTimer = null;
+    this._proxyTestId = 0;
+    this._disposed = false;
     if (this.showSystemProxy) this.startProxyRefresh();
+    this.loadSshDefault();
+    if (typeof window !== 'undefined') window.addEventListener('focus', this.loadSshDefault);
   },
   beforeUnmount() {
+    this._disposed = true;
+    if (typeof window !== 'undefined') window.removeEventListener('focus', this.loadSshDefault);
+    this.invalidateProxyTest();
     this.stopProxyRefresh();
   },
   methods: {
+    async loadSshDefault() {
+      if (this._disposed || !api.sshDefaultStatus || this.sshDefaultBusy) return;
+      try {
+        const r = unwrap(await api.sshDefaultStatus());
+        if (this._disposed) return;
+        this.sshDefaultAvailable = !!r?.available;
+        this.sshDefault = !!r?.enabled;
+      } catch (_) {
+        if (!this._disposed) this.sshDefaultAvailable = false;
+      }
+    },
+    async setSshDefault(value) {
+      if (this._disposed || !api.setSshDefault || this.sshDefaultBusy) return;
+      this.sshDefaultBusy = true;
+      try {
+        const r = unwrap(await api.setSshDefault(!!value));
+        if (this._disposed) return;
+        this.sshDefault = !!r?.enabled;
+      } catch (error) {
+        if (!this._disposed) this.$message.error(connectionErrorMessage(error));
+        await this.loadSshDefault();
+      } finally {
+        this.sshDefaultBusy = false;
+      }
+    },
     patch(part) {
       this.$emit('update:network', { ...this.network, ...part });
     },
@@ -190,17 +246,28 @@ export default {
       this.systemProxy = system;
       this._proxyTimer = setTimeout(() => this.loadSystemProxy(signal), PROXY_REFRESH_MS);
     },
+    invalidateProxyTest() {
+      this._proxyTestId += 1;
+      this.testing = false;
+    },
     async test() {
-      if (!api.proxyTest) return;
+      if (!api.proxyTest || this._disposed || this.active === false || this.testing) return;
+      const requestId = ++this._proxyTestId;
+      const network = this.network;
+      const config = { ...network };
+      const current = () => requestId === this._proxyTestId && !this._disposed && this.active !== false
+        && network === this.network && Object.keys(config).every((key) => network[key] === config[key]);
       this.testing = true;
       try {
-        const r = unwrap(await api.proxyTest(this.network));
-        if (r && r.ok) this.$message.success(t('settings.proxyTestOk', { status: r.status }));
-        else this.$message.error(t('settings.proxyTestFail', { msg: (r && r.message) || r.code || '' }));
+        const r = unwrap(await api.proxyTest(config));
+        if (!current()) return;
+        if (r?.ok && r.reachable) this.$message.success(t('settings.proxyTestOk', { status: r.status }));
+        else this.$message.error(t('settings.proxyTestFail', { msg: r?.message || r?.code || (r?.status ? `HTTP ${r.status}` : '') }));
       } catch (e) {
+        if (!current()) return;
         this.$message.error(t('settings.proxyTestFail', { msg: e.message || '' }));
       } finally {
-        this.testing = false;
+        if (requestId === this._proxyTestId) this.testing = false;
       }
     },
   },

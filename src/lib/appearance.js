@@ -90,7 +90,6 @@ export const ACCENT_PRESETS = [
   { hex: '#ec4899', zh: '玫红', en: 'Rose', mode: 'dark' },
   { hex: '#ef4444', zh: '朱红', en: 'Red', mode: 'dark' },
   { hex: '#a8834f', zh: '沙棕', en: 'Sand', mode: 'dark' },
-  { hex: '#a8a29e', zh: '暖灰', en: 'Warm Gray', mode: 'dark' },
 
   { hex: '#2f9e44', zh: '青绿', en: 'Green', mode: 'light' },
   { hex: '#5b5bd6', zh: '靛蓝', en: 'Indigo', mode: 'light' },
@@ -104,6 +103,21 @@ export const ACCENT_PRESETS = [
 
 /** 自定义主题色的初值：不在推荐表里，选中后能与内置色明确区分 */
 export const CUSTOM_ACCENT_DEFAULT = '#8b5cf6';
+
+/**
+ * 深浅切换时把已选的内置推荐色换成新明暗里的同槽位色值（两套推荐各 8 个、按顺序对应），
+ * 否则旧色值不在新列表里会被误判成「自定义」，选中的色块跟着跳走。默认色与真正的自定义色原样保留。
+ */
+export function adaptAccentToMode(accentColor, light) {
+  const raw = String(accentColor || '');
+  const color = raw.trim().toLowerCase();
+  if (!color) return '';
+  const target = ACCENT_PRESETS.filter((p) => p.mode === (light ? 'light' : 'dark'));
+  if (target.some((p) => p.hex === color)) return raw;
+  const other = ACCENT_PRESETS.filter((p) => p.mode === (light ? 'dark' : 'light'));
+  const i = other.findIndex((p) => p.hex === color);
+  return i >= 0 && target[i] ? target[i].hex : raw;
+}
 
 export const UI_OPACITY_MIN = 0;
 

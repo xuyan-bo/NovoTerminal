@@ -78,7 +78,7 @@
 </template>
 
 <script>
-import { store, api, ignoreUpdateVersion, downloadUpdate, installUpdate } from '../../store';
+import { store, api, connectionErrorMessage, ignoreUpdateVersion, downloadUpdate, installUpdate } from '@/src/store';
 
 export default {
   name: 'UpdateDialog',
@@ -157,11 +157,15 @@ export default {
       }
     },
     /** 勾选「忽略此版本」后经任意方式关闭才落盘；同版本下次不再提示。 */
-    onClose() {
+    async onClose() {
       if (!this.ignoreChecked) return;
       const latest = store.update && store.update.latest;
       this.ignoreChecked = false;
-      ignoreUpdateVersion(latest).catch(() => {});
+      try {
+        await ignoreUpdateVersion(latest);
+      } catch (error) {
+        this.$message.error(connectionErrorMessage(error));
+      }
     },
   },
 };

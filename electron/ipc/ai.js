@@ -13,14 +13,14 @@ const {
   stageTexts: stageAiTexts,
   readMany: readAiAttachments,
   removeMany: removeAiAttachments,
-} = require('../ai/aiAttachments');
-const { testConnection, listModels } = require('../ai/aiClient');
-const { normalize: normalizeAi } = require('../ai/aiSettings');
-const { searchWeb } = require('../ai/webSearch');
+} = require('@/electron/ai/aiAttachments');
+const { testConnection, listModels } = require('@/electron/ai/aiClient');
+const { normalize: normalizeAi, normalizeApiType } = require('@/electron/ai/aiSettings');
+const { searchWeb } = require('@/electron/ai/webSearch');
 
 module.exports = function registerAiIpc(ctx) {
   const {
-    handle, logger, store, aiAssistant, ownSsh, liveState,
+    handle, logger, store, aiAssistant, ownSsh, liveState, sshSessions,
   } = ctx;
   /**
    * AI 会话归属判定：普通会话仍要求「这条 SSH 会话归本窗口」；
@@ -28,6 +28,9 @@ module.exports = function registerAiIpc(ctx) {
    * 事件本来就不带 ownerId，广播给全部窗口，各自的面板按 sessionId 过滤。
    */
   const ownAi = (sender, sessionId) => {
+    if (sshSessions.sessions.get(sessionId)?.temporary) {
+      throw Object.assign(new Error('AI is unavailable for temporary sessions'), { code: 'SSH_EXTERNAL_ISOLATED' });
+    }
     if (sessionId && sessionId !== 'ai-workspace') ownSsh(sender, sessionId);
   };
   // ---- AI 助手：一切动作都以「是否拥有这条 SSH 会话」为权限边界 ----
@@ -56,14 +59,16 @@ module.exports = function registerAiIpc(ctx) {
     const file = readAiAttachments([req && req.id], store.dataDir())[0];
     return { ok: true, data: file.data };
   }, true);
-  handle('ai:open-attachment', (sender, req) => {
+  handle('ai:open-attachment', async (sender, req) => {
     const id = req && req.id;
     if (!/^[a-f0-9]{32}$/.test(id)) throw Object.assign(new Error('invalid attachment id'), { code: 'AI_ATTACH_ID' });
     const file = aiAttachmentFile(store.dataDir(), id);
     if (!fs.existsSync(file)) throw Object.assign(new Error('attachment missing'), { code: 'AI_ATTACH_GONE' });
-    shell.openPath(file).then((error) => {
-      if (error) logger.error('ai', 'ai attachment open failed', { code: 'AI_OPEN', message: error });
-    });
+    const error = await shell.openPath(file);
+    if (error) {
+      logger.error('ai', 'ai attachment open failed', { code: 'AI_OPEN', message: error });
+      throw Object.assign(new Error(error), { code: 'AI_OPEN' });
+    }
     return { ok: true };
   }, true);
   handle('ai:send', (sender, req) => {
@@ -82,6 +87,10 @@ module.exports = function registerAiIpc(ctx) {
   handle('ai:cancel', (sender, req) => {
     ownAi(sender, req && req.sessionId);
     return aiAssistant.cancel(req.sessionId, req.convId);
+  }, true);
+  handle('ai:compact', (sender, req) => {
+    ownAi(sender, req && req.sessionId);
+    return aiAssistant.compact(req);
   }, true);
   /** 选区翻译/释义：一次性调用，不挂 SSH 会话；事件按发起窗口的 webContents.id 定向回传。 */
   handle('ai:one-shot', (sender, req) => aiAssistant.oneShot({ ...(req || {}), ownerId: sender.id }), true);
@@ -164,7 +173,7 @@ module.exports = function registerAiIpc(ctx) {
     const model = typeof (req && req.model) === 'string' ? req.model.slice(0, 120) : '';
     // 模型行的测试连接要求真实打到该模型，不走 /models 捷径
     const requireModel = !!(req && req.requireModel) && !!model;
-    return { baseUrl, apiKey, model, requireModel };
+    return { baseUrl, apiKey, model, requireModel, apiType: normalizeApiType(req?.apiType) };
   }
   /** 日志只留协议+主机+端口+路径：有人把凭证写进 URL（userinfo 或 query）时不能跟着进日志文件。 */
   function safeBaseUrl(baseUrl) {

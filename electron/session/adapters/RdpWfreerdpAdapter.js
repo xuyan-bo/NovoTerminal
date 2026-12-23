@@ -1,5 +1,5 @@
 const path = require('path');
-const { FreeRdpAdapterBase } = require('./FreeRdpAdapterBase');
+const { FreeRdpAdapterBase } = require('@/electron/session/adapters/FreeRdpAdapterBase');
 
 // FreeRDP MSI 默认落到 %ProgramFiles%\FreeRDP\bin\wfreerdp.exe；也允许用户 PATH 上直接放一个。
 function wfreerdpCandidates() {

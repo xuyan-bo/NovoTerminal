@@ -81,11 +81,12 @@
 </template>
 
 <script>
-import CtxMenu from '../common/CtxMenu.vue';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
 import {
   store,
   tabDrag,
   closeTab,
+  isLiveTab,
   refreshSessionTab,
   api,
   detachTab,
@@ -102,11 +103,11 @@ import {
   tabPayload,
   findAsset,
   enabledMethods,
-} from '../../store';
-import { t } from '../../i18n';
-import { TAB_DRAG_TYPE } from '../../constants';
-import { getProtocol } from '../../protocols';
-import { isElementIcon } from '../../lib/icons';
+} from '@/src/store';
+import { t } from '@/src/i18n';
+import { TAB_DRAG_TYPE } from '@/src/constants';
+import { getProtocol } from '@/src/protocols';
+import { isElementIcon } from '@/src/lib/icons';
 
 /**
  * 分屏区域的页签条：主窗口与独立窗口的每个区域各有一条，样式与交互沿用原顶栏。
@@ -405,9 +406,24 @@ export default {
       }, 150);
     },
     reportTabbarBounds() {
-      // 只有主栏的矩形参与跨窗口拖放命中判定；别的区域上报会覆盖同一窗口的主栏矩形。
+      // 只有主栏的矩形参与跨窗口拖放命中判定；分屏时顶栏多条区域页签条合成整条顶栏范围上报。
       if (!this.main || !api.sessionTabbarBounds || !this.$el || !this.$el.getBoundingClientRect) return;
-      const rect = this.visible ? this.$el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      let rect = this.visible ? this.$el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      const segs = this.visible && this.titlebar ? this.$el.closest('.titlebar')?.querySelectorAll('.titlebar-seg') : null;
+      if (segs && segs.length > 1) {
+        let left = Infinity;
+        let top = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
+        segs.forEach((el) => {
+          const r = el.getBoundingClientRect();
+          left = Math.min(left, r.left);
+          top = Math.min(top, r.top);
+          right = Math.max(right, r.right);
+          bottom = Math.max(bottom, r.bottom);
+        });
+        rect = { left, top, width: right - left, height: bottom - top };
+      }
       api
         .sessionTabbarBounds({ x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) })
         .catch(() => {});
@@ -466,21 +482,17 @@ export default {
       else if (tr.right > wr.right) wrap.scrollLeft += Math.ceil(tr.right - wr.right);
       this.updateTabArrows();
     },
-    /** 页签点与关闭确认共用这一判定：连接中或已连接都算活动会话。 */
-    isLiveTab(tab) {
-      return tab.connState === 'connecting' || tab.connState === 'ready';
-    },
     closeTabById(id) {
       if (tabDrag.tabId || Date.now() < this._tabClickBlockedUntil) return;
       const tab = store.tabs.find((t) => t.id === id);
       if (!tab) return;
-      if (this.isLiveTab(tab)) {
+      if (isLiveTab(tab)) {
         this.$confirm(
           t('tab.closeConfirmMsg', { name: tab.title }),
           t('tab.closeConfirmTitle'),
           { confirmButtonText: t('msg.confirm'), cancelButtonText: t('msg.cancel'), type: 'warning' }
         ).then(() => {
-          closeTab(id);
+          closeTab(id, tab);
         }).catch(() => {});
       } else {
         closeTab(id);
@@ -556,8 +568,8 @@ export default {
     closeTabsBulk(targets) {
       const closable = targets.filter((tb) => tb.closable);
       if (!closable.length) return;
-      const connected = closable.filter((tb) => this.isLiveTab(tb)).length;
-      const run = () => closable.forEach((tb) => closeTab(tb.id));
+      const connected = closable.filter(isLiveTab).length;
+      const run = () => closable.forEach((tb) => closeTab(tb.id, tb));
       if (!connected) {
         run();
         return;

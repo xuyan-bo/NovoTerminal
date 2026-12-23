@@ -1,13 +1,13 @@
 /** Lightweight i18n — components re-read translations when store.localeTick changes */
 
 import { ref } from 'vue';
-import { UI_FONTS } from './constants';
-import { applyAppearance } from './lib/appearance';
+import { UI_FONTS } from '@/src/constants';
+import { applyAppearance } from '@/src/lib/appearance';
 import zhLocale from 'element-plus/es/locale/lang/zh-cn';
 import enLocale from 'element-plus/es/locale/lang/en';
 
-import zh from './locales/zh';
-import en from './locales/en';
+import zh from '@/src/locales/zh';
+import en from '@/src/locales/en';
 
 const dict = { zh, en };
 

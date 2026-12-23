@@ -5,19 +5,31 @@
 const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, dialog } = require('electron');
-const { packBackup, unpackBackup, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = require('../store/backup');
-const { isPrivateKeyUsable } = require('../ssh/connection');
-const { verifySystemAuth } = require('../auth/systemAuth');
-const { CREDENTIAL_SECRET_MAX, cleanSettings } = require('../store/assetStore');
-const { applyProxy, systemProxyText, testProxy } = require('../proxy');
+const { packBackupInWorker, unpackBackupInWorker, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = require('@/electron/store/backup');
+const { isPrivateKeyUsable } = require('@/electron/ssh/connection');
+const { verifySystemAuth } = require('@/electron/auth/systemAuth');
+const { CREDENTIAL_SECRET_MAX, cleanSettings } = require('@/electron/store/assetStore');
+const { applyProxy, systemProxyText, testProxy } = require('@/electron/proxy');
 
 module.exports = function registerStoreIpc(ctx) {
   const {
-    handle, unwrap, logger, store, logStore, send, isMainWindow, withoutAiKeys, mainWindowHwnd,
+    handle, unwrap, logger, store, logStore, aiAssistant, send, sendToHost, sendToPanel, isMainWindow, withoutAiKeys, mainWindowHwnd,
     untrustedSenderError, clampedLogTotalMb, isProgramPath,
     isPrivateKeyFileText, applyZoom, applyAutoLaunch, rebuildTrayMenu, publishTheme, switchDataPath,
     liveState, MB,
   } = ctx;
+  async function applyLibrarySettings({ reason, syncAutoLaunch }) {
+    const settings = store.getSettings();
+    await logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
+    applyZoom();
+    if (syncAutoLaunch) applyAutoLaunch(settings.autoLaunch);
+    await applyProxy(settings.network).catch((e) => {
+      logger.warn('settings', 'proxy apply failed after loading settings', { reason, code: e.code, message: e.message });
+    });
+    rebuildTrayMenu();
+    publishTheme();
+    send('store:changed', { reason });
+  }
   /** 备份密码长度边界由 backup 模块定义，两端共用同一组常量与错误码 */
   function checkBackupPassword(password) {
     const pw = typeof password === 'string' ? password : '';
@@ -43,9 +55,17 @@ module.exports = function registerStoreIpc(ctx) {
   handle('store:reorder-asset', async (sender, p) => unwrap(await store.reorderAsset(p)), true);
   handle('store:delete-group', async (sender, gid) => unwrap(await store.deleteGroup(gid)), true);
   handle('store:create-asset', async (sender, gid, p) => unwrap(await store.createAsset(gid, p)), true);
-  handle('store:update-asset', async (sender, aid, p) => unwrap(await store.updateAsset(aid, p)), true);
+  handle('store:update-asset', async (sender, aid, p) => {
+    const result = unwrap(await store.updateAsset(aid, p));
+    sendToPanel('store:changed', { reason: 'asset' });
+    return result;
+  }, true);
   handle('store:delete-asset', async (sender, aid) => unwrap(await store.deleteAsset(aid)), true);
-  handle('store:remove-recent', async (sender, p) => unwrap(await store.removeRecent(p && p.id, p && p.method)), true);
+  handle('store:remove-recent', async (sender, p) => {
+    const recent = await store.removeRecent(p && p.id, p && p.method);
+    sendToHost('store:changed', { reason: 'recent', recent });
+    return { ok: true };
+  }, true);
   /**
    * 凭证入库前的两道边界：长度由 store 报错（不静默截断），私钥必须当场就能按给定口令解析。
    * 后者是为了别让「加密私钥没填口令」混到连接时才报「无法解析私钥」——那时用户已看不出
@@ -140,14 +160,13 @@ module.exports = function registerStoreIpc(ctx) {
       }
       clean.fileEditor = editor;
     }
-    const previousNetwork = 'network' in clean ? store.getSettings().network : undefined;
     const s = unwrap(await store.updateSettings(clean));
-    if ('logTotalMb' in clean) logStore.setTotalBytes(clean.logTotalMb * MB);
+    if ('logTotalMb' in clean) await logStore.setTotalBytes(clean.logTotalMb * MB);
     applyZoom();
     if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
     // 重设代理会关闭现有连接，直接保存其它设置时应保留正在进行的请求。
     if ('network' in clean) {
-      await applyProxy(clean.network, previousNetwork).then((r) => {
+      await applyProxy(s.network).then((r) => {
         if (r) logger.info('settings', 'proxy applied', { mode: r.mode });
       }).catch((e) => {
         logger.warn('settings', 'proxy apply failed', { code: e.code, message: e.message });
@@ -197,14 +216,8 @@ module.exports = function registerStoreIpc(ctx) {
     const en = store.getSettings().lang === 'en';
     const include = payload && Array.isArray(payload.include) ? payload.include : [];
     const password = checkBackupPassword(payload && payload.password);
+    const expectedDir = store.dataDir();
     await authorizeBackup(sender, false);
-    let buffer;
-    try {
-      buffer = packBackup({ store, include, password, appVersion: app.getVersion() });
-    } catch (e) {
-      logger.error('backup', 'backup pack failed', { include, code: e.code, message: e.message });
-      throw e;
-    }
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const parent = liveState.win && !liveState.win.isDestroyed() ? liveState.win : BrowserWindow.getFocusedWindow();
     const r = await dialog.showSaveDialog(parent, {
@@ -213,8 +226,19 @@ module.exports = function registerStoreIpc(ctx) {
       filters: [{ name: 'NovoTerminal Backup', extensions: ['ntbak'] }],
     });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    if (sender.isDestroyed() || !isMainWindow(sender)) throw untrustedSenderError();
+    let buffer;
     try {
-      fs.writeFileSync(r.filePath, buffer);
+      if (store.dataDir() !== expectedDir) throw Object.assign(new Error('The active data library changed'), { code: 'BACKUP_LIBRARY_CHANGED' });
+      buffer = await packBackupInWorker({ store, include, password, appVersion: app.getVersion() });
+      if (store.dataDir() !== expectedDir) throw Object.assign(new Error('The active data library changed'), { code: 'BACKUP_LIBRARY_CHANGED' });
+    } catch (e) {
+      logger.error('backup', 'backup pack failed', { include, code: e.code, message: e.message });
+      throw e;
+    }
+    if (sender.isDestroyed() || !isMainWindow(sender)) throw untrustedSenderError();
+    try {
+      await fs.promises.writeFile(r.filePath, buffer);
     } catch (e) {
       logger.error('backup', 'backup write failed', { file: path.basename(r.filePath), code: e.code, message: e.message });
       throw e;
@@ -225,27 +249,21 @@ module.exports = function registerStoreIpc(ctx) {
 
   handle('backup:import', async (sender, payload) => {
     const password = checkBackupPassword(payload && payload.password);
+    const expectedDir = store.dataDir();
     await authorizeBackup(sender, true);
     let parsed;
     try {
-      parsed = unpackBackup({ data: payload && payload.data, password });
+      parsed = await unpackBackupInWorker({ data: payload && payload.data, password });
     } catch (e) {
       logger.warn('backup', 'backup open failed', { code: e.code, message: e.message });
       throw e;
     }
-    const summary = await restoreBackup({ store, entries: parsed.entries });
-    const settings = store.getSettings();
-    logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
-    applyZoom();
-    if (summary.settings) applyAutoLaunch(settings.autoLaunch);
-    // 备份里带着代理配置：还原后同样要重设出口，否则新配置要等下次重启才生效
-    await applyProxy(settings.network).catch((e) => {
-      logger.warn('settings', 'proxy apply failed after restore', { code: e.code, message: e.message });
+    if (sender.isDestroyed() || !isMainWindow(sender)) throw untrustedSenderError();
+    const summary = await restoreBackup({
+      store, entries: parsed.entries, expectedDir,
+      beforeAiRestore: (files) => aiAssistant?.beginSessionRestore(files),
     });
-    rebuildTrayMenu();
-    // 备份里带着主题，导入后已打开的窗口也要跟着换
-    publishTheme();
-    send('store:changed', { reason: 'backup-import' });
+    await applyLibrarySettings({ reason: 'backup-import', syncAutoLaunch: summary.settings });
     logger.info('backup', 'backup imported', {
       categories: (parsed.manifest && parsed.manifest.categories) || [],
       settings: summary.settings,
@@ -280,8 +298,8 @@ module.exports = function registerStoreIpc(ctx) {
     const en = store.getSettings().lang === 'en';
     const r = await dialog.showOpenDialog(liveState.win, {
       properties: ['openFile'],
-      title: en ? 'Select file editor executable' : '选择文件编辑器可执行文件',
-      filters: [
+      title: en ? 'Select file editor' : '选择文件编辑器',
+      filters: process.platform === 'darwin' ? [] : [
         {
           name: en ? 'Programs' : '应用程序',
           extensions: process.platform === 'win32' ? ['exe', 'com'] : ['*'],
@@ -308,7 +326,11 @@ module.exports = function registerStoreIpc(ctx) {
         title: en ? 'Select application data path' : '选择应用数据存储路径',
       });
       if (r.canceled || !r.filePaths[0]) return null;
-      return await switchDataPath(r.filePaths[0]);
+      const result = await switchDataPath(r.filePaths[0]);
+      if (result.switchedLibrary) {
+        await applyLibrarySettings({ reason: 'library-switch', syncAutoLaunch: true });
+      }
+      return result;
     } finally {
       browsingDataPath = false;
     }

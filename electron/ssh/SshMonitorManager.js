@@ -1,6 +1,6 @@
-const collectors = require('./monitor/collectors');
-const { PowerShellChannel } = require('./monitor/PowerShellChannel');
-const { exec: remoteExec, platformOf } = require('./exec');
+const collectors = require('@/electron/ssh/monitor/collectors');
+const { PowerShellChannel } = require('@/electron/ssh/monitor/PowerShellChannel');
+const { exec: remoteExec, platformOf } = require('@/electron/ssh/exec');
 
 const PROBE_TIMEOUT_MS = 6000;
 const META_TIMEOUT_MS = 12000;
@@ -40,17 +40,16 @@ class SshMonitorManager {
     }
     const existing = this.runners.get(sessionId);
     if (existing) {
-      if (existing.platform) {
-        if (requestedMs && requestedMs !== existing.intervalMs) {
-          existing.intervalMs = requestedMs;
-          this.resetTimer(sessionId, existing);
-        }
-        return { ok: true, supported: existing.supported !== false, platform: existing.platform, meta: existing.meta, snapshot: existing.lastSnapshot, intervalSec: Math.round(existing.intervalMs / 1000) };
+      // 平台探测结束后仍在等首帧，此时改间隔只更新启动参数。
+      if (existing.pending) {
+        if (requestedMs) existing.intervalMs = requestedMs;
+        return existing.pending;
       }
-      // A probe is still running; join it instead of launching a second one.
-      // 探测期间的间隔修改也要落到同一个 runner：runStart 只有在 intervalMs 为空时才取采集器默认值。
-      if (requestedMs) existing.intervalMs = requestedMs;
-      return existing.pending;
+      if (requestedMs && requestedMs !== existing.intervalMs) {
+        existing.intervalMs = requestedMs;
+        this.resetTimer(sessionId, existing);
+      }
+      return { ok: true, supported: existing.supported !== false, platform: existing.platform, meta: existing.meta, snapshot: existing.lastSnapshot, intervalSec: Math.round(existing.intervalMs / 1000) };
     }
     const runner = { platform: null, meta: null, supported: false, lastSnapshot: null, timer: null, state: null, failures: 0, collector: null, stopRequested: false, intervalMs: null, shell: null, busy: false };
     if (requestedMs) runner.intervalMs = requestedMs;
@@ -75,7 +74,10 @@ class SshMonitorManager {
       return { ok: true, supported: false, reason: 'not-ready' };
     }
     const { client, charset, host, port } = target;
+    const active = () => this.runners.get(sessionId) === runner && !runner.stopRequested;
+    const stopped = { ok: true, supported: false, reason: 'not-ready' };
     const platform = await this.probe(target, { sessionId, host, port });
+    if (!active()) return stopped;
     if (!platform) {
       runner.supported = false;
       runner.pending = null;
@@ -93,6 +95,7 @@ class SshMonitorManager {
       try {
         snapshot = await this.openResident(sessionId, runner, target);
       } catch (e) {
+        if (!active()) return stopped;
         this.log && this.log.error('ssh', 'ssh monitor resident start failed', { sessionId, host, message: e.message, code: e.code });
         this.stopOwn(sessionId, runner);
         throw e;
@@ -105,17 +108,20 @@ class SshMonitorManager {
       } catch (e) {
         this.log && this.log.warn('ssh', 'ssh monitor meta failed', { sessionId, host, message: e.message });
       }
+      if (!active()) return stopped;
       meta = meta || {};
       meta.ip = target.host;
       runner.meta = meta;
       try {
         // 首帧也要有速率：先取一帧纯做差分基准，隔 1 秒后再取真正广播的首帧（与 Windows boot 的双采样同语义）
         const seed = await exec(client, collector.pollCommand, charset, POLL_TIMEOUT_MS);
+        if (!active()) return stopped;
         const seeded = collector.parsePoll(seed.stdout, null);
         if (seeded) runner.state = seeded.prev;
         await new Promise((resolve) => setTimeout(resolve, START_SEED_GAP_MS));
         snapshot = await this.pollOnce(sessionId, runner);
       } catch (e) {
+        if (!active()) return stopped;
         this.log && this.log.error('ssh', 'ssh monitor first poll failed', { sessionId, host, message: e.message, code: e.code });
         this.stopOwn(sessionId, runner);
         throw e;
@@ -123,9 +129,9 @@ class SshMonitorManager {
     }
     // 探测与首帧都是 await，期间 stop()/stopOwner 可能已经摘掉这条 runner：必须重新确认归属，
     // 否则下面 resetTimer 会建出一条不在表里的定时器，之后任何清理路径都再找不到它。
-    if (this.runners.get(sessionId) !== runner) {
+    if (!active()) {
       this.log && this.log.warn('ssh', 'ssh monitor start aborted: runner gone', { sessionId, host });
-      return { ok: true, supported: false, reason: 'not-ready' };
+      return stopped;
     }
     // 首帧没回来说明采集输出不可用（注册定时器会让渲染端永久停在加载遮罩上，种子帧残缺时速率也一直空白）
     if (!snapshot) {

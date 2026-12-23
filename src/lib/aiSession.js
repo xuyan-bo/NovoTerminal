@@ -72,9 +72,11 @@ export function closeTurn(turn) {
 export function rowsFromRecord(record) {
   const rows = [];
   let turn = null;
+  let lastSegment = null;
   const useTurn = () => {
     if (!turn) {
       turn = { ...newTurn(''), running: false };
+      lastSegment = turn;
       rows.push(turn);
     }
     return turn;
@@ -82,6 +84,7 @@ export function rowsFromRecord(record) {
   for (const e of record || []) {
     if (e.role === 'user') {
       turn = null;
+      if (!e.steer) lastSegment = null;
       rows.push(e.steer
         ? { key: nextKey(), kind: 'steer', id: e.id || '', text: e.text, state: 'injected', attachments: e.attachments || [] }
         : {
@@ -89,14 +92,17 @@ export function rowsFromRecord(record) {
           id: e.id || '', at: Number(e.at) || 0,
         });
     } else if (e.role === 'turn') {
-      if (turn) {
-        turn.ms = e.ms;
-        turn.truncated = !!e.truncated;
-        turn.clipped = !!e.clipped;
-        turn.usage = e.promptTokens || e.completionTokens
+      // 插话后可能没有新的输出段，整轮统计仍要落到最后一段上。
+      if (lastSegment) {
+        lastSegment.ms = e.ms;
+        lastSegment.truncated = !!e.truncated;
+        lastSegment.clipped = !!e.clipped;
+        lastSegment.usage = e.promptTokens || e.completionTokens
           ? { promptTokens: e.promptTokens || 0, completionTokens: e.completionTokens || 0 }
           : null;
       }
+      turn = null;
+      lastSegment = null;
     } else if (e.role === 'think') {
       useTurn().nodes.push({ key: nextKey(), nk: 'think', text: e.text, ms: e.ms, running: false, startedAt: 0, open: false });
     } else if (e.role === 'ai') {

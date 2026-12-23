@@ -5,10 +5,11 @@ import {
   folderPathText,
   folderIdPath,
   cascaderOptions,
+  siblingGroupNameTaken,
   buildAssetTree,
   filterTree,
   folderKeys,
-} from '../../../src/lib/assetTree';
+} from '@/src/lib/assetTree';
 
 const asset = (id, name, host) => ({ id, name, host });
 
@@ -42,6 +43,16 @@ describe('isDescendantOf', () => {
 });
 
 describe('subtreeIds', () => {
+  it('父级成环时每个分组只返回一次', () => {
+    expect(subtreeIds(groups, 'cyc1')).toEqual(['cyc1', 'cyc2']);
+    expect(subtreeIds([{ id: 'self', pid: 'self' }], 'self')).toEqual(['self']);
+  });
+
+  it('深层分组使用有界遍历，不耗尽调用栈', () => {
+    const deep = Array.from({ length: 12000 }, (_, i) => ({ id: 'g' + i, pid: i ? 'g' + (i - 1) : '' }));
+    expect(subtreeIds(deep, 'g0')).toEqual(deep.map(({ id }) => id));
+  });
+
   it('包含自身与全部子孙', () => {
     expect(subtreeIds(groups, 'a')).toEqual(['a', 'b', 'c']);
     expect(subtreeIds(groups, 'b')).toEqual(['b', 'c']);
@@ -88,6 +99,19 @@ describe('cascaderOptions', () => {
       { value: 'a', label: 'A' },
       { value: 'z', label: 'Z' },
     ]);
+  });
+});
+
+describe('siblingGroupNameTaken', () => {
+  it('只比较同一父级下的分组，忽略首尾空白与大小写', () => {
+    expect(siblingGroupNameTaken(groups, ' A ', '')).toBe(true);
+    expect(siblingGroupNameTaken(groups, 'b', 'a')).toBe(true);
+    expect(siblingGroupNameTaken(groups, 'c', '')).toBe(false);
+  });
+
+  it('excludeId 排除编辑中的分组自身，空名称不算重名', () => {
+    expect(siblingGroupNameTaken(groups, 'A', '', 'a')).toBe(false);
+    expect(siblingGroupNameTaken(groups, '  ', '')).toBe(false);
   });
 });
 

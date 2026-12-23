@@ -119,7 +119,26 @@ function stageBuffer(buf, rawName, image, dataDir, log) {
 function stagePath(filePath, dataDir, log) {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw attachError('AI_ATTACH_PATH', 'invalid file path');
   const base = path.basename(filePath);
-  return stageBuffer(fs.readFileSync(filePath), base, IMAGE_EXT.test(base), dataDir, log);
+  const image = IMAGE_EXT.test(base);
+  const maxBytes = image ? IMAGE_MAX : TEXT_MAX;
+  const fd = fs.openSync(filePath, 'r');
+  const chunks = [];
+  let size = 0;
+  try {
+    if (fs.fstatSync(fd).size > maxBytes) throw attachError('AI_ATTACH_TOO_LARGE', 'attachment too large');
+    // 文件可能在大小检查后继续增长，读取本身也必须有上限。
+    while (size <= maxBytes) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxBytes + 1 - size));
+      const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
+      if (!bytesRead) break;
+      size += bytesRead;
+      if (size > maxBytes) throw attachError('AI_ATTACH_TOO_LARGE', 'attachment too large');
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return stageBuffer(Buffer.concat(chunks, size), base, image, dataDir, log);
 }
 
 function stageInlineImage(name, dataUrl, dataDir, log) {

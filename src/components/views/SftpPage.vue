@@ -9,6 +9,7 @@
         side="local"
         :style="{ width: leftPct + '%' }"
         :items="localItems"
+        :directory="localPath"
         :path-input="localPathInput"
         :selected="localSel"
         :sort="localSort"
@@ -98,6 +99,7 @@
             <sftp-file-panel
               side="remote"
               :items="s.remoteItems"
+              :directory="s.remotePath"
               :path-input="s.remotePathInput"
               :selected="s.remoteSel"
               :sort="s.remoteSort"
@@ -170,17 +172,17 @@
 
 <script>
 import { reactive } from 'vue';
-import { api, unwrap, connectionErrorMessage, refresh } from '../../store';
-import { t } from '../../i18n';
-import CtxMenu from '../common/CtxMenu.vue';
-import SftpNameDialog from '../dialogs/SftpNameDialog.vue';
-import SftpFilePanel from '../sftp/SftpFilePanel.vue';
-import SftpTransferQueue from '../sftp/SftpTransferQueue.vue';
-import { PARENT_ROW, joinLocal, joinRemote, localPathOf, parentLocal, parentRemote, normalizeRemotePath, sortItems } from '../sftp/utils';
-import taskMethods from '../sftp/taskMethods';
-import transferMethods from '../sftp/transferMethods';
-import dragDropMethods from '../sftp/dragDropMethods';
-import selectionMethods from '../sftp/selectionMethods';
+import { api, unwrap, connectionErrorMessage, refresh } from '@/src/store';
+import { t } from '@/src/i18n';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
+import SftpNameDialog from '@/src/components/dialogs/SftpNameDialog.vue';
+import SftpFilePanel from '@/src/components/sftp/SftpFilePanel.vue';
+import SftpTransferQueue from '@/src/components/sftp/SftpTransferQueue.vue';
+import { PARENT_ROW, joinLocal, joinRemote, localPathOf, panelListingItems, parentLocal, parentRemote, sortItems } from '@/src/components/sftp/utils';
+import taskMethods from '@/src/components/sftp/taskMethods';
+import transferMethods from '@/src/components/sftp/transferMethods';
+import dragDropMethods from '@/src/components/sftp/dragDropMethods';
+import selectionMethods from '@/src/components/sftp/selectionMethods';
 
 const TAB_DRAG_TYPE = 'application/x-novoterminal-sftp-tab';
 
@@ -202,6 +204,7 @@ function createSession(meta, id, seq) {
     host: meta.host || '',
     port: Number(meta.port) || 22,
     connId: null,
+    opening: null,
     status: 'idle',
     error: '',
     // 上一次握手属于认证类失败：下次「重试」要当场重问凭证，别拿同一条被拒的口令再撞一次
@@ -210,6 +213,7 @@ function createSession(meta, id, seq) {
     remotePath: '/',
     remotePathInput: '/',
     remoteHome: '/',
+    windowsPaths: false,
     // 从 SSH 终端进来时带的当前目录，连上后作为首个目录，用完即清（重试不该再跳回去）
     initialPath: meta.initialPath || '',
     remoteItems: [],
@@ -217,6 +221,8 @@ function createSession(meta, id, seq) {
     remoteAnchor: '',
     remoteSort: { key: 'name', dir: 'asc' },
     remoteLoading: false,
+    directoryReady: false,
+    remoteListConnId: null,
     tasks: [],
     // Tree bookkeeping is per session so a background transfer keeps updating its own rows.
     folderStates: new Map(),
@@ -312,7 +318,6 @@ export default {
     // Vue does not proxy data keys beginning with an underscore.
     this._dropLock = {};
     this._pasting = false;
-    this._lastDrag = null;
     this._marqueeBase = null;
     this._split = null;
     this._pollTimer = null;
@@ -330,11 +335,14 @@ export default {
   async mounted() {
     this._offProgress =
       api.onSftpProgress &&
-      api.onSftpProgress((p) => {
-        if (!p || !p.taskId) return;
+      api.onSftpProgress((payload) => {
         // 进度事件带 connId：后台页签的传输也要继续更新自己的任务行
-        const s = this.sessions.find((x) => x.connId === p.connId);
-        if (s) this.queueProgress(s, p);
+        const sessions = new Map(this.sessions.map((s) => [s.connId, s]));
+        for (const progress of Array.isArray(payload) ? payload : [payload]) {
+          if (!progress?.taskId || !progress.connId) continue;
+          const session = sessions.get(progress.connId);
+          if (session) this.queueProgress(session, progress);
+        }
       });
     // 连接被服务端或网络断开：主进程只报这一条，页签状态由这里改
     this._offState =
@@ -344,6 +352,10 @@ export default {
         const s = this.sessions.find((x) => x.connId === ev.connId);
         if (!s || !s.alive) return;
         s.connId = null;
+        s.opening = null;
+        s.directoryReady = false;
+        s.remoteListConnId = null;
+        s.remoteLoading = false;
         s.status = 'error';
         s.error = connectionErrorMessage({ code: ev.code });
         // 重连后回到断开前真正在看的那个目录
@@ -371,7 +383,7 @@ export default {
     this._docOver = (e) => {
       if (!e.dataTransfer) return;
       const types = Array.from(e.dataTransfer.types || []);
-      if (types.indexOf('Files') >= 0 || this._lastDrag || this.dragPayload) {
+      if (types.indexOf('Files') >= 0 || this.dragPayload) {
         e.preventDefault();
         try {
           e.dataTransfer.dropEffect = 'copy';
@@ -410,7 +422,7 @@ export default {
     if (this._destroyed) return;
     this._pollTimer = setInterval(() => {
       this.sessions.forEach((s) => {
-        if (s.connId) this.syncTasks(s);
+        if (s.connId && (this.hasActiveTransfer(s) || s.tasks.some((task) => task.status === 'done'))) this.syncTasks(s);
       });
     }, 1000);
     window.addEventListener('beforeunload', this.onUnload);
@@ -434,10 +446,6 @@ export default {
     this._pollTimer = null;
     if (this._doneToastTimer) clearTimeout(this._doneToastTimer);
     this._doneToastTimer = null;
-    if (this._dragPayloadTimer) clearTimeout(this._dragPayloadTimer);
-    this._dragPayloadTimer = null;
-    if (this._dragClearTimer) clearTimeout(this._dragClearTimer);
-    this._dragClearTimer = null;
     this.sessions.forEach((s) => this.releaseSession(s));
     if (this._offProgress) this._offProgress();
     if (this._offState) this._offState();
@@ -512,18 +520,20 @@ export default {
     },
     async bootLocal() {
       if (!api.sftpLocalList) return;
-      try {
-        const local = unwrap(await api.sftpLocalList());
-        if (this._destroyed) return;
-        this.localHome = local.home || local.path;
-        await this.goLocal(local.path || this.localHome);
-        this.refreshClipFiles();
-      } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
-      }
+      await this.goLocal();
+      if (!this._destroyed && this.localPath) this.refreshClipFiles();
     },
-    async bootSession(s) {
-      if (!s || !s.alive || !api.sftpOpen) return;
+    bootSession(s) {
+      if (!s?.alive || !api.sftpOpen) return;
+      if (s.opening) return s.opening;
+      if (s.connId) return s.connId;
+      const opening = this.openSession(s).finally(() => {
+        if (s.opening === opening) s.opening = null;
+      });
+      s.opening = opening;
+      return opening;
+    },
+    async openSession(s) {
       s.status = 'connecting';
       s.error = '';
       try {
@@ -534,14 +544,23 @@ export default {
           return;
         }
         s.connId = r.connId;
+        s.directoryReady = false;
+        s.remoteItems = [];
+        s.remoteSel = [];
+        s.remoteAnchor = '';
         s.remoteHome = r.home || '/';
+        s.windowsPaths = !!r.windowsPaths;
         s.status = 'ready';
         s.reask = false;
         const start = s.initialPath || s.remoteHome;
         s.initialPath = '';
-        await this.goRemote(s, start, start === s.remoteHome ? null : s.remoteHome);
-        if (!s.alive) return;
+        const listed = await this.goRemote(s, start, start === s.remoteHome ? null : s.remoteHome);
+        if (!s.alive || s.connId !== r.connId) return;
         await this.syncTasks(s);
+        if (listed) return r.connId;
+        api.logWrite?.({
+          level: 'warn', source: 'sftp', message: 'initial directory unavailable', meta: { connId: r.connId },
+        })?.catch(() => {});
       } catch (e) {
         if (!s.alive) return;
         s.status = 'error';
@@ -553,6 +572,8 @@ export default {
     releaseSession(s) {
       if (!s) return;
       s.alive = false;
+      s.remoteListConnId = null;
+      s.remoteLoading = false;
       if (s.recalcTimer) clearTimeout(s.recalcTimer);
       s.recalcTimer = null;
       s.recalcPending.clear();
@@ -850,29 +871,30 @@ export default {
     async goLocal(p) {
       // On Windows, '/' in the local panel means "all drives", not a filesystem root.
       if (p === '/' && api.platform === 'win32') return this.loadDrives();
-      if (this.localLoading) return;
-      this.localComputer = false;
+      if (this._destroyed || this.localLoading) return;
       this.localLoading = true;
       try {
-        const r = unwrap(await api.sftpLocalList(p));
+        const r = unwrap(await api.sftpLocalList(p, true));
+        if (this._destroyed) return;
+        this.localComputer = false;
         this.localPath = r.path;
         this.localPathInput = r.path;
-        if (r.home) this.localHome = r.home;
-        const items = (r.items || []).filter((x) => x.name !== '.' && x.name !== '..');
-        this.localItems = sortItems([PARENT_ROW, ...items], this.localSort);
+        this.localHome = r.home || this.localHome || r.path;
+        this.localItems = panelListingItems(r, this.localSort);
         this.localSel = [];
         this.localAnchor = '';
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
       } finally {
         this.localLoading = false;
       }
     },
     async loadDrives() {
-      if (this.localLoading) return;
+      if (this._destroyed || this.localLoading) return;
       this.localLoading = true;
       try {
         const drives = unwrap(await api.sftpDrives()) || [];
+        if (this._destroyed) return;
         this.localComputer = true;
         this.localPath = '/';
         this.localPathInput = '/';
@@ -880,32 +902,38 @@ export default {
         this.localSel = [];
         this.localAnchor = '';
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
       } finally {
         this.localLoading = false;
       }
     },
     /** fallback 只用于首个目录（来自 SSH 终端的 cwd）：进不去时静默回家目录，不弹错误。 */
     async goRemote(s, p, fallback) {
-      if (!s || !s.alive || !s.connId || s.remoteLoading) return;
-      const target = normalizeRemotePath(p) || '/';
+      const connId = s?.connId;
+      if (!s?.alive || !connId || s.remoteListConnId === connId) return;
+      const target = p || '/';
+      s.remoteListConnId = connId;
       s.remoteLoading = true;
       let failed = null;
       try {
-        const r = unwrap(await api.sftpList(s.connId, target));
-        if (!s.alive) return;
-        s.remotePath = normalizeRemotePath(r.path || target);
+        const r = unwrap(await api.sftpList(connId, target, true));
+        if (!s.alive || s.connId !== connId) return;
+        s.remotePath = r.path || target;
         s.remotePathInput = s.remotePath;
-        const items = (r.items || []).filter((x) => x.name !== '.' && x.name !== '..');
-        s.remoteItems = sortItems([PARENT_ROW, ...items], s.remoteSort);
+        s.directoryReady = true;
+        s.remoteItems = panelListingItems(r, s.remoteSort);
         s.remoteSel = [];
         s.remoteAnchor = '';
       } catch (e) {
         failed = e;
       } finally {
-        if (s.alive) s.remoteLoading = false;
+        if (s.remoteListConnId === connId) {
+          s.remoteListConnId = null;
+          s.remoteLoading = false;
+        }
       }
-      if (!failed || !s.alive) return;
+      if (!s.alive || s.connId !== connId) return;
+      if (!failed) return true;
       if (fallback) return this.goRemote(s, fallback);
       this.$message.error(connectionErrorMessage(failed));
     },
@@ -941,8 +969,9 @@ export default {
     },
     onRemoteDbl(s, f) {
       if (f.isParent) return this.remoteUp(s);
-      if (f.isDir) return this.goRemote(s, joinRemote(s.remotePath, f.name));
-      this.downloadPaths(s, [joinRemote(s.remotePath, f.name)], this.localDropDir());
+      const remotePath = joinRemote(s.remotePath, f.name, s.windowsPaths);
+      if (f.isDir) return this.goRemote(s, remotePath);
+      this.downloadPaths(s, [remotePath], this.localDropDir());
     },
 
     onBlankCtx(e, side) {
@@ -1019,9 +1048,15 @@ export default {
     /** 远端侧（以及本机→远端的上传）要先有连接；本机侧操作不该依赖有没有页签。 */
     needRemote() {
       const s = this.s;
-      if (s && s.connId) return s;
-      this.$message.warning(t('err.SFTP_NO_CONN'));
-      return null;
+      if (!s?.connId) {
+        this.$message.warning(t('err.SFTP_NO_CONN'));
+        return null;
+      }
+      if (s.directoryReady === false) {
+        this.$message.warning(t('err.SFTP_LIST'));
+        return null;
+      }
+      return s;
     },
     async runCtx(it) {
       const { side, item } = this.ctx;
@@ -1031,26 +1066,42 @@ export default {
       if (needsRemote && !s) return;
       const targets = this.selItems(side);
       const list = targets.length ? targets : item ? [item] : [];
-      const localOf = (x) => localPathOf(this.localPath, x);
-      const remoteOf = (x) => joinRemote(s.remotePath, x.name);
+      const localPath = this.localPath;
+      const remotePath = s?.remotePath;
+      const connId = s?.connId;
+      const sameConnection = () => s?.alive && s.connId === connId;
+      const localOf = (x) => localPathOf(localPath, x);
+      const remoteOf = (x) => joinRemote(remotePath, x.name, s?.windowsPaths);
+      const refreshListing = () => {
+        if (side === 'local') {
+          if (this.localPath === localPath) return this.goLocal(localPath);
+        } else if (sameConnection() && s.remotePath === remotePath) {
+          return this.goRemote(s, remotePath);
+        }
+      };
       // 与面板拖拽那条同源：文件走 downloadPaths，目录走聚合任务，队列里能看到进度也能暂停取消
       const downloadList = async (dir) => {
+        if (!sameConnection()) return;
         const dirs = list.filter((x) => x.isDir);
         const files = list.filter((x) => !x.isDir);
         if (files.length) await this.downloadPaths(s, files.map((x) => remoteOf(x)), dir);
-        for (const x of dirs) await this.transferFolderDownload(s, remoteOf(x), dir);
+        for (const x of dirs) {
+          if (!sameConnection()) return;
+          await this.transferFolderDownload(s, remoteOf(x), dir);
+        }
       };
       try {
         if (it.act === 'upload-folder' && item && item.isDir) {
-          await this.transferFolderUpload(s, localOf(item), s.remotePath);
+          await this.transferFolderUpload(s, localOf(item), remotePath);
           return;
         }
         if (it.act === 'upload-selected' || it.act === 'upload-file') {
           for (const x of list.filter((y) => y.isDir)) {
-            await this.transferFolderUpload(s, localOf(x), s.remotePath);
+            if (!sameConnection()) return;
+            await this.transferFolderUpload(s, localOf(x), remotePath);
           }
           const files = list.filter((y) => !y.isDir);
-          if (files.length) await this.uploadPaths(s, files.map(localOf), s.remotePath);
+          if (files.length && sameConnection()) await this.uploadPaths(s, files.map(localOf), remotePath);
           return;
         }
         if (it.act === 'download-folder' && item && item.isDir) {
@@ -1062,17 +1113,15 @@ export default {
           return;
         }
         if (it.act === 'download-to' && list.length) {
-          let dir = this.localDropDir();
-          if (api.sftpPickLocalDir) {
-            const picked = unwrap(await api.sftpPickLocalDir());
-            if (picked) dir = picked;
-          }
+          if (!api.sftpPickLocalDir) return;
+          const dir = unwrap(await api.sftpPickLocalDir());
+          if (!dir) return;
           await downloadList(dir);
           return;
         }
         if (it.act === 'edit' && item && !item.isDir) {
           if (side === 'local') unwrap(await api.sftpEditLocal(localOf(item)));
-          else unwrap(await api.sftpEditOpen(s.connId, remoteOf(item)));
+          else unwrap(await api.sftpEditOpen(connId, remoteOf(item)));
           return;
         }
         if (it.act === 'paste') {
@@ -1087,26 +1136,28 @@ export default {
           );
           if (!name) return;
           if (side === 'local') {
-            unwrap(
-              isDir
-                ? await api.sftpLocalMkdir(this.localPath, name)
-                : await api.sftpLocalCreateFile(this.localPath, name)
-            );
-            await this.goLocal(this.localPath);
+            if (isDir) {
+              const result = unwrap(await api.sftpLocalMkdir(localPath, name));
+              if (!result.created) {
+                await refreshListing();
+                return this.$message.warning(t('sftp.dirExists', { name }));
+              }
+            } else {
+              unwrap(await api.sftpLocalCreateFile(localPath, name));
+            }
           } else {
             unwrap(
               isDir
-                ? await api.sftpMkdir(s.connId, joinRemote(s.remotePath, name))
-                : await api.sftpCreateFile(s.connId, joinRemote(s.remotePath, name))
+                ? await api.sftpMkdir(connId, remoteOf({ name }))
+                : await api.sftpCreateFile(connId, remoteOf({ name }))
             );
-            await this.goRemote(s, s.remotePath);
           }
+          await refreshListing();
           this.$message.success(t(isDir ? 'sftp.mkdirDone' : 'sftp.mkfileDone', { name }));
           return;
         }
         if (it.act === 'refresh') {
-          if (side === 'local') await this.goLocal(this.localPath);
-          else await this.goRemote(s, s.remotePath);
+          await refreshListing();
           return;
         }
         if (it.act === 'select-all') {
@@ -1122,27 +1173,25 @@ export default {
           const neu = r && r.value ? String(r.value).trim() : '';
           if (!neu || neu === item.name) return;
           if (side === 'local') {
-            unwrap(await api.sftpLocalRename(localOf(item), joinLocal(this.localPath, neu)));
-            await this.goLocal(this.localPath);
+            unwrap(await api.sftpLocalRename(localOf(item), joinLocal(localPath, neu)));
           } else {
-            unwrap(await api.sftpRename(s.connId, remoteOf(item), joinRemote(s.remotePath, neu)));
-            await this.goRemote(s, s.remotePath);
+            unwrap(await api.sftpRename(connId, remoteOf(item), remoteOf({ name: neu })));
           }
+          await refreshListing();
           this.$message.success(t('sftp.renameDone', { name: neu }));
           return;
         }
         if (it.act === 'chmod' && item && side === 'remote') {
-          // 行里的 mode 带类型位（0o100644 之类），只取权限三位给服务器改回去
-          const current = (((Number(item.mode) || 0) & 0o777) >>> 0).toString(8).padStart(3, '0');
+          const current = ((Number(item.mode) || 0) & 0o7777).toString(8).padStart(3, '0');
           const r = await this.$prompt(t('sftp.chmodMsg'), t('sftp.chmodTitle'), {
             confirmButtonText: t('msg.confirm'),
             cancelButtonText: t('msg.cancel'),
             inputValue: current,
-            inputPattern: /^[0-7]{1,3}$/,
+            inputPattern: /^[0-7]{1,4}$/,
             inputErrorMessage: t('sftp.chmodInvalid'),
           });
-          unwrap(await api.sftpChmod(s.connId, remoteOf(item), String(r.value).trim()));
-          await this.goRemote(s, s.remotePath);
+          unwrap(await api.sftpChmod(connId, remoteOf(item), String(r.value).trim()));
+          await refreshListing();
           this.$message.success(t('sftp.chmodDone'));
           return;
         }
@@ -1156,14 +1205,13 @@ export default {
           for (const x of list) {
             try {
               if (side === 'local') unwrap(await api.sftpLocalUnlink(localOf(x), x.isDir));
-              else unwrap(await api.sftpUnlink(s.connId, remoteOf(x), x.isDir));
+              else unwrap(await api.sftpUnlink(connId, remoteOf(x), x.isDir));
             } catch (e) {
               failed.push(`${x.name}: ${connectionErrorMessage(e)}`);
             }
           }
           if (failed.length) this.$message.error(failed.join('\n'));
-          if (side === 'local') await this.goLocal(this.localPath);
-          else await this.goRemote(s, s.remotePath);
+          await refreshListing();
           const removed = list.length - failed.length;
           if (removed) {
             this.$message.success(

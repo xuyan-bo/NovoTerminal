@@ -10,7 +10,7 @@ const path = require('path');
 
 /** 正文上限：一段技能说明再长也不该把一轮上下文顶掉。 */
 const MAX_BODY = 60000;
-/** 目录发现结果按目录自身的 mtime 缓存：用户加/删技能目录才会失效。 */
+/** 按技能文件元数据缓存正文解析，目录时间不反映子文件的修改。 */
 const cache = new Map();
 
 /** 极简 frontmatter 解析：只认单行 key: value，够用了，不引入 YAML 依赖。 */
@@ -43,40 +43,42 @@ function dirOf(dataDir) {
 function discover(dataDir) {
   const dir = dirOf(dataDir);
   if (!dataDir) return [];
-  let mtime = 0;
-  try {
-    mtime = fs.statSync(dir).mtimeMs;
-  } catch (_) {
-    return [];
-  }
   const hit = cache.get(dir);
-  if (hit && hit.at === mtime) return hit.list;
   const list = [];
+  const files = new Map();
   let entries = [];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch (_) {
-    entries = [];
+    cache.delete(dir);
+    return [];
   }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isDirectory()) continue;
     const id = entry.name;
     if (!/^[A-Za-z0-9_-]{1,60}$/.test(id)) continue;
-    let text = '';
     try {
-      text = fs.readFileSync(path.join(dir, id, 'SKILL.md'), 'utf8');
+      const filename = path.join(dir, id, 'SKILL.md');
+      const stat = fs.statSync(filename);
+      const signature = [stat.mtimeMs, stat.ctimeMs, stat.size, stat.ino].join(':');
+      let record = hit?.files.get(id);
+      if (!record || record.signature !== signature) {
+        const { meta } = parseFrontMatter(fs.readFileSync(filename, 'utf8'));
+        record = { signature, skill: {
+          id,
+          name: String(meta.name || id).slice(0, 80),
+          description: String(meta.description || '').slice(0, 300),
+        } };
+      }
+      files.set(id, record);
+      list.push(record.skill);
     } catch (_) {
       continue;
     }
-    const { meta } = parseFrontMatter(text);
-    list.push({
-      id,
-      name: String(meta.name || id).slice(0, 80),
-      description: String(meta.description || '').slice(0, 300),
-    });
   }
-  cache.set(dir, { at: mtime, list });
-  return list;
+  const result = hit && hit.list.length === list.length && list.every((skill, index) => skill === hit.list[index]) ? hit.list : list;
+  cache.set(dir, { files, list: result });
+  return result;
 }
 
 /** 取一个技能的正文（去掉 frontmatter）；id 不合法或读不到都返回空串。 */

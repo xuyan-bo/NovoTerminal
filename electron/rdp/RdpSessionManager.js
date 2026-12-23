@@ -1,5 +1,5 @@
 const { webContents } = require('electron');
-const { RdpProxy } = require('../session/RdpProxy');
+const { RdpProxy } = require('@/electron/session/RdpProxy');
 
 /**
  * RDP sessions (embedded IronRDP-WASM engine): main process runs an

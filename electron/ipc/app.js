@@ -3,12 +3,57 @@
  * 由 electron/main.js 的 registerIpc 拆出，通道、参数与返回形状与拆分前完全一致。
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   app, BrowserWindow, clipboard, ipcMain, shell,
 } = require('electron');
-const { prepareBackgroundUpload } = require('../store/backgroundImage');
-const { verifySystemAuth } = require('../auth/systemAuth');
+const { prepareBackgroundUpload } = require('@/electron/store/backgroundImage');
+const { verifySystemAuth } = require('@/electron/auth/systemAuth');
+
+function sameExecutable(a, b) {
+  if (!a || !b) return false;
+  const clean = (p) => String(p).trim().replace(/^"|"$/g, '').toLowerCase();
+  return clean(a) === clean(b);
+}
+
+/**
+ * Electron 在 Linux 上的 removeAsDefaultProtocolClient 是空实现，
+ * 只清掉本应用写入 mimeapps.list 的 x-scheme-handler/ssh 默认值。
+ */
+async function removeDefaultSshMime() {
+  const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'mimeapps.list');
+  let content;
+  try {
+    content = await fs.promises.readFile(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  const desktop = String(process.env.CHROME_DESKTOP || 'novoterminal.desktop').trim();
+  const ours = new Set([desktop, desktop.endsWith('.desktop') ? desktop : `${desktop}.desktop`]);
+  let section = '';
+  let changed = false;
+  const lines = content.split(/\r?\n/).map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      section = trimmed.slice(1, -1);
+      return line;
+    }
+    if (section !== 'Default Applications' || !/^x-scheme-handler\/ssh\s*=/i.test(trimmed)) return line;
+    const eq = trimmed.indexOf('=');
+    const key = trimmed.slice(0, eq).trim();
+    const values = trimmed.slice(eq + 1).split(';').map((v) => v.trim()).filter((v) => v && !ours.has(v));
+    const next = values.length ? `${key}=${values.join(';')};` : '';
+    if (next !== trimmed) changed = true;
+    return next;
+  });
+  if (changed) await fs.promises.writeFile(file, lines.join('\n'));
+}
+
+function protocolError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
 
 module.exports = function registerAppIpc(ctx) {
   const {
@@ -17,6 +62,55 @@ module.exports = function registerAppIpc(ctx) {
     probeReleases, resolveLatestRelease, fetchGithubRelease, fetchGiteeRelease, parseVersion,
     isNewerVersion, RELEASES_PAGE,
   } = ctx;
+  let uploadingBackground = false;
+  let updateCheckSequence = 0;
+  async function isDefaultSshTerminal() {
+    if (process.platform === 'win32') {
+      try {
+        const info = await app.getApplicationInfoForProtocol('ssh://');
+        // Windows 的 isDefaultProtocolClient 只看 HKCU 命令行，UserChoice 仍可能指向别的客户端
+        return sameExecutable(info && info.path, process.execPath);
+      } catch (_) {
+        return false;
+      }
+    }
+    return !!app.isDefaultProtocolClient('ssh');
+  }
+  handle('app:ssh-default-status', async (sender) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    return {
+      available: !!app.isPackaged,
+      enabled: app.isPackaged ? await isDefaultSshTerminal() : false,
+    };
+  }, true);
+  handle('app:ssh-default-set', async (sender, enabled) => {
+    if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (!app.isPackaged) {
+      throw protocolError('SSH_PROTOCOL_INSTALL', 'Install NovoTerminal before changing default SSH terminal');
+    }
+    const want = enabled === true;
+    if (want) {
+      const ok = app.setAsDefaultProtocolClient('ssh');
+      if (!ok) {
+        logger.warn('app', 'ssh default terminal set failed', { platform: process.platform });
+        throw protocolError('SSH_PROTOCOL_REGISTER', 'Unable to set default SSH terminal');
+      }
+    } else {
+      try {
+        if (process.platform === 'linux') await removeDefaultSshMime();
+        else {
+          const ok = app.removeAsDefaultProtocolClient('ssh');
+          if (!ok) throw new Error('removeAsDefaultProtocolClient returned false');
+        }
+      } catch (error) {
+        logger.warn('app', 'ssh default terminal unset failed', { code: error.code, message: error.message });
+        throw protocolError('SSH_PROTOCOL_UNREGISTER', 'Unable to unset default SSH terminal');
+      }
+    }
+    const active = await isDefaultSshTerminal();
+    logger.info('app', 'ssh default terminal changed', { enabled: want, active, platform: process.platform });
+    return { enabled: active };
+  }, true);
   // preload 首帧前同步读取，只回主题，不带任何输入
   ipcMain.on('app:initial-theme', (event) => {
     event.returnValue = resolveInitialTheme();
@@ -36,44 +130,59 @@ module.exports = function registerAppIpc(ctx) {
    */
   handle('appearance:upload-bg-image', async (sender, payload) => {
     if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (uploadingBackground) {
+      throw Object.assign(new Error('A background image upload is already in progress'), { code: 'BG_UPLOAD_BUSY' });
+    }
+    const previous = String(store.getSettings().bgImage || '');
+    if (previous && payload?.removedCurrent !== true) {
+      throw Object.assign(new Error('Delete the current background image before uploading another'), { code: 'BG_IMAGE_EXISTS' });
+    }
     const prepared = prepareBackgroundUpload(payload);
     const dir = store.backgroundsDir();
     const target = path.join(dir, prepared.name);
-    await fs.promises.writeFile(target, prepared.bytes);
-    // 旧图不再被引用就清掉，避免 backgrounds 目录越攒越大。
-    // 当前设置还在引用的那张要留着：设置页换图后没保存就取消，回滚还得靠它。
-    const prev = String(store.getSettings().bgImage || '');
-    for (const f of await fs.promises.readdir(dir).catch(() => [])) {
-      if (f !== prepared.name && f !== prev) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+    uploadingBackground = true;
+    try {
+      await fs.promises.writeFile(target, prepared.bytes, { flag: 'wx' });
+      // 未保存时保留当前生效的图片，以便取消设置时恢复。
+      const names = await fs.promises.readdir(dir).catch(() => []);
+      const prev = String(store.getSettings().bgImage || '');
+      for (const name of names) {
+        if (name === prepared.name || name === prev) continue;
+        await fs.promises.rm(path.join(dir, name), { force: true }).catch(() => {});
+      }
+      logger.info('settings', 'background image uploaded', {
+        name: prepared.name, bytes: prepared.bytes.length, replaced: !!prev,
+      });
+      return { name: prepared.name };
+    } finally {
+      uploadingBackground = false;
     }
-    logger.info('settings', 'background image uploaded', {
-      name: prepared.name,
-      bytes: prepared.bytes.length,
-      replaced: !!prev,
-    });
-    return { name: prepared.name };
   }, true);
-  /** 清除背景图：删文件并清设置（设置本身由渲染端随后保存） */
+  /** 设置保存后，只清理未被引用的背景图。 */
   handle('appearance:clear-bg-image', async (sender) => {
     if (!isMainWindow(sender)) throw untrustedSenderError();
+    if (uploadingBackground) return false;
     const dir = store.backgroundsDir();
+    const current = String(store.getSettings().bgImage || '');
     for (const f of await fs.promises.readdir(dir).catch(() => [])) {
-      await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
+      if (f !== current) await fs.promises.rm(path.join(dir, f), { force: true }).catch(() => {});
     }
     return true;
   }, true);
-  handle('clipboard:read-text', () => {
+  handle('clipboard:read-text', async () => {
     try {
-      return clipboard.readText() || '';
-    } catch (_) {
+      return (await clipboard.readText()) || '';
+    } catch (error) {
+      logger.warn('clipboard', 'clipboard text read failed', { code: error.code });
       return null;
     }
   }, true);
-  handle('clipboard:write-text', (text) => {
+  handle('clipboard:write-text', async (text) => {
     try {
-      clipboard.writeText(text == null ? '' : String(text));
+      await clipboard.writeText(text == null ? '' : String(text));
       return true;
-    } catch (_) {
+    } catch (error) {
+      logger.warn('clipboard', 'clipboard text write failed', { code: error.code });
       return false;
     }
   });
@@ -93,6 +202,7 @@ module.exports = function registerAppIpc(ctx) {
     }
   }, true);
   handle('update:check', async () => {
+    const sequence = ++updateCheckSequence;
     const current = app.getVersion();
     const cur = parseVersion(current);
     const probed = await probeReleases();
@@ -111,6 +221,8 @@ module.exports = function registerAppIpc(ctx) {
     const ignored = !!(best && skippedVer && skippedVer.every((n, i) => n === best.version[i]));
     // hasUpdate 只看版本是否更新；是否因忽略而不打扰用户交给渲染端按启动/手动区分
     const hasUpdate = !!(cur && best && isNewerVersion(best.version, cur));
+    const version = hasUpdate ? best.version.join('.') : '';
+    if (sequence === updateCheckSequence) updater.selectVersion(version);
     logger.info('update', 'update checked', {
       current,
       latest: best ? best.tag : '',
@@ -125,6 +237,7 @@ module.exports = function registerAppIpc(ctx) {
       hasUpdate,
       ignored,
       latest: hasUpdate ? best.tag : '',
+      version,
       notes: hasUpdate ? best.notes : '',
       url: best ? best.url : RELEASES_PAGE,
       // 「还没有发行版」和「已是最新」两种情况给不同反馈；ignored 由渲染端决定是否打扰
@@ -140,14 +253,20 @@ module.exports = function registerAppIpc(ctx) {
    * 再从该源的发行版资产里挑出当前平台的安装包直接下载。
    * 进度经 update:event 广播，渲染端的弹窗据此画进度条。
    */
-  handle('update:download', async () => {
+  handle('update:download', async (_sender, requestedVersion) => {
     if (updater.mode() === 'manual') {
       throw Object.assign(new Error('this build has no in-app update'), { code: 'UPDATE_UNAVAILABLE' });
     }
     const best = await resolveLatestRelease();
     const current = parseVersion(app.getVersion());
     if (!best || !current || !isNewerVersion(best.version, current)) {
+      updater.selectVersion('');
       throw Object.assign(new Error('no newer release found'), { code: 'UPDATE_UNAVAILABLE' });
+    }
+    const version = best.version.join('.');
+    updater.selectVersion(version);
+    if (requestedVersion !== version) {
+      throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
     }
     let asset = updater.pickInstallerAsset(best.assets);
     // 命中的源缺当前平台资产（例如镜像还没同步全）时，换另一个源再试一次
@@ -155,15 +274,15 @@ module.exports = function registerAppIpc(ctx) {
       const other = best.source === 'gitee'
         ? await fetchGithubRelease().catch(() => null)
         : await fetchGiteeRelease().catch(() => null);
-      asset = other && !isNewerVersion(best.version, other.version) ? updater.pickInstallerAsset(other.assets) : null;
+      asset = other?.version.join('.') === version ? updater.pickInstallerAsset(other.assets) : null;
       if (asset) logger.info('update', 'installer taken from the other source', { source: other.source });
     }
     if (!asset) {
       throw Object.assign(new Error('no installer for this platform'), { code: 'UPDATE_UNAVAILABLE' });
     }
-    return updater.downloadInstaller(asset);
+    return updater.downloadInstaller(asset, version);
   }, true);
-  handle('update:install', async () => updater.install(), true);
+  handle('update:install', (_sender, version) => updater.install(version), true);
 
   handle('app:verify-system-auth', async (reason) => verifySystemAuth(reason, mainWindowHwnd(), {
     lang: store.getSettings().lang, log: logger,
@@ -235,12 +354,13 @@ module.exports = function registerAppIpc(ctx) {
   }, true);
   /** 快捷键：页面放大/缩小/重置。落盘走 settings.zoom，与设置页滑块同一条链路 */
   handle('app:zoom-step', async (_sender, payload) => {
-    const current = clampedZoom(store.getSettings().zoom);
     const request = payload && typeof payload === 'object' ? payload : {};
-    const next = request.reset ? 100 : clampedZoom(current + (Number(request.delta) || 0));
-    await store.updateSettings({ zoom: next });
+    const delta = Number(request.delta) || 0;
+    const settings = await store.updateSettings(({ zoom }) => ({
+      zoom: request.reset ? 100 : clampedZoom(clampedZoom(zoom) + delta),
+    }));
     applyZoom();
-    return { zoom: next };
+    return { zoom: settings.zoom };
   }, true);
   /** 密码长度是主进程边界：渲染端表单校验不构成安全保证。 */
   // ---- Logs ----

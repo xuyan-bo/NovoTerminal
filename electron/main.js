@@ -1,7 +1,14 @@
 const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen, net, nativeTheme, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { execFile } = require('child_process');
+const { execFileSync } = require('child_process');
+const Module = require('module');
+const projectRoot = path.resolve(__dirname, '..');
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...args) {
+  if (request.startsWith('@/')) return resolveFilename.call(this, path.join(projectRoot, request.slice(2)), ...args);
+  return resolveFilename.call(this, request, ...args);
+};
 const {
   AssetStore,
   authKindsFor,
@@ -12,37 +19,38 @@ const {
   cleanOpacity,
   SETTING_THEMES,
   SETTING_FONT_SIZES,
-} = require('./store/assetStore');
-const { migrateSideData } = require('./store/dataMigration');
-const { SessionManager } = require('./session/SessionManager');
-const { SshSessionManager } = require('./ssh/SshSessionManager');
-const { TelnetSessionManager } = require('./telnet/TelnetSessionManager');
-const { TELNET_DEFAULTS } = require('./telnet/connection');
-const { SshMonitorManager } = require('./ssh/SshMonitorManager');
-const { HomeAssetMonitor } = require('./ssh/HomeAssetMonitor');
-const { AiManager } = require('./ai/aiManager');
-const { AiSessionStore } = require('./ai/sessionStore');
-const { SSH_DEFAULTS } = require('./ssh/connection');
-const { createHostKeyVerifier } = require('./ssh/hostKeys');
-const { SshPrompts } = require('./ssh/SshPrompts');
-const { AuthRequests } = require('./session/AuthRequests');
-const { probeRemoteCwd, sanitizeRemotePath } = require('./ssh/cwdProbe');
+} = require('@/electron/store/assetStore');
+const { migrateSideData } = require('@/electron/store/dataMigration');
+const { SessionManager } = require('@/electron/session/SessionManager');
+const { SshSessionManager } = require('@/electron/ssh/SshSessionManager');
+const { TelnetSessionManager } = require('@/electron/telnet/TelnetSessionManager');
+const { TELNET_DEFAULTS } = require('@/electron/telnet/connection');
+const { SshMonitorManager } = require('@/electron/ssh/SshMonitorManager');
+const { HomeAssetMonitor } = require('@/electron/ssh/HomeAssetMonitor');
+const { AiManager } = require('@/electron/ai/aiManager');
+const { AiSessionStore } = require('@/electron/ai/sessionStore');
+const { SSH_DEFAULTS } = require('@/electron/ssh/connection');
+const { createHostKeyVerifier } = require('@/electron/ssh/hostKeys');
+const { SshPrompts } = require('@/electron/ssh/SshPrompts');
+const { AuthRequests } = require('@/electron/session/AuthRequests');
+const { ExternalSsh } = require('@/electron/session/ExternalSsh');
+const { probeRemoteCwd, sanitizeRemotePath } = require('@/electron/ssh/cwdProbe');
 const { fileURLToPath, pathToFileURL } = require('url');
-const { VncSessionManager } = require('./vnc/VncSessionManager');
-const { RdpSessionManager } = require('./rdp/RdpSessionManager');
-const { SftpManager } = require('./sftp/SftpManager');
-const { EditManager } = require('./sftp/EditManager');
-const { LogStore } = require('./logs/logStore');
-const updater = require('./updater');
-const { resetAuthCache } = require('./auth/systemAuth');
-const registerAppIpc = require('./ipc/app');
-const registerStoreIpc = require('./ipc/store');
-const registerSessionIpc = require('./ipc/session');
-const registerSftpIpc = require('./ipc/sftp');
-const registerAiIpc = require('./ipc/ai');
-const registerHomeIpc = require('./ipc/home');
-const { applyProxy } = require('./proxy');
-const pkg = require('../package.json');
+const { VncSessionManager } = require('@/electron/vnc/VncSessionManager');
+const { RdpSessionManager } = require('@/electron/rdp/RdpSessionManager');
+const { SftpWorkerClient } = require('@/electron/sftp/SftpWorkerClient');
+const { EditManager } = require('@/electron/sftp/EditManager');
+const { LogStore } = require('@/electron/logs/logStore');
+const updater = require('@/electron/updater');
+const { resetAuthCache } = require('@/electron/auth/systemAuth');
+const registerAppIpc = require('@/electron/ipc/app');
+const registerStoreIpc = require('@/electron/ipc/store');
+const registerSessionIpc = require('@/electron/ipc/session');
+const registerSftpIpc = require('@/electron/ipc/sftp');
+const registerAiIpc = require('@/electron/ipc/ai');
+const registerHomeIpc = require('@/electron/ipc/home');
+const { applyProxy } = require('@/electron/proxy');
+const pkg = require('@/package.json');
 
 // 更新检查只探测 GitHub 发行版；发行版对象没有稳定的 html_url 时发布页地址由仓库地址拼出
 const repoUrl = new URL(pkg.homepage);
@@ -157,6 +165,32 @@ const logger = {
   warn: (source, message, meta) => logStore && logStore.warn(source, message, meta),
   error: (source, message, meta) => logStore && logStore.error(source, message, meta),
 };
+const externalSsh = new ExternalSsh();
+const externalSshErrors = [];
+const externalSshLog = Object.fromEntries(['info', 'warn', 'error'].map((level) => [level,
+  (source, message, meta) => logger[level](source, message, { ...meta, origin: 'external-ssh' }),
+]));
+
+function receiveExternalSsh(args, workingDirectory = process.cwd()) {
+  try {
+    const asset = externalSsh.enqueue(args, workingDirectory);
+    if (asset) externalSshLog.info('ssh', 'external ssh request received', { host: asset.host, port: asset.methods.ssh.port });
+  } catch (error) {
+    if (externalSshErrors.length >= 100) externalSshErrors.shift();
+    externalSshErrors.push(error.code || 'SSH_EXTERNAL_ARGS');
+    externalSshLog.warn('ssh', 'external ssh request rejected', { code: error.code });
+  }
+  if (win && !win.isDestroyed()) sendToHost('session:external-pending');
+}
+
+function takeExternalSsh(sender) {
+  if (!isMainWindow(sender)) throw untrustedSenderError();
+  const assets = externalSsh.takePending();
+  const errors = externalSshErrors.splice(0);
+  for (const asset of assets) externalSshLog.info('ssh', 'external ssh request delivered', { host: asset.host, port: asset.methods.ssh.port });
+  for (const code of errors) externalSshLog.warn('ssh', 'external ssh request rejected', { code });
+  return { assets, errors };
+}
 const MB = 1024 * 1024;
 /** 广播用的外观快照：三扇窗口都靠它同步主题色、背景与终端配色 */
 function appearanceOf(settings) {
@@ -303,27 +337,30 @@ async function probeReleases() {
  */
 async function switchDataPath(dir) {
   const fromDir = store.dataDir();
-  const existingLibrary = fs.existsSync(path.join(dir, 'novoterminal.json'));
+  const target = path.join(dir, 'novoterminal.json');
+  const existingLibrary = fs.existsSync(target) || fs.existsSync(target + '.bak');
   await store.setCustomPath(dir);
   const toDir = store.dataDir();
   const moved = { aiSessions: null, logs: null };
   const changed = path.resolve(fromDir) !== path.resolve(toDir);
   const switchedLibrary = changed && existingLibrary;
+  if (switchedLibrary) aiAssistant?.switchLibrary();
   const moving = changed && !existingLibrary;
   let migrationIncomplete = false;
   if (moving) {
     try {
       Object.assign(moved, await migrateSideData({ fromDir, toDir, logStore }));
-      migrationIncomplete = moved.errors.length > 0 || [moved.aiSessions, moved.attachments, moved.backgrounds].some((entry) => entry.skipped > 0);
+      migrationIncomplete = moved.errors.length > 0 || moved.logs.remaining > 0
+        || [moved.aiSessions, moved.attachments, moved.backgrounds].some((entry) => entry.skipped > 0);
     } catch (e) {
       migrationIncomplete = true;
       logger.error('settings', 'side data migration failed', { from: fromDir, to: toDir, message: e.message });
     }
   }
-  logStore.setDir(store.logsDir());
+  await logStore.setDir(store.logsDir());
   // 新库确实能读回才清掉原目录的库文件；读不回就全部保留，宁可留残留也不能丢数据
   let discarded = [];
-  if (moving) {
+  if (moving && !migrationIncomplete) {
     if (await store.verifyActiveFile()) discarded = store.discardMovedFiles(fromDir);
     else {
       migrationIncomplete = true;
@@ -415,8 +452,8 @@ async function resolveSftpInitialPath(sender, req, assetId) {
   }
 }
 
-const sshPrompts = new SshPrompts();
-const authRequests = new AuthRequests();
+const sshPrompts = new SshPrompts(logger);
+const authRequests = new AuthRequests(logger);
 const sshOwners = new Set();
 const sshTests = new Map();
 
@@ -452,7 +489,9 @@ function closeSshOwner(ownerId) {
   if (sshSessions) sshSessions.closeOwner(ownerId);
   if (telnetSessions) telnetSessions.closeOwner(ownerId);
   if (sshMonitor) sshMonitor.stopOwner(ownerId);
-  if (sftpManager) sftpManager.closeOwner(ownerId);
+  if (sftpManager) sftpManager.closeOwner(ownerId).catch((error) => {
+    logger.warn('sftp', 'sftp owner cleanup failed', { ownerId, code: error.code, message: error.message });
+  });
   if (editManager) editManager.closeOwner(ownerId);
   // 内嵌 VNC/RDP 的本地代理同样按渲染进程归属回收：WebSocket 还没建立的会话不会自行结束
   if (vncSessions) vncSessions.closeOwner(ownerId);
@@ -478,11 +517,11 @@ function trackSshOwner(sender) {
   });
 }
 
-function sshRequestContext(sender) {
+function sshRequestContext(sender, log = logger) {
   return {
     ownerId: sender.id,
     verifyHostKey: createHostKeyVerifier({
-      log: logger,
+      log,
       confirm: async ({ host, port, fingerprint, keyType, signal }) => {
         if (sender.isDestroyed() || signal?.aborted) return false;
         const parent = BrowserWindow.fromWebContents(sender);
@@ -498,7 +537,9 @@ function sshRequestContext(sender) {
         return !sender.isDestroyed() && !signal?.aborted && response.response === 1;
       },
     }),
-    promptKeyboard: (details) => sshPrompts.request(sender, details),
+    promptKeyboard: (details) => sshPrompts.request(sender, {
+      ...details, origin: log === externalSshLog ? 'external-ssh' : undefined,
+    }),
     onConnection: (connection) => {
       if (!sshTests.has(sender.id)) sshTests.set(sender.id, new Set());
       sshTests.get(sender.id).add(connection);
@@ -554,7 +595,12 @@ function authFromAnswer(answer) {
  * （选已有凭证或手填，与资产表单同一套口径）。只有勾了「记住」才写回该访问方式的凭证设置，
  * 其余情况答案只用于本次连接。取消、超时或窗口销毁都回 null，由调用方中止连接。
  */
-async function resolveAuthForWindow(sender, asset, methodId, port, reask) {
+async function resolveAuthForWindow(sender, asset, methodId, port, reask, signal) {
+  if (asset.temporary) {
+    const en = store.getSettings().lang === 'en';
+    return externalSsh.resolveAuth(asset.id, { sender, authRequests, sshPrompts, en, signal, reask, hint: authHint('missing', en) });
+  }
+  const library = store.library;
   const en = store.getSettings().lang === 'en';
   const title = `${String(methodId || '').toUpperCase()} · ${asset.name || asset.host || ''}`;
   const askAgain = async (hintKind) => {
@@ -562,10 +608,11 @@ async function resolveAuthForWindow(sender, asset, methodId, port, reask) {
       title,
       hint: authHint(hintKind, en),
       kinds: authKindsFor(methodId),
+      signal,
     });
-    if (!answer) return null;
+    if (!answer || signal?.aborted) return null;
     if (answer.remember) {
-      await store.rememberMethodAuth(asset.id, methodId, answer);
+      await store.rememberMethodAuth(asset.id, methodId, answer, { asset, library, signal });
       send('store:changed', { reason: 'asset' });
     }
     const picked = authFromAnswer(answer);
@@ -646,9 +693,16 @@ if (!gotLock) {
   app.quit();
   return;
 }
-app.on('second-instance', () => {
-  showMainWindow();
+app.on('second-instance', (_event, argv, workingDirectory) => {
+  receiveExternalSsh(argv.slice(process.defaultApp ? 2 : 1), workingDirectory);
+  if (app.isReady()) showMainWindow();
 });
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  receiveExternalSsh([url]);
+  if (app.isReady()) showMainWindow();
+});
+receiveExternalSsh(process.argv.slice(process.defaultApp ? 2 : 1));
 
 function send(channel, payload) {
   // Broadcast to all windows so SFTP child windows receive progress events. During teardown the
@@ -731,6 +785,14 @@ const overBar = (w, point) => {
   return !!rect && point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height;
 };
 
+function canQueryGlobalCursor() {
+  if (process.platform !== 'linux') return true;
+  const platform = app.commandLine.getSwitchValue('ozone-platform');
+  if (platform === 'x11') return true;
+  return platform !== 'wayland' && process.env.XDG_SESSION_TYPE !== 'wayland'
+    && (process.env.XDG_SESSION_TYPE === 'x11' || !process.env.WAYLAND_DISPLAY);
+}
+
 function pollDockTarget() {
   if (!dockRaise) return;
   const source = dockRaise.source;
@@ -753,14 +815,15 @@ function raiseDockTargets(source) {
     clearInterval(dockRaise.timer);
     clearTimeout(dockRaise.abortTimer);
   }
+  const useCursor = canQueryGlobalCursor();
   dockRaise = {
     source, forward: null, focusBack: BrowserWindow.getFocusedWindow(),
-    timer: setInterval(pollDockTarget, DOCK_POLL_MS), abortTimer: null,
+    timer: useCursor ? setInterval(pollDockTarget, DOCK_POLL_MS) : null, abortTimer: null,
   };
   for (const w of hostWindows()) {
     if (!w.webContents.isDestroyed()) w.webContents.send('session:dock-start');
   }
-  pollDockTarget();
+  if (useCursor) pollDockTarget();
 }
 
 function scheduleDockAbort(source) {
@@ -801,7 +864,7 @@ function restoreDockTargets(keepTop) {
     return;
   }
   if (!held) return;
-  if (held.source && !held.source.isDestroyed()) held.source.moveTop();
+  if (held.timer && !held.source.isDestroyed()) held.source.moveTop();
   // 抬层不能把键盘从正在拖的窗口抢走。
   const back = held.focusBack;
   if (back && !back.isDestroyed() && !back.isFocused()) back.focus();
@@ -821,6 +884,7 @@ function groupSnapshot(group) {
 
 function sendGroup(group) {
   if (!group || group.window.isDestroyed()) return;
+  if (group.tabIds.length) group.temporary = group.tabIds.every((id) => detachedTabs.get(id)?.temporary === true);
   group.window.webContents.send('session:group', groupSnapshot(group));
 }
 
@@ -1031,7 +1095,10 @@ function createWindow() {
   win.on('closed', resetAuthCache);
   win.webContents.on('render-process-gone', resetAuthCache);
   win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) resetAuthCache();
+    if (isMainFrame && !isInPlace) {
+      resetAuthCache();
+      externalSsh.requeueHost((id) => !!groupOf(id));
+    }
   });
 
   if (isDev) {
@@ -1043,29 +1110,21 @@ function createWindow() {
   }
 }
 
-/**
- * Explorer's CF_HDROP never reaches Electron — Chromium only surfaces formats it knows, so
- * readBuffer('CF_HDROP') is empty and FileNameW carries one item. Ask the shell for the list.
- */
-function readWinClipboardFiles() {
-  const cmd = '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;(Get-Clipboard -Format FileDropList).FullName';
-  return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-Command', cmd], { timeout: 4000, windowsHide: true }, (err, stdout) => {
-      if (err) {
-        logger.warn('sftp', 'clipboard file list failed', { code: err.code, message: err.message });
-        return resolve([]);
-      }
-      resolve(String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
-    });
-  });
-}
-
 /** 文件编辑器必须是可执行程序：Windows 只认扩展名（X_OK 在那边等于写权限判定），类 Unix 认 X_OK 且必须是普通文件。 */
 function isProgramPath(p) {
   if (process.platform === 'win32') return /\.(exe|com)$/i.test(p) && fs.existsSync(p);
   try {
-    fs.accessSync(p, fs.constants.X_OK);
-    return fs.statSync(p).isFile();
+    let executable = p;
+    if (process.platform === 'darwin' && path.isAbsolute(p) && /\.app$/i.test(p)) {
+      const plist = path.join(p, 'Contents', 'Info.plist');
+      const name = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', plist], {
+        encoding: 'utf8', timeout: 2000,
+      }).trimEnd();
+      if (!name || name === '.' || name === '..' || path.basename(name) !== name) return false;
+      executable = path.join(p, 'Contents', 'MacOS', name);
+    }
+    fs.accessSync(executable, fs.constants.X_OK);
+    return fs.statSync(executable).isFile();
   } catch (_) {
     return false;
   }
@@ -1291,9 +1350,10 @@ function getMainWindow() {
  * 内已有的窗口/外观/会话编排函数。模块自身需要的第三方与工具模块直接 require，不经 ctx。
  */
 async function recordRecent(asset, id, port) {
+  if (asset.temporary) return;
   try {
-    await store.pushRecent(asset, { id, port });
-    send('store:changed', { reason: 'recent' });
+    const recent = await store.pushRecent(asset, { id, port });
+    if (recent) sendToHost('store:changed', { reason: 'recent', recent });
   } catch (error) {
     logger.warn(id, 'recent connection could not be saved', {
       assetId: asset.id, port, code: error.code,
@@ -1306,6 +1366,9 @@ function registerIpc() {
     handle,
     unwrap,
     logger,
+    externalSsh,
+    externalSshLog,
+    takeExternalSsh,
     getMainWindow,
     liveState,
     ownSsh,
@@ -1337,6 +1400,7 @@ function registerIpc() {
     sessionHostWindow,
     tabbarScreenRect,
     pollDockTarget,
+    canQueryGlobalCursor,
     raiseDockTargets,
     scheduleDockAbort,
     raiseWindow,
@@ -1364,7 +1428,6 @@ function registerIpc() {
     isProgramPath,
     isPrivateKeyFileText,
     isInternalUrl,
-    readWinClipboardFiles,
     clampedLogTotalMb,
     clampedZoom,
     resolveAdvanced,
@@ -1455,7 +1518,7 @@ app.whenReady().then(async () => {
   logStore = new LogStore({
     dir: store.logsDir(),
     totalBytes: clampedLogTotalMb(store.getSettings().logTotalMb) * MB,
-    onNew: (entry) => send('log:new', entry),
+    onNew: (entries) => sendToHost('log:new', entries),
   });
   sessions = new SessionManager({ store, send, log: logger, recordRecent });
   sshSessions = new SshSessionManager({
@@ -1472,7 +1535,7 @@ app.whenReady().then(async () => {
     send: sendToOwner,
   });
   sshMonitor = new SshMonitorManager({ ssh: sshSessions, send: sendToOwner, log: logger });
-  homeMonitor = new HomeAssetMonitor({ send, log: logger, verifyHostKey: homeHostKeyVerifier() });
+  homeMonitor = new HomeAssetMonitor({ send: sendToHost, log: logger, verifyHostKey: homeHostKeyVerifier() });
   aiSessionsStore = new AiSessionStore({ store, log: logger });
   aiAssistant = new AiManager({
     ssh: sshSessions,
@@ -1488,7 +1551,10 @@ app.whenReady().then(async () => {
   vncSessions = new VncSessionManager({ send, log: logger });
   rdpSessions = new RdpSessionManager({ send, log: logger });
   // 传输与连接状态事件只有 SFTP 面板消费，按面板窗口定向发送，不再广播给每个宿主窗口
-  sftpManager = new SftpManager({ send: sendToPanel, store, log: logger });
+  sftpManager = new SftpWorkerClient({
+    send: sendToPanel, store, log: logger,
+    onClose: (connId) => editManager.closeConn(connId),
+  });
   editManager = new EditManager({ store, log: logger, sftp: sftpManager });
   registerIpc();
   // 更新模块需要广播通道与日志门面；下载进度统一从 update:event 发出
@@ -1541,14 +1607,12 @@ function quitCleanup() {
   if (sshMonitor) sshMonitor.destroyAll();
   if (homeMonitor) homeMonitor.destroyAll();
   if (aiAssistant) aiAssistant.destroyAll();
-  if (editManager) {
-    editManager.destroyAll();
-    editManager.purge();
-  }
+  if (editManager) editManager.destroyAll();
   for (const tests of sshTests.values()) for (const connection of tests) connection.close();
   sshTests.clear();
   sshPrompts.destroyAll();
   authRequests.destroyAll();
+  externalSsh.clear();
   destroyTray();
 }
 
@@ -1579,8 +1643,9 @@ app.on('before-quit', (e) => {
         })
       : Promise.resolve(),
   ]);
-  Promise.race([draining, new Promise((r) => setTimeout(r, 2500))]).then(() => {
+  Promise.race([draining, new Promise((r) => setTimeout(r, 2500))]).then(async () => {
     quitCleanup();
+    if (logStore) await Promise.race([logStore.flush(), new Promise((r) => setTimeout(r, 500))]);
     quitState = 'done';
     app.quit();
   });

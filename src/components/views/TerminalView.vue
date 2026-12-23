@@ -18,7 +18,7 @@
           <svg-icon :name="isFullscreen ? 'fullscreen-out' : 'fullscreen-in'" />
         </button>
       </el-tooltip>
-      <el-tooltip v-if="methodId === 'ssh'" :content="$t('sftp.openTip')" placement="top">
+      <el-tooltip v-if="methodId === 'ssh' && !temporary" :content="$t('sftp.openTip')" placement="top">
         <button
           type="button"
           class="gear-icon-btn"
@@ -52,7 +52,7 @@
     <div class="ssh-body">
       <div class="ssh-term-main">
         <button
-          v-if="solePanel && methodId === 'ssh'"
+          v-if="solePanel && methodId === 'ssh' && !temporary"
           type="button"
           class="monitor-toggle"
           :class="{ active: monitorOpen }"
@@ -123,6 +123,7 @@
           <div v-show="aiOpen" class="ssh-side-pane" :style="aiPaneStyle">
             <ai-assistant-panel
               v-if="aiEver"
+              :key="aiLibraryRevision"
               ref="aiPanel"
               :session-id="liveSessionId || ''"
               :tab-id="sessionId"
@@ -163,14 +164,14 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
-import { api, unwrap, refresh, findAsset, store, takeSessionHandover, connectionErrorMessage } from '../../store';
-import { t } from '../../i18n';
-import { sshThemeToXterm, resolveTerminalTheme, ADVANCED_DEFAULTS } from '../../constants';
-import { hexToRgba, UI_OPACITY_MIN } from '../../lib/appearance';
-import CtxMenu from '../common/CtxMenu.vue';
-import AiSelectionPopover from '../common/AiSelectionPopover.vue';
-import createFullscreenMixin from '../session/fullscreen';
-import { setContentTarget, clearContentTarget } from '../../lib/shortcuts';
+import { api, unwrap, refresh, findAsset, store, takeSessionHandover, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { sshThemeToXterm, resolveTerminalTheme, ADVANCED_DEFAULTS } from '@/src/constants';
+import { hexToRgba, UI_OPACITY_MIN } from '@/src/lib/appearance';
+import CtxMenu from '@/src/components/common/CtxMenu.vue';
+import AiSelectionPopover from '@/src/components/common/AiSelectionPopover.vue';
+import createFullscreenMixin from '@/src/components/session/fullscreen';
+import { setContentTarget, clearContentTarget } from '@/src/lib/shortcuts';
 
 const FIT_DEBOUNCE_MS = 120;
 const REMOTE_RESIZE_DEBOUNCE_MS = 220;
@@ -183,8 +184,8 @@ export default {
   components: {
     CtxMenu,
     AiSelectionPopover,
-    SshMonitorPanel: defineAsyncComponent(() => import('../panels/SshMonitorPanel.vue')),
-    AiAssistantPanel: defineAsyncComponent(() => import('../panels/AiAssistantPanel.vue')),
+    SshMonitorPanel: defineAsyncComponent(() => import('@/src/components/panels/SshMonitorPanel.vue')),
+    AiAssistantPanel: defineAsyncComponent(() => import('@/src/components/panels/AiAssistantPanel.vue')),
   },
   mixins: [createFullscreenMixin({
     fallbackClass: 'is-terminal-fullscreen',
@@ -193,6 +194,7 @@ export default {
   props: {
     sessionId: { type: String, required: true },
     assetId: { type: String, required: true },
+    temporary: { type: Boolean, default: false },
     methodId: { type: String, default: 'ssh' },
     /** Set when this instance should re-host an already open session instead of connecting. */
     attachSessionId: { type: String, default: '' },
@@ -240,6 +242,9 @@ export default {
     };
   },
   computed: {
+    aiLibraryRevision() {
+      return store.aiLibraryRevision;
+    },
     /** 页签独占整个面板（布局是单一区域、未分屏）才展示按钮栏/状态与监控、AI；分屏阵列里隐藏为纯终端。 */
     solePanel() {
       const layout = store.layout;
@@ -247,7 +252,7 @@ export default {
     },
     /** 「启用助手」开关已取消：助手恒可用，旧配置里存过 enabled:false 的也按开启处理。 */
     aiEnabled() {
-      return true;
+      return !this.temporary;
     },
     /** 全局终端配色：设置保存或其它窗口广播回来后，靠它触发终端重贴主题 */
     terminalTheme() {
@@ -260,6 +265,7 @@ export default {
     },
     /** 右键菜单里的 AI 项只在配置了模型服务时出现。 */
     aiConfigured() {
+      if (this.temporary) return false;
       const ai = (store.snapshot.settings || {}).ai;
       if (!ai || !Array.isArray(ai.services)) return false;
       return ai.services.some((s) => s && Array.isArray(s.models) && s.models.length > 0);
@@ -373,6 +379,8 @@ export default {
     this._connectVersion = 0;
     this._monitorGen = 0;
     this._monitorUiPromise = null;
+    this._monitorUiRestored = false;
+    this._monitorIntervalRevision = 0;
     this._handedOff = false;
     this._aiUnreadTimer = null;
     this._inputSubscriptions = [];
@@ -715,6 +723,7 @@ export default {
       else if (item.action === 'clear') this.clearScreen();
       else if (item.action === 'find') this.openFind();
       else if (item.action === 'aiTranslate' || item.action === 'aiExplain') {
+        if (this.temporary) return;
         const text = this._ctxSel || '';
         if (!text.trim()) return;
         const point = this._ctxPoint || { x: 0, y: 0 };
@@ -891,6 +900,11 @@ export default {
       }
     },
     async pasteFromClipboard() {
+      const { term, liveSessionId } = this;
+      const version = this._connectVersion;
+      const current = () => !this._disposed && this.term === term
+        && this.liveSessionId === liveSessionId && this._connectVersion === version;
+      if (!term || !liveSessionId) return;
       let text = '';
       try {
         if (api.clipboardReadText) {
@@ -901,6 +915,7 @@ export default {
       } catch (_) {
         text = '';
       }
+      if (!current()) return;
       if (!text) {
         try {
           if (navigator.clipboard && navigator.clipboard.readText) {
@@ -910,12 +925,11 @@ export default {
           text = '';
         }
       }
+      if (!current()) return;
       if (!text) {
         this.$message.warning(this.$t('clipboard.empty'));
         return;
       }
-      const term = this.term;
-      if (!term) return;
       // Prefer term.paste (handles \n → CR for shell)
       try {
         if (typeof term.paste === 'function') {
@@ -1236,11 +1250,15 @@ export default {
           return;
         }
         if (awaitingReplay) return;
-        const chunk = this.chunkToWrite(payload);
+        const ack = Number.isSafeInteger(payload?.ack) ? payload.ack : null;
+        const chunk = this.chunkToWrite(ack === null ? payload : payload.text);
         if (chunk == null) return;
         // 没在显示的终端才需要分辨「有没有新内容」：写之前记一份指纹，解析完再比
-        const mark = this.isWatched() ? null : this.activityMark();
-        if (mark) this.term.write(chunk, () => this.commitActivity(mark));
+        const mark = this.isWatched() || store.tabs.find((tab) => tab.id === this.sessionId)?.activity ? null : this.activityMark();
+        if (mark || ack !== null) this.term.write(chunk, () => {
+          if (mark) this.commitActivity(mark);
+          if (ack !== null && isCurrent()) api.sshAcknowledgeOutput(sid, ack).catch(() => {});
+        });
         else this.term.write(chunk);
       });
       this.offState = api.onSshState((ev) => {
@@ -1286,8 +1304,15 @@ export default {
         this.doFit();
         const cols = (this.term && this.term.cols) || 120;
         const rows = (this.term && this.term.rows) || 32;
-        unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows, replayId }));
+        const rehosted = unwrap(await api.sshAttach({ tabId: this.sessionId, sessionId: sid, cols, rows, replayId }));
         if (!isCurrent()) return;
+        if (rehosted.ai && !this.temporary) {
+          this.aiEver = true;
+          if (rehosted.ai.pending) {
+            this.aiOpen = true;
+            this.scheduleFit();
+          }
+        }
         this._sentCols = cols;
         this._sentRows = rows;
         // 换宿主不换 runner：它的 client 还是同一个，广播目标 ownerId 已随 ssh:attach 转移
@@ -1295,7 +1320,7 @@ export default {
         if (!isCurrent()) return;
         // The previous host may have left a monitor runner polling for its now-dead window.
         if (!this.monitorOpen) this.stopMonitor();
-        refresh().catch(() => {});
+        if (!this.temporary) refresh().catch(() => {});
         if (this.active && this.term) this.term.focus();
       } catch (e) {
         if (!isCurrent()) return;
@@ -1375,7 +1400,7 @@ export default {
         this._sentRows = rows;
         this.status = 'ready';
         this.statusDetail = '';
-        refresh().catch(() => {});
+        if (!this.temporary) refresh().catch(() => {});
         this.scheduleRemoteResize();
         // 视图实例被「刷新」重建时同样要复原面板：偏好按 tabId 存在主进程，不该因为换实例而丢失
         this.applyMonitorUi();
@@ -1411,13 +1436,17 @@ export default {
      * 复原它才不用用户每次重开面板、重付一次探测与采集启动的代价。
      */
     async applyMonitorUi() {
+      if (this.temporary) return;
+      if (this._monitorUiRestored) return;
       if (!this._monitorUiPromise) {
         this._monitorUiPromise = api.monitorUiGet
           ? api.monitorUiGet(this.sessionId).catch(() => null)
           : Promise.resolve(null);
       }
       const ui = await this._monitorUiPromise;
-      if (this._disposed || !ui || !ui.open) return;
+      if (this._disposed || this._monitorUiRestored) return;
+      this._monitorUiRestored = true;
+      if (!ui || !ui.open) return;
       if (ui.intervalSec) this.monitorIntervalSec = ui.intervalSec;
       if (ui.width) this.monitorWidth = ui.width;
       this.monitorOpen = true;
@@ -1427,6 +1456,7 @@ export default {
     },
 
     persistMonitorUi() {
+      this._monitorUiRestored = true;
       if (!api.monitorUiSet) return;
       const payload = { open: this.monitorOpen, intervalSec: this.monitorIntervalSec, width: Math.round(this.monitorWidth) };
       try {
@@ -1436,6 +1466,7 @@ export default {
     },
 
     toggleMonitor() {
+      if (this.temporary) return;
       if (this.monitorOpen) {
         this.closeMonitor();
         return;
@@ -1449,12 +1480,14 @@ export default {
     },
 
     closeMonitor() {
+      this._monitorGen += 1;
       this.monitorOpen = false;
       this.stopMonitor();
       this.persistMonitorUi();
     },
 
     toggleAi() {
+      if (this.temporary) return;
       this.aiOpen = !this.aiOpen;
       // 面板一旦创建就常驻：回合在主进程里继续跑，收起只藏起来，重开时接上同一份历史
       this.aiEver = true;
@@ -1471,12 +1504,13 @@ export default {
     /** 审批/反问到达但面板收着：先亮角标，片刻后自动展开，让用户看见「有事发生」再看到问题。 */
     onAiNeedInput() {
       if (this.aiOpen) return;
+      const sid = this.liveSessionId;
       this.aiUnread += 1;
       if (this._aiUnreadTimer) return;
       this._aiUnreadTimer = setTimeout(() => {
         this._aiUnreadTimer = null;
         this.aiUnread = 0;
-        if (this._disposed || this.aiOpen) return;
+        if (this._disposed || this.aiOpen || this.liveSessionId !== sid) return;
         this.aiOpen = true;
         this.aiEver = true;
         this.scheduleFit();
@@ -1527,14 +1561,13 @@ export default {
     async onMonitorInterval(sec) {
       const value = Number(sec);
       if (!Number.isInteger(value) || value < 1 || value > 60) return;
+      this._monitorIntervalRevision += 1;
       this.monitorIntervalSec = value;
       this.persistMonitorUi();
       const sid = this.liveSessionId;
       if (!sid || this.status !== 'ready' || !this.monitorOpen || !api.monitorStart) return;
       try {
-        const r = unwrap(await api.monitorStart(sid, value));
-        if (this._disposed || this.liveSessionId !== sid) return;
-        if (r && r.intervalSec) this.monitorIntervalSec = r.intervalSec;
+        unwrap(await api.monitorStart(sid, value));
       } catch (_) {
         /* the running monitor keeps its old cadence */
       }
@@ -1562,6 +1595,7 @@ export default {
         return;
       }
       const gen = ++this._monitorGen;
+      const intervalRevision = this._monitorIntervalRevision;
       this.monitorState = 'probing';
       if (this.$refs.monitorPanel) this.$refs.monitorPanel.resetHistory();
       try {
@@ -1572,7 +1606,7 @@ export default {
           this.monitorState = r && r.reason === 'not-ready' ? 'offline' : 'unsupported';
           return;
         }
-        if (r.intervalSec) this.monitorIntervalSec = r.intervalSec;
+        if (r.intervalSec && intervalRevision === this._monitorIntervalRevision) this.monitorIntervalSec = r.intervalSec;
         this.monitorMeta = r.meta || null;
         this.monitorSnapshot = r.snapshot || null;
         this.monitorState = r.snapshot ? 'live' : 'probing';
@@ -1639,6 +1673,7 @@ export default {
     },
 
     async openSftp() {
+      if (this.temporary) return;
       if (!api.sftpOpenWindow) {
         this.$message.error(t('msg.needElectron'));
         return;
@@ -1663,6 +1698,9 @@ export default {
       // 监控要先停：sid 置空后 status 监听与 beforeUnmount 都拿不到会话，runner 只能空转到下一轮
       if (this.monitorOpen) this.stopMonitor();
       this.liveSessionId = null;
+      clearTimeout(this._aiUnreadTimer);
+      this._aiUnreadTimer = null;
+      this.aiUnread = 0;
       // 重连后旧目录已无意义，交给下次 OSC 7 或主进程探测重新确定
       this.oscCwd = '';
       if (this.offData) {

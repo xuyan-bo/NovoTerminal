@@ -1,280 +1,399 @@
-/**
- * OpenAI 标准接口的流式客户端。只负责「一次请求 + 把 tool_calls 的分片拼回来」，
- * 不做任何业务判断——回合循环与审批在 aiManager。
- *
- * 错误一律抛成带 code 的 Error，消息保持英文技术描述供日志使用；
- * 面向用户的文案由渲染端按 code 翻译，避免主进程硬编码中文。
- */
-
-const { OpenAI } = require('openai');
-const { appFetch } = require('../proxy');
+const { appFetch } = require('@/electron/proxy');
+const { normalizeApiType, modelForPi } = require('@/electron/ai/aiSettings');
 
 const REQUEST_TIMEOUT_MS = 90000;
 const TEST_TIMEOUT_MS = 12000;
-const MAX_TEXT_CHUNK = 4096;
-const MAX_REASON_CHUNK = 4096;
-/** 兼容阶梯的级数：原样 / 去掉可选字段 / 再换掉 max_tokens */
-const COMPAT_STEPS = 3;
+const REDIRECT_ERROR = 'AI endpoint redirected outside its configured origin';
+const providerModules = {
+  'openai-completions': () => import('@earendil-works/pi-ai/api/openai-completions'),
+  'anthropic-messages': () => import('@earendil-works/pi-ai/api/anthropic-messages'),
+};
 
 function aiError(code, message, status) {
   return Object.assign(new Error(message), { code, status });
 }
 
-function clientFor(baseUrl, apiKey) {
-  return new OpenAI({
-    apiKey,
-    baseURL: baseUrl,
-    maxRetries: 0,
-    timeout: REQUEST_TIMEOUT_MS,
-    // SDK 默认用全局 fetch（Node 内置 undici），不认 Chromium 的代理设置；
-    // 换成 defaultSession 的 fetch 后，AI 请求才和更新、联网搜索走同一条出口
-    fetch: appFetch,
-  });
-}
-
-/** 兼容阶梯：0 原样，1 去掉缓存键与 usage 选项，2 再把 max_tokens 换成新字段名 */
-function degrade(body, step) {
-  if (step === 0) return body;
-  delete body.prompt_cache_key;
-  delete body.stream_options;
-  if (step >= 2 && body.max_tokens != null) {
-    body.max_completion_tokens = body.max_tokens;
-    delete body.max_tokens;
-  }
-  return body;
-}
-
-/** 多模态请求被拒通常带 400/415/422 与 image/vision 字样的错误体，单独归类才能给出可操作的提示。 */
-function isVisionError(status, message) {
-  if (status !== 400 && status !== 415 && status !== 422) return false;
-  return /image|vision|multimodal|image_url|media type|图片|视觉|多模态/i.test(message);
-}
-
-/** SDK 的异常类型不带我们自己的 code，这里按状态码归一，401/404/429 是最常见的三类。 */
-function toAiError(error) {
-  // openai v4 的取消异常 name 就是 'Error'，只按 name 判会把「停止」报成请求失败
-  if (error && (error instanceof OpenAI.APIUserAbortError || error.name === 'AbortError')) {
-    return aiError('AI_CANCELED', 'request aborted');
-  }
-  const status = Number(error && error.status);
-  const message = String((error && error.message) || error || 'unknown error').slice(0, 300);
+function requestError(error, status, signal, hasImages = false) {
+  if (signal?.aborted || error?.name === 'AbortError') return aiError('AI_CANCELED', 'request aborted');
+  const message = String(error?.message || error || 'unknown error').slice(0, 300);
+  if (message.includes(REDIRECT_ERROR)) return aiError('AI_REDIRECT', REDIRECT_ERROR);
   if (status === 401 || status === 403) return aiError('AI_AUTH', message, status);
-  if (isVisionError(status, message)) return aiError('AI_VISION', message, status);
-  if (status === 404 || status === 400 || status === 422) return aiError('AI_MODEL', message, status);
+  if (hasImages && [400, 415, 422].includes(status) && /image|vision|multimodal|media type/i.test(message)) {
+    return aiError('AI_VISION', message, status);
+  }
+  if ([400, 404, 422].includes(status)) return aiError('AI_MODEL', message, status);
   if (status === 429) return aiError('AI_RATE', message, status);
   if (status >= 500) return aiError('AI_SERVER', message, status);
-  if (error && error.name === 'APIConnectionTimeoutError') return aiError('AI_TIMEOUT', message);
-  if (error && error.name === 'APIConnectionError') return aiError('AI_NETWORK', message);
+  if (/timed? ?out|timeout/i.test(message)) return aiError('AI_TIMEOUT', message);
+  if (/connection|fetch failed|network/i.test(message)) return aiError('AI_NETWORK', message);
   return aiError('AI_REQUEST', message, status || undefined);
 }
 
-function textOf(delta) {
-  const content = delta && delta.content;
-  if (typeof content === 'string') return content;
-  // 少数兼容网关把 content 发成 [{type:'text',text}] 数组
-  if (Array.isArray(content)) {
-    return content.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('');
+async function fetchModelEndpoint(input, init) {
+  let url = new URL(input instanceof Request ? input.url : input);
+  for (let step = 0; ; step += 1) {
+    const response = await appFetch(input, { ...init, redirect: 'manual' });
+    const location = response.headers.get('location');
+    if (!location || ![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const target = new URL(location, url);
+    await response.body?.cancel();
+    if (target.origin !== url.origin || target.username || target.password) throw new Error(REDIRECT_ERROR);
+    if (step >= 20) throw new Error('Too many AI endpoint redirects');
+    const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+    if ((response.status === 303 && method !== 'GET' && method !== 'HEAD')
+      || ([301, 302].includes(response.status) && method === 'POST')) {
+      const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+      for (const header of ['content-encoding', 'content-language', 'content-length', 'content-location', 'content-type']) headers.delete(header);
+      init = { ...init, method: 'GET', headers, body: undefined };
+    }
+    url = target;
+    input = target.toString();
   }
-  return '';
 }
 
-/** 思考增量：DeepSeek-R1 用 reasoning_content，o1 类网关用 reasoning，两者都归到同一条流里。 */
-function reasonOf(delta) {
-  const raw = (delta && (delta.reasoning_content || delta.reasoning)) || '';
-  if (typeof raw === 'string') return raw;
-  if (Array.isArray(raw)) return raw.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).join('');
-  if (raw && typeof raw.text === 'string') return raw.text;
-  return '';
+function textBlock(text) {
+  return { type: 'text', text: String(text ?? '') };
 }
 
-/**
- * 发一轮对话并流式回调文本增量，返回聚合后的完整文本与工具调用列表。
- * tool_calls 在流里是按 index 分片到达的（arguments 是 JSON 字符串碎片），必须自己累加。
- * 第一条分片到达就用 onCall 报出工具名：参数要整轮跑完才有 tool 事件，这段静默面板得先知道。
- */
-async function streamChat(opts) {
-  const { baseUrl, apiKey, model, messages, tools, maxTokens, temperature, signal, cacheKey, onText, onReason, onCall, log, extraBody } = opts;
-  const body = () => {
-    const b = {
-      // 用户自填的思考参数先展开：核心字段后写，防止参数名撞上 model/messages 把请求改坏
-      ...extraBody,
-      model,
-      messages,
-      temperature,
-      max_tokens: maxTokens,
-      stream: true,
-      // 不声明就要不到流式末帧的 usage，用量行会一直是空
-      stream_options: { include_usage: true },
-    };
-    // 同一会话用同一个缓存键，长会话能命中供应商的前缀缓存；长度按官方上限截断
-    if (cacheKey) b.prompt_cache_key = String(cacheKey).slice(0, 64);
-    if (Array.isArray(tools) && tools.length) b.tools = tools;
-    return b;
-  };
-  const client = clientFor(baseUrl, apiKey);
-  let stream;
-  let failure = null;
-  // 第三方兼容网关遇到不认识的字段常常直接 400（vLLM 0.4 之前的 stream_options 就是典型），
-  // 逐级剥到最小可用请求；每级只试一次，最多三个请求，不会把失败放大成重试风暴。
-  for (let step = 0; step < COMPAT_STEPS; step += 1) {
-    try {
-      stream = await client.chat.completions.create(degrade(body(), step), { signal });
-      if (step > 0) log && log.warn('ai', 'ai request accepted after dropping optional fields', { model, step });
-      failure = null;
-      break;
-    } catch (error) {
-      failure = error;
-      const status = Number(error && error.status);
-      if ((status !== 400 && status !== 422) || step === COMPAT_STEPS - 1) break;
-      log && log.warn('ai', 'ai request rejected, retrying with fewer optional fields', { model, status, step });
+function deltaText(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map((part) => deltaText(part)).join('');
+  return typeof value?.text === 'string' ? value.text : '';
+}
+
+function normalizeOpenAiDelta(delta) {
+  if (!delta) return false;
+  let changed = false;
+  for (const field of ['content', 'reasoning_content', 'reasoning']) {
+    if (delta[field] && typeof delta[field] === 'object') {
+      delta[field] = deltaText(delta[field]);
+      changed = true;
     }
   }
-  if (failure) throw toAiError(failure);
-  const calls = new Map();
-  let text = '';
-  let finishReason = '';
-  let usage = null;
-  let firstCallKey = null;
-  let firstCallName = '';
-  try {
-    for await (const part of stream) {
-      if (signal && signal.aborted) break;
-      if (part.usage) usage = part.usage;
-      const choice = part.choices && part.choices[0];
-      if (!choice) continue;
-      if (choice.finish_reason) finishReason = choice.finish_reason;
-      const delta = choice.delta || {};
-      const piece = textOf(delta);
-      if (piece) {
-        text += piece;
-        if (onText) onText(piece.slice(0, MAX_TEXT_CHUNK));
+  return changed;
+}
+
+function normalizeOpenAiStream(response) {
+  if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
+  const encoder = new TextEncoder();
+  const indexes = new Map();
+  const idsByIndex = new Map();
+  const usedIndexes = new Set();
+  let pending = '';
+  const transformLine = (line) => {
+    if (!line.startsWith('data:') || line.slice(5).trim() === '[DONE]') return line;
+    let event;
+    try { event = JSON.parse(line.slice(5)); } catch { return line; }
+    const delta = event?.choices?.[0]?.delta;
+    let changed = normalizeOpenAiDelta(delta);
+    for (const call of delta?.tool_calls || []) {
+      if (call.index == null) {
+        let index = call.id ? indexes.get(call.id) : (usedIndexes.size === 1 ? usedIndexes.values().next().value : undefined);
+        if (index === undefined && call.id && call.function?.name) {
+          index = 0;
+          while (usedIndexes.has(index)) index += 1;
+        }
+        if (index !== undefined) {
+          call.index = index;
+          changed = true;
+        }
+        if (index === undefined && !call.id && call.function?.arguments && usedIndexes.size > 1) {
+          throw new Error('Cannot associate tool arguments with an OpenAI stream call');
+        }
       }
-      const thought = reasonOf(delta);
-      if (thought && onReason) onReason(thought.slice(0, MAX_REASON_CHUNK));
-      for (const tc of delta.tool_calls || []) {
-        let key = tc.index;
-        if (key == null) {
-          const byId = tc.id && [...calls].find(([, call]) => call.id === tc.id);
-          if (byId) key = byId[0];
-          else if (tc.id || !calls.size) key = Symbol();
-          else if (calls.size === 1) key = calls.keys().next().value;
-          else {
-            for (const call of calls.values()) call.argumentError = 'ambiguous_fragment';
-            continue;
+      if (call.index != null) {
+        usedIndexes.add(call.index);
+        if (call.id) {
+          const existingIndex = indexes.get(call.id);
+          const existingId = idsByIndex.get(call.index);
+          if ((existingIndex !== undefined && existingIndex !== call.index) || (existingId && existingId !== call.id)) {
+            throw new Error('Conflicting tool call IDs or indexes in OpenAI stream');
           }
+          indexes.set(call.id, call.index);
+          idsByIndex.set(call.index, call.id);
         }
-        if (!calls.has(key)) calls.set(key, { id: '', name: '', args: '' });
-        const acc = calls.get(key);
-        if (tc.id) acc.id = tc.id;
-        if (tc.function && tc.function.name) acc.name += tc.function.name;
-        // 第一条 tool_call 的名字一到就报给面板，参数还要跑完整轮才成事件；
-        // 网关把名字也分片送时（首片空或半截），名字每长一截就重报一次，面板只是替换占位文案。
-        if (firstCallKey === null) firstCallKey = key;
-        if (key === firstCallKey && acc.name && acc.name !== firstCallName) {
-          firstCallName = acc.name;
-          if (onCall) onCall(acc.name);
-        }
-        if (tc.function && typeof tc.function.arguments === 'string') acc.args += tc.function.arguments;
       }
     }
-  } catch (error) {
-    throw toAiError(error);
-  }
-  const toolCalls = [...calls.values()].filter((c) => c.name).map((c) => ({
-    id: c.id || 'call-' + Math.random().toString(36).slice(2, 10),
-    name: c.name,
-    ...(c.argumentError ? { args: {}, argumentError: c.argumentError } : parseArgs(c.args)),
+    return changed ? 'data: ' + JSON.stringify(event) : line;
+  };
+  const body = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      pending += chunk;
+      const lines = pending.split('\n');
+      pending = lines.pop();
+      for (const line of lines) controller.enqueue(encoder.encode(transformLine(line) + '\n'));
+    },
+    flush(controller) {
+      if (pending) controller.enqueue(encoder.encode(transformLine(pending)));
+    },
   }));
-  return { text, toolCalls, finishReason, usage };
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
-function parseArgs(raw) {
-  const text = String(raw || '').trim();
-  if (!text) return { args: {}, argumentError: 'empty' };
-  try {
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? { args: parsed }
-      : { args: {}, argumentError: 'not_object' };
-  } catch (_) {
-    return { args: {}, argumentError: 'invalid_json' };
+async function fetchOpenAi(input, init, compatible = false) {
+  let response = await fetchModelEndpoint(input, init);
+  while (compatible && [400, 405, 415, 422, 501].includes(response.status) && !init.signal?.aborted) {
+    const message = await response.clone().text().catch(() => '');
+    if (!/unsupported|not support|not implemented|not allowed|unrecognized|unknown|use max_completion_tokens|only the default/i.test(message)) break;
+    const payload = JSON.parse(init.body);
+    if (payload.stream && /\bstream(?:ing)?\b/i.test(message)) {
+      payload.stream = false;
+      delete payload.stream_options;
+    } else if (payload.stream_options && /\bstream_options\b/i.test(message)) {
+      delete payload.stream_options;
+    } else if (payload.max_tokens != null && /\bmax_tokens\b/i.test(message)) {
+      payload.max_completion_tokens = payload.max_tokens;
+      delete payload.max_tokens;
+    } else if (payload.temperature != null && /\btemperature\b/i.test(message)) {
+      delete payload.temperature;
+    } else {
+      break;
+    }
+    await response.body?.cancel();
+    init = { ...init, body: JSON.stringify(payload) };
+    response = await fetchModelEndpoint(input, init);
   }
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
+    return normalizeOpenAiStream(response);
+  }
+  const body = await response.text();
+  let completion;
+  try { completion = JSON.parse(body); } catch { /* Leave malformed responses for the provider to report. */ }
+  const choice = completion?.choices?.[0];
+  if (!choice?.message || !choice.finish_reason) return new Response(body, response);
+  const delta = choice.message;
+  normalizeOpenAiDelta(delta);
+  if (Array.isArray(delta.tool_calls)) delta.tool_calls = delta.tool_calls.map((call, index) => ({ ...call, index }));
+  const chunk = { ...completion, choices: [{ ...choice, message: undefined, delta }] };
+  const headers = new Headers(response.headers);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  headers.set('content-type', 'text/event-stream');
+  return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n', { status: response.status, headers });
 }
 
-/**
- * 压缩历史用的单次补全：只要一段备忘文本，不要工具调用，也不流式。
- * 失败由调用方退回裁剪，所以这里保持「要么给出正文，要么抛出带 code 的错误」。
- */
-async function completeOnce(opts) {
-  const { baseUrl, apiKey, model, messages, maxTokens, temperature, signal } = opts;
-  const client = clientFor(baseUrl, apiKey);
-  const body = { model, messages, temperature: temperature ?? 0, max_tokens: maxTokens, stream: false };
-  for (;;) {
-    try {
-      const res = await client.chat.completions.create(body, { signal });
-      const choice = res?.choices?.[0];
-      return { text: textOf(choice?.message), finishReason: choice?.finish_reason || '', usage: res?.usage || null };
-    } catch (error) {
-      const status = Number(error?.status);
-      const message = String(error?.message || '');
-      if (signal?.aborted || (status !== 400 && status !== 422)) throw toAiError(error);
-      if (body.max_tokens != null && /\bmax_tokens\b/i.test(message) && /unsupported|unrecognized|not supported|unknown|use max_completion_tokens/i.test(message)) {
-        degrade(body, 2);
-      } else if (body.temperature != null && /\btemperature\b/i.test(message) && /unsupported|unrecognized|not supported|unknown|default/i.test(message)) {
-        delete body.temperature;
-      } else {
-        throw toAiError(error);
+function contextFor(opts, model) {
+  const system = [];
+  const messages = [];
+  const toolNames = new Map();
+  for (const entry of opts.messages || []) {
+    const timestamp = Date.now();
+    if (entry.role === 'system') {
+      system.push(entry.content);
+    } else if (entry.role === 'user') {
+      const content = Array.isArray(entry.content) ? entry.content.flatMap((part) => {
+        if (part.type === 'text') return [textBlock(part.text)];
+        const image = /^data:([^;,]+);base64,(.+)$/s.exec(part.image_url?.url || '');
+        return image ? [{ type: 'image', mimeType: image[1], data: image[2] }] : [];
+      }) : entry.content;
+      messages.push({ role: 'user', content, timestamp });
+    } else if (entry.role === 'assistant') {
+      const content = entry.content ? [textBlock(entry.content)] : [];
+      for (const call of entry.tool_calls || []) {
+        toolNames.set(call.id, call.function.name);
+        content.push({ type: 'toolCall', id: call.id, name: call.function.name, arguments: JSON.parse(call.function.arguments || '{}') });
       }
+      const native = entry.piResponse;
+      const replay = entry.tool_calls?.length && native && native.baseUrl === model.baseUrl && native.message.api === 'anthropic-messages'
+        && native.message.provider === model.provider && native.message.model === model.id
+        && native.message.content.some((part) => part.type === 'thinking');
+      if (replay) {
+        const calls = new Map(content.filter((part) => part.type === 'toolCall').map((part) => [part.id, part]));
+        const blocks = native.message.content.flatMap((part) => {
+          if (part.type !== 'toolCall') return [part];
+          const call = calls.get(part.id);
+          return call ? [call] : [];
+        });
+        messages.push({ ...native.message, content: blocks });
+      } else {
+        messages.push({
+          role: 'assistant', content, timestamp, api: model.api, provider: model.provider, model: model.id,
+          stopReason: content.some((part) => part.type === 'toolCall') ? 'toolUse' : 'stop',
+          ...(native?.message.usage ? { usage: native.message.usage } : {}),
+        });
+      }
+    } else if (entry.role === 'tool') {
+      const toolCallId = entry.tool_call_id;
+      messages.push({ role: 'toolResult', toolCallId, toolName: toolNames.get(toolCallId) || '', content: [textBlock(entry.content)], isError: entry.isError === true, timestamp });
     }
   }
+  const tools = opts.tools?.map(({ function: tool }) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }));
+  return { systemPrompt: opts.systemPrompt ?? system.join('\n\n'), messages: opts.piMessages ?? messages, tools };
 }
 
-/**
- * 设置页的「测试连接」：只验证地址与 Key 可用，不把模型清单带回去（清单由「添加模型」单独拉）。
- * 优先打 /models；网关不支持该端点时退化成一次 1 token 的补全，此时必须有模型名。
- * 模型行的「测试连接」传 requireModel：跳过 /models 捷径，直接用指定模型发一次真实补全，
- * /models 通了不代表列表里登记的那个模型名在该网关上真的可用。
- */
-async function testConnection(opts) {
-  const { baseUrl, apiKey, model, signal } = opts;
-  const requireModel = !!opts.requireModel && !!model;
-  const client = new OpenAI({ apiKey, baseURL: baseUrl, maxRetries: 0, timeout: TEST_TIMEOUT_MS });
+async function streamChat(opts) {
+  const api = normalizeApiType(opts.apiType);
+  const [{ isContextOverflow, normalizeContext }, { stream, streamSimple }] = await Promise.all([
+    import('@earendil-works/pi-ai'), providerModules[api](),
+  ]);
+  const model = modelForPi(opts, api);
+  const thinkingLevel = opts.thinkingLevel || 'default';
+  const explicit = thinkingLevel !== 'default';
+  if (explicit) {
+    const { getBuiltinModel } = await import('@earendil-works/pi-ai/providers/all');
+    const known = getBuiltinModel(api === 'anthropic-messages' ? 'anthropic' : 'openai', model.id);
+    if (known) {
+      model.reasoning = known.reasoning;
+      model.thinkingLevelMap = known.thinkingLevelMap;
+      if (known.api === api) model.compat = { ...known.compat, ...model.compat };
+    }
+  }
+  const startStream = explicit && model.reasoning ? streamSimple : stream;
+  const context = normalizeContext(contextFor(opts, model));
+  const hasImages = model.input.includes('image') && context.messages.some((message) =>
+    message.role === 'user' && Array.isArray(message.content) && message.content.some((part) => part.type === 'image'));
+  const timeoutMs = opts.timeoutMs || REQUEST_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
+  for (let step = 0; ; step += 1) {
+    let status;
+    let reportedCall = false;
+    const events = startStream(model, context, {
+      apiKey: opts.apiKey,
+      signal,
+      fetch: api === 'openai-completions' ? (input, init) => fetchOpenAi(input, init, opts.single) : fetchModelEndpoint,
+      timeoutMs,
+      maxRetries: 0,
+      maxTokens: opts.maxTokens,
+      temperature: opts.temperature,
+      ...(explicit && thinkingLevel !== 'off' ? { reasoning: thinkingLevel } : {}),
+      onResponse: (response) => { status = response.status; },
+      onPayload: (payload) => {
+        const body = { ...payload };
+        if (api === 'openai-completions') {
+          if (step === 0 && opts.cacheKey) body.prompt_cache_key = String(opts.cacheKey).slice(0, 64);
+          if (step > 0) delete body.stream_options;
+          if (step > 1 && body.max_tokens != null) {
+            body.max_completion_tokens = body.max_tokens;
+            delete body.max_tokens;
+          }
+        } else if (body.thinking?.type === 'enabled' || body.thinking?.type === 'adaptive') {
+          delete body.temperature;
+        }
+        return body;
+      },
+    });
+    for await (const event of events) {
+      if (event.type === 'text_delta') opts.onText?.(event.delta);
+      if (event.type === 'thinking_delta') opts.onReason?.(event.delta);
+      if (!reportedCall && event.type === 'toolcall_start') {
+        const name = event.partial.content[event.contentIndex]?.name;
+        if (name) {
+          reportedCall = true;
+          opts.onCall?.(name);
+        }
+      }
+    }
+    const result = await events.result();
+    if (result.stopReason === 'error' || result.stopReason === 'aborted') {
+      if (opts.signal?.aborted) throw aiError('AI_CANCELED', 'request aborted');
+      if (deadline.aborted) throw aiError('AI_TIMEOUT', 'model request timed out');
+      if (result.stopReason === 'aborted') throw aiError('AI_CANCELED', 'request aborted');
+      if (isContextOverflow(result)) throw aiError('AI_CONTEXT_LIMIT', result.errorMessage, status);
+      const error = requestError(result.errorMessage, status, opts.signal, hasImages);
+      if (error.code === 'AI_VISION') throw error;
+      if (api === 'openai-completions' && !opts.single && !opts.signal?.aborted && [400, 422].includes(status) && step < 2) {
+        opts.log?.warn('ai', 'ai request rejected, retrying with fewer optional fields', { model: model.id, status, step });
+        continue;
+      }
+      throw error;
+    }
+    const text = [];
+    const toolCalls = [];
+    for (const part of result.content) {
+      if (part.type === 'text') text.push(part.text);
+      if (part.type === 'toolCall' && part.name && part.id) {
+        const argumentError = part.argumentsError
+          ? (/object/i.test(part.argumentsError) && !/invalid json/i.test(part.argumentsError) ? 'not_object' : 'invalid_json')
+          : '';
+        toolCalls.push({ id: part.id, name: part.name, args: part.arguments, ...(argumentError ? { argumentError } : {}) });
+      }
+    }
+    const reply = {
+      text: text.join(''), toolCalls,
+      finishReason: result.rawStopReason === 'content_filter' ? 'content_filter'
+        : (result.stopReason === 'toolUse' ? 'tool_calls' : result.stopReason),
+      usage: result.usage ? {
+        prompt_tokens: result.usage.input + result.usage.cacheRead + result.usage.cacheWrite,
+        completion_tokens: result.usage.output,
+      } : null,
+    };
+    Object.defineProperty(reply, 'piResponse', { value: { baseUrl: model.baseUrl, message: result } });
+    return reply;
+  }
+}
+
+async function completeOnce(opts) {
+  const { text, finishReason, usage } = await streamChat({ ...opts, single: true });
+  return { text, finishReason, usage };
+}
+
+async function compactionStream(opts) {
+  const api = normalizeApiType(opts.apiType);
+  const { stream } = await providerModules[api]();
+  return (model, context, options) => stream(model, context, {
+    ...options,
+    apiKey: opts.apiKey,
+    fetch: api === 'openai-completions' ? (input, init) => fetchOpenAi(input, init, true) : fetchModelEndpoint,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    maxRetries: 0,
+  });
+}
+
+async function listModels(opts, firstPage = false) {
   const started = Date.now();
-  let probeError = null;
-  if (!requireModel) {
+  const anthropic = normalizeApiType(opts.apiType) === 'anthropic-messages';
+  const baseUrl = opts.baseUrl.replace(/\/+$/, '');
+  const endpoint = anthropic ? baseUrl.replace(/\/v1$/, '') + '/v1/models' : baseUrl + '/models';
+  const headers = anthropic
+    ? { 'x-api-key': opts.apiKey, 'anthropic-version': '2023-06-01' }
+    : { Authorization: 'Bearer ' + opts.apiKey };
+  const timeout = AbortSignal.timeout(TEST_TIMEOUT_MS);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  let status;
+  try {
+    const url = new URL(endpoint);
+    const seenCursors = new Set();
+    const models = new Set();
+    do {
+      const response = await fetchModelEndpoint(url.toString(), { headers, signal });
+      status = response.status;
+      const body = await response.json();
+      if (!response.ok) throw new Error(body?.error?.message || 'HTTP ' + status);
+      if (!Array.isArray(body?.data)) throw new Error('Missing model list in response');
+      for (const model of body.data) {
+        if (typeof model?.id === 'string' && model.id) models.add(model.id);
+      }
+      if (firstPage || !anthropic || !body.has_more) break;
+      const cursor = body.last_id;
+      if (typeof cursor !== 'string' || !cursor || seenCursors.has(cursor)) {
+        throw new Error('Invalid Anthropic model list cursor');
+      }
+      seenCursors.add(cursor);
+      url.searchParams.set('after_id', cursor);
+    } while (models.size < 200);
+    return { ms: Date.now() - started, models: [...models].slice(0, 200) };
+  } catch (error) {
+    throw requestError(error, status, opts.signal);
+  }
+}
+
+async function testConnection(opts) {
+  const started = Date.now();
+  if (!opts.requireModel) {
     try {
-      await client.models.list({ signal });
+      await listModels(opts, true);
       return { ok: true, ms: Date.now() - started, via: 'models' };
     } catch (error) {
-      const mapped = toAiError(error);
-      if (mapped.code === 'AI_AUTH' || mapped.code === 'AI_CANCELED') throw mapped;
-      probeError = mapped;
+      if (!opts.model || ['AI_AUTH', 'AI_CANCELED', 'AI_REDIRECT'].includes(error.code)) throw error;
     }
   }
-  if (!model) throw probeError;
-  try {
-    await client.chat.completions.create(
-      { model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 },
-      { signal }
-    );
-    return { ok: true, ms: Date.now() - started, via: 'completion' };
-  } catch (error) {
-    throw toAiError(error);
-  }
+  await completeOnce({ ...opts, timeoutMs: TEST_TIMEOUT_MS, maxTokens: 1, messages: [{ role: 'user', content: 'ping' }] });
+  return { ok: true, ms: Date.now() - started, via: 'completion' };
 }
 
-/** 「添加模型」用：拉 /models 的模型 id，最多 200 条。 */
-async function listModels(opts) {
-  const { baseUrl, apiKey, signal } = opts;
-  const client = new OpenAI({ apiKey, baseURL: baseUrl, maxRetries: 0, timeout: TEST_TIMEOUT_MS });
-  const started = Date.now();
-  try {
-    const list = await client.models.list({ signal });
-    const models = (list && list.data ? list.data : []).map((m) => m && m.id).filter(Boolean).slice(0, 200);
-    return { ms: Date.now() - started, models };
-  } catch (error) {
-    throw toAiError(error);
-  }
-}
-
-module.exports = { streamChat, completeOnce, testConnection, listModels };
+module.exports = { REQUEST_TIMEOUT_MS, streamChat, completeOnce, compactionStream, contextFor, testConnection, listModels };

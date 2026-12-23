@@ -5,10 +5,44 @@ const path = require('path');
 /** 附带数据目录名：与 AssetStore.dataDir()/logsDir() 同级约定保持一致 */
 const AI_DIR = 'ai-sessions';
 const LOG_DIR = 'logs';
+const ATTACHMENT_DIR = 'ai-uploads';
+const BACKGROUND_DIR = 'backgrounds';
+const SIDE_DIRS = [AI_DIR, ATTACHMENT_DIR, BACKGROUND_DIR, LOG_DIR];
 
-/** 递归列出文件（相对路径 + 字节数），目录本身不参与搬运统计 */
-async function listFiles(root, errors, rel = '') {
-  const out = [];
+function physicalPath(dir) {
+  const absolute = path.resolve(dir);
+  try {
+    return fs.realpathSync(absolute);
+  } catch (error) {
+    const parent = path.dirname(absolute);
+    if (error.code !== 'ENOENT' || parent === absolute) throw error;
+    return path.join(physicalPath(parent), path.basename(absolute));
+  }
+}
+
+function sameDataDirectory(a, b) {
+  return path.relative(physicalPath(a), physicalPath(b)) === '';
+}
+
+function containsPath(parent, candidate) {
+  const rel = path.relative(parent, candidate);
+  return !rel || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+function validateDataMove(fromDir, toDir) {
+  const from = physicalPath(fromDir);
+  const to = physicalPath(toDir);
+  if (path.relative(from, to) === '') return false;
+  if (SIDE_DIRS.some((dir) =>
+    containsPath(physicalPath(path.join(from, dir)), to) ||
+    containsPath(physicalPath(path.join(to, dir)), from))) {
+    throw Object.assign(new Error('The data directory overlaps a library side-data folder'), { code: 'STORE_PATH_OVERLAP' });
+  }
+  return true;
+}
+
+/** 递归列出文件的相对路径，目录本身不参与搬运统计。 */
+async function listFiles(root, errors, rel = '', out = []) {
   let entries;
   try {
     entries = await fsp.readdir(path.join(root, rel), { withFileTypes: true });
@@ -18,30 +52,68 @@ async function listFiles(root, errors, rel = '') {
   }
   for (const e of entries) {
     const next = rel ? path.join(rel, e.name) : e.name;
-    if (e.isDirectory()) out.push(...(await listFiles(root, errors, next)));
-    else if (e.isFile()) {
-      try {
-        out.push({ rel: next, size: (await fsp.stat(path.join(root, next))).size });
-      } catch (error) {
-        errors.push({ file: path.join(root, next), reason: error.message });
-      }
-    }
+    if (e.isDirectory()) await listFiles(root, errors, next, out);
+    else if (e.isFile()) out.push(next);
   }
   return out;
 }
 
-/** 复制并逐文件校验字节数；只有校验通过的才算搬成功 */
-async function copyVerified(src, dst) {
-  await fsp.mkdir(path.dirname(dst), { recursive: true });
-  await fsp.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
-  const [a, b] = await Promise.all([fsp.stat(src), fsp.stat(dst)]);
-  if (a.size !== b.size) {
-    try {
-      await fsp.rm(dst, { force: true });
-    } catch (_) {}
-    return false;
+function sameFile(a, b) {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
+    a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+async function publishCopy(staged, dst, times) {
+  try {
+    await fsp.link(staged, dst);
+    return;
+  } catch (error) {
+    if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM'].includes(error.code)) throw error;
   }
-  return true;
+  const file = await fsp.open(dst, 'wx');
+  let created;
+  try {
+    created = await file.stat();
+    for await (const chunk of fs.createReadStream(staged)) await file.writeFile(chunk);
+    if (times) await file.utimes(times.atime, times.mtime);
+  } catch (error) {
+    await file.close().catch(() => {});
+    // 没有硬链接时写入独占打开的句柄；失败只移除自己创建、且仍在该路径的文件。
+    try {
+      const current = fs.lstatSync(dst, { throwIfNoEntry: false });
+      if (current && created?.ino && current.dev === created.dev && current.ino === created.ino) fs.unlinkSync(dst);
+    } catch (_) {}
+    throw error;
+  } finally {
+    await file.close().catch(() => {});
+  }
+}
+
+/** 在目标盘暂存并校验，发布时独占最终路径。应用随后写入的文件不参与校验或清理。 */
+async function copyVerified(src, dst, preserveTimes = false) {
+  const dir = path.dirname(dst);
+  await fsp.mkdir(dir, { recursive: true });
+  const stage = await fsp.mkdtemp(path.join(dir, '.migration-'));
+  const temp = path.join(stage, 'copy');
+  try {
+    const before = await fsp.stat(src);
+    await fsp.copyFile(src, temp, fs.constants.COPYFILE_EXCL);
+    const [after, staged] = await Promise.all([fsp.stat(src), fsp.stat(temp)]);
+    if (!sameFile(before, after) || before.size !== staged.size) return null;
+    if (preserveTimes) await fsp.utimes(temp, before.atime, before.mtime);
+    await publishCopy(temp, dst, preserveTimes ? before : null);
+    return before;
+  } finally {
+    await fsp.rm(temp, { force: true }).catch(() => {});
+    await fsp.rmdir(stage).catch(() => {});
+  }
+}
+
+function removeCopiedSource(file, original) {
+  const current = fs.statSync(file, { throwIfNoEntry: false });
+  if (!current) return;
+  if (!sameFile(current, original)) throw new Error('source file changed during migration');
+  fs.unlinkSync(file);
 }
 
 /** 删掉搬运后留下的空目录（自底向上），有剩余文件的目录保留 */
@@ -74,34 +146,77 @@ async function moveTree(srcDir, dstDir, errors) {
   const todo = await listFiles(srcDir, errors);
   if (!todo.length) return stat;
   await fsp.mkdir(dstDir, { recursive: true });
-  const copied = [];
-  for (const item of todo) {
-    const from = path.join(srcDir, item.rel);
-    const to = path.join(dstDir, item.rel);
+  for (const rel of todo) {
+    const from = path.join(srcDir, rel);
+    const to = path.join(dstDir, rel);
     try {
       if (fs.existsSync(to)) {
         stat.skipped++;
         continue;
       }
-      if (!(await copyVerified(from, to))) {
-        errors.push({ file: item.rel, reason: 'size-mismatch' });
+      const copied = await copyVerified(from, to);
+      if (!copied) {
+        errors.push({ file: rel, reason: 'source changed or copy size mismatch' });
         continue;
       }
-      copied.push(item);
+      removeCopiedSource(from, copied);
       stat.files++;
-      stat.bytes += item.size;
+      stat.bytes += copied.size;
     } catch (e) {
-      errors.push({ file: item.rel, reason: e.message });
+      if (e.code === 'EEXIST') stat.skipped++;
+      else errors.push({ file: rel, reason: e.message });
     }
-  }
-  for (const item of copied) {
-    try {
-      await fsp.rm(path.join(srcDir, item.rel), { force: true });
-    } catch (_) {}
   }
   await pruneEmptyDirs(srcDir);
   await removeIfEmpty(srcDir);
   return stat;
+}
+
+async function copyAttachments(srcDir, dstDir, errors) {
+  const stat = { files: 0, bytes: 0, skipped: 0 };
+  const copies = [];
+  const todo = await listFiles(srcDir, errors);
+  if (!todo.length) return { stat, copies };
+
+  const existing = new Set(await listFiles(dstDir, errors));
+  const files = new Set(todo);
+  const attachmentId = (rel) => /^[a-f0-9]{32}(?=[.-])/.exec(path.basename(rel))?.[0];
+  const ids = new Set(todo.map(attachmentId).filter(Boolean));
+  for (const rel of existing) {
+    if (ids.has(attachmentId(rel)) && !files.has(rel)) stat.skipped += 1;
+  }
+  // Check the whole set before publishing anything so an attachment can never bind to a different payload.
+  for (const rel of todo) {
+    if (!existing.has(rel)) continue;
+    const from = path.join(srcDir, rel);
+    try {
+      const original = await fsp.stat(from);
+      const [source, target] = await Promise.all([fsp.readFile(from), fsp.readFile(path.join(dstDir, rel))]);
+      if (!source.equals(target) || !sameFile(original, await fsp.stat(from))) stat.skipped += 1;
+      else copies.push({ from, original });
+    } catch (error) {
+      errors.push({ file: rel, reason: error.message });
+    }
+  }
+  if (stat.skipped || errors.length) return { stat, copies: [] };
+
+  const isMetadata = (rel) => /^[a-f0-9]{32}\.json$/.test(path.basename(rel));
+  todo.sort((a, b) => Number(isMetadata(a)) - Number(isMetadata(b)));
+  for (const rel of todo) {
+    if (existing.has(rel)) continue;
+    const from = path.join(srcDir, rel);
+    try {
+      const original = await copyVerified(from, path.join(dstDir, rel));
+      if (!original) throw new Error('source changed or copy size mismatch');
+      copies.push({ from, original });
+      stat.files += 1;
+      stat.bytes += original.size;
+    } catch (error) {
+      errors.push({ file: rel, reason: error.message });
+      break;
+    }
+  }
+  return { stat, copies };
 }
 
 /** 日志文件链（新→旧）：app.log、app.log.1 …，只取窗口内的名字 */
@@ -139,14 +254,14 @@ async function moveLogs(srcDir, dstDir, window, errors) {
       const from = src[i];
       const name = i === 0 ? 'app.log' : 'app.log.' + i;
       try {
-        const size = (await fsp.stat(from)).size;
-        if (!(await copyVerified(from, path.join(dstDir, name)))) {
+        const copied = await copyVerified(from, path.join(dstDir, name), true);
+        if (!copied) {
           errors.push({ file: path.basename(from), reason: 'size-mismatch' });
           continue;
         }
-        await fsp.rm(from, { force: true });
+        removeCopiedSource(from, copied);
         stat.files++;
-        stat.bytes += size;
+        stat.bytes += copied.size;
       } catch (e) {
         errors.push({ file: path.basename(from), reason: e.message });
       }
@@ -157,8 +272,10 @@ async function moveLogs(srcDir, dstDir, window, errors) {
   }
 
   stat.merged = true;
-  const srcFirst = mtimeOf(src[0]) > mtimeOf(dst[0]);
-  const entries = (srcFirst ? src : dst).concat(srcFirst ? dst : src);
+  const entries = dst.concat(src)
+    .map((file) => ({ file, mtime: mtimeOf(file) }))
+    .sort((a, b) => b.mtime - a.mtime)
+    .map(({ file }) => file);
   const keep = entries.slice(0, window);
   stat.dropped = entries.length - keep.length;
 
@@ -175,7 +292,7 @@ async function moveLogs(srcDir, dstDir, window, errors) {
     errors.push({ file: dstDir, reason: e.message });
     for (const [file, archivePath] of archived) {
       try {
-        if (!(await copyVerified(archivePath, file))) {
+        if (!(await copyVerified(archivePath, file, true))) {
           errors.push({ file: archivePath, reason: 'size-mismatch' });
         }
       } catch (error) {
@@ -189,14 +306,14 @@ async function moveLogs(srcDir, dstDir, window, errors) {
     const original = archived.get(file) || file;
     const name = index === 0 ? 'app.log' : 'app.log.' + index;
     try {
-      const size = (await fsp.stat(original)).size;
-      if (!(await copyVerified(original, path.join(dstDir, name)))) {
+      const copied = await copyVerified(original, path.join(dstDir, name), true);
+      if (!copied) {
         errors.push({ file: original, reason: 'size-mismatch' });
         continue;
       }
+      if (!archived.has(file)) removeCopiedSource(file, copied);
       stat.files++;
-      stat.bytes += size;
-      if (!archived.has(file)) await fsp.rm(file, { force: true });
+      stat.bytes += copied.size;
     } catch (e) {
       errors.push({ file: name, reason: e.message });
     }
@@ -213,14 +330,33 @@ async function moveLogs(srcDir, dstDir, window, errors) {
 async function migrateSideData({ fromDir, toDir, logStore }) {
   const result = { aiSessions: null, attachments: null, backgrounds: null, logs: null, errors: [] };
   if (!fromDir || !toDir) return result;
-  if (path.resolve(fromDir) === path.resolve(toDir)) return result;
-  result.aiSessions = await moveTree(path.join(fromDir, AI_DIR), path.join(toDir, AI_DIR), result.errors);
-  result.attachments = await moveTree(path.join(fromDir, 'ai-uploads'), path.join(toDir, 'ai-uploads'), result.errors);
-  result.backgrounds = await moveTree(path.join(fromDir, 'backgrounds'), path.join(toDir, 'backgrounds'), result.errors);
+  if (!validateDataMove(fromDir, toDir)) return result;
+  const attachmentSource = path.join(fromDir, ATTACHMENT_DIR);
+  const { stat, copies } = await copyAttachments(attachmentSource, path.join(toDir, ATTACHMENT_DIR), result.errors);
+  result.attachments = stat;
+  result.aiSessions = { files: 0, bytes: 0, skipped: 0 };
+  if (!stat.skipped && !result.errors.length) {
+    result.aiSessions = await moveTree(path.join(fromDir, AI_DIR), path.join(toDir, AI_DIR), result.errors);
+    // A retained session may still reference the source attachments.
+    if (!result.aiSessions.skipped && !result.errors.length) {
+      for (const { from, original } of copies) {
+        try {
+          removeCopiedSource(from, original);
+        } catch (error) {
+          result.errors.push({ file: from, reason: error.message });
+        }
+      }
+      await pruneEmptyDirs(attachmentSource);
+      await removeIfEmpty(attachmentSource);
+    }
+  }
+  result.backgrounds = await moveTree(path.join(fromDir, BACKGROUND_DIR), path.join(toDir, BACKGROUND_DIR), result.errors);
   const logDir = path.join(toDir, LOG_DIR);
   result.logs = await logStore.moveDir(logDir, () =>
     moveLogs(path.join(fromDir, LOG_DIR), logDir, 1 + logStore.keepBackups, result.errors)
   );
+  const remainingLogs = await listFiles(path.join(fromDir, LOG_DIR), result.errors);
+  result.logs.remaining = remainingLogs.filter((file) => /^app\.log(?:\.\d+)?$/.test(file)).length;
   logStore.info('settings', 'side data migrated', {
     from: fromDir,
     to: toDir,
@@ -232,10 +368,11 @@ async function migrateSideData({ fromDir, toDir, logStore }) {
     logFiles: result.logs.files,
     logBytes: result.logs.bytes,
     logDropped: result.logs.dropped,
+    logRemaining: result.logs.remaining,
     logArchiveDir: result.logs.archiveDir,
     errors: result.errors.length,
   });
   return result;
 }
 
-module.exports = { migrateSideData };
+module.exports = { migrateSideData, sameDataDirectory, validateDataMove };

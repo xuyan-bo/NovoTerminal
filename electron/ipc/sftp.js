@@ -11,7 +11,7 @@ const { BrowserWindow, clipboard, dialog } = require('electron');
 module.exports = function registerSftpIpc(ctx) {
   const {
     handle, logger, store, sftpManager, editManager, sshRequestContext, resolveAuthForWindow,
-    deliverSftpSession, resolveSftpInitialPath, readWinClipboardFiles, recordRecent, liveState,
+    deliverSftpSession, resolveSftpInitialPath, recordRecent, liveState,
     loadIndexWithRetry, mainWinSize, sizedTo, isDev, sftpWindow, sftpCloseGuard,
     sftpPendingSessions, SFTP_WIN, SSH_AUTH_RETRY,
   } = ctx;
@@ -39,9 +39,11 @@ module.exports = function registerSftpIpc(ctx) {
 
     if (reuse) {
       // 复用面板时绝不重载页面：现有会话可能正在传输，重载会全部断开
-      sftpWindow.panel.show();
-      sftpWindow.panel.focus();
+      const panel = sftpWindow.panel;
+      panel.show();
+      panel.focus();
       meta.initialPath = await initialPath;
+      if (sftpWindow.panel !== panel || panel.isDestroyed()) return { ok: false, canceled: true };
       deliverSftpSession(meta);
       logger.info('sftp', 'sftp session delivered', { assetId, reused: true, ms: Date.now() - started });
       return { ok: true, reused: true };
@@ -106,8 +108,10 @@ module.exports = function registerSftpIpc(ctx) {
       loadError = error;
     });
     meta.initialPath = await initialPath;
-    deliverSftpSession(meta);
-    logger.info('sftp', 'sftp session delivered', { assetId, reused: false, ms: Date.now() - started });
+    if (sftpWindow.panel === panel && !panel.isDestroyed()) {
+      deliverSftpSession(meta);
+      logger.info('sftp', 'sftp session delivered', { assetId, reused: false, ms: Date.now() - started });
+    }
     await loading;
     if (loadError) {
       // 留着一个空白面板会让后续打开一直复用它，会话就此丢失
@@ -115,6 +119,7 @@ module.exports = function registerSftpIpc(ctx) {
       if (!panel.isDestroyed()) panel.destroy();
       throw loadError;
     }
+    if (sftpWindow.panel !== panel || panel.isDestroyed()) return { ok: false, canceled: true };
     return { ok: true, reused: false };
   }, true);
 
@@ -159,22 +164,15 @@ module.exports = function registerSftpIpc(ctx) {
     if (rec.ownerId !== sender.id) throw sftpNotOwner();
     return connId;
   };
-  const sftpTaskOwner = (sender, ids) => {
-    const list = (Array.isArray(ids) ? ids : [ids]).filter((x) => typeof x === 'string' && x.length > 0);
-    list.forEach((id) => {
-      const task = sftpManager.tasks.get(id);
-      if (task) sftpConnOwner(sender, task.connId);
-    });
-    return list;
-  };
+  const sftpTaskOwner = (sender, ids) => sftpManager.ownedTasks(sender.id, ids);
   const sftpRemotePath = (p) => {
     if (p != null && typeof p !== 'string') throw sftpBadPath();
     return typeof p === 'string' ? p : '';
   };
-  /** 权限只收 1~3 位八进制数字串，交给 parseInt 之前先挡住任意字符串 */
+  /** 权限只收 1~4 位八进制数字串，交给 parseInt 之前先挡住任意字符串 */
   const sftpMode = (v) => {
     const s = String(v == null ? '' : v).trim();
-    if (!/^[0-7]{1,3}$/.test(s)) {
+    if (!/^[0-7]{1,4}$/.test(s)) {
       throw Object.assign(new Error('invalid file mode'), { code: 'SFTP_MODE' });
     }
     return parseInt(s, 8);
@@ -187,15 +185,14 @@ module.exports = function registerSftpIpc(ctx) {
   };
   const sftpLocalPathOrHome = (p) => (p == null || p === '' ? p : sftpLocalPath(p));
   const sftpLocalName = (name) => {
-    const s = String(name == null ? '' : name).trim();
-    if (!s || s === '.' || s === '..') throw sftpBadPath();
+    if (typeof name !== 'string' || !name || name === '.' || name === '..') throw sftpBadPath();
     /**
      * '/' 在任何平台都是分隔符，一律拒绝——下载扫描会把服务器可控的名字传进来，
      * 放行就等于让对端越过目标目录写文件。反斜杠只有 Windows 是分隔符，POSIX 下是合法字符。
      */
-    if (s.indexOf('/') >= 0) throw sftpBadPath();
-    if (process.platform === 'win32' && s.indexOf('\\') >= 0) throw sftpBadPath();
-    return s;
+    if (name.includes('/') || name.includes('\0')) throw sftpBadPath();
+    if (process.platform === 'win32' && (name.includes('\\') || /[. ]$/.test(name))) throw sftpBadPath();
+    return name;
   };
 
   handle('sftp:open', async (sender, req) => {
@@ -211,7 +208,7 @@ module.exports = function registerSftpIpc(ctx) {
       try {
         const result = await sftpManager.openSession({ assetId: hit.asset.id, auth: used, ...sshRequestContext(sender) });
         if (sender.isDestroyed()) {
-          sftpManager.closeSession(result.connId);
+          await sftpManager.closeSession(result.connId);
           throw Object.assign(new Error('SFTP connection canceled'), { code: 'SFTP_CANCELED' });
         }
         recordRecent(hit.asset, 'sftp', result.port);
@@ -228,13 +225,23 @@ module.exports = function registerSftpIpc(ctx) {
       }
     }
   }, true);
-  handle('sftp:list', (sender, connId, remotePath) => sftpManager.list(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
+  function panelListing({ items, ...rest }) {
+    const rows = items.map(({ name, isDir, size, sizeText, mtime, mtimeMs, mode }) => [name, isDir, size, sizeText, mtime, mtimeMs, mode]);
+    return { ...rest, rows: Buffer.from(JSON.stringify(rows), 'utf8'), sortLocale: Intl.Collator().resolvedOptions().locale };
+  }
+  handle('sftp:list', async (sender, connId, remotePath, compact) => {
+    const listing = await sftpManager.list(sftpConnOwner(sender, connId), sftpRemotePath(remotePath));
+    return compact === true ? panelListing(listing) : listing;
+  }, true);
   handle('sftp:stat', (sender, connId, remotePath) => sftpManager.stat(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
   handle('sftp:edit-local', (sender, p) => editManager.openLocal(sftpLocalPath(p)), true);
   handle('sftp:edit-open', (sender, connId, remotePath) =>
     editManager.openRemote({ ownerId: sender.id, connId: sftpConnOwner(sender, connId), remotePath: sftpRemotePath(remotePath) }), true);
   handle('sftp:local-exists', (sender, p) => sftpManager.localExists(sftpLocalPath(p)), true);
-  handle('sftp:local-list', (sender, p) => sftpManager.localList(sftpLocalPathOrHome(p)), true);
+  handle('sftp:local-list', async (sender, p, compact) => {
+    const listing = await sftpManager.localList(sftpLocalPathOrHome(p));
+    return compact === true ? panelListing(listing) : listing;
+  }, true);
   handle('sftp:drives', () => sftpManager.drives(), true);
   handle('sftp:mkdir', (sender, connId, remotePath) => sftpManager.mkdir(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
   handle('sftp:mkdirp', (sender, connId, remotePath) => sftpManager.mkdirp(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
@@ -255,83 +262,68 @@ module.exports = function registerSftpIpc(ctx) {
     const to = sftpLocalPath(destDir);
     const dest = path.join(to, path.basename(from));
     // 整树同步复制会冻住主进程：所有窗口的 IPC、终端输入都要等它跑完
-    const st = await fsp.stat(from);
-    if (st.isDirectory()) await fsp.cp(from, dest, { recursive: true, force: true });
-    else await fsp.copyFile(from, dest);
+    try {
+      const st = await fsp.stat(from);
+      if (st.isDirectory()) {
+        await fsp.cp(from, dest, { recursive: true, force: false, errorOnExist: true });
+      } else {
+        await fsp.copyFile(from, dest, fs.constants.COPYFILE_EXCL);
+      }
+    } catch (error) {
+      logger.warn('sftp', 'local copy failed', { code: error.code });
+      if (error.code === 'EEXIST' || error.code === 'ERR_FS_CP_EEXIST') {
+        throw Object.assign(new Error('Target already exists'), { code: 'LOCAL_EXISTS' });
+      }
+      throw error;
+    }
     logger.info('sftp', 'local copy finished', { source: from, target: dest });
     return { ok: true, path: dest };
   }, true);
   handle('sftp:upload', (sender, req) => {
     const connId = sftpConnOwner(sender, req && req.connId);
-    return sftpManager.upload({ connId, localPath: sftpLocalPath(req.localPath), remotePath: sftpRemotePath(req.remotePath), taskId: req.taskId });
+    return sftpManager.upload({ connId, localPath: sftpLocalPath(req.localPath), remotePath: sftpRemotePath(req.remotePath), taskId: req.taskId, overwrite: req.overwrite === true });
   }, true);
   handle('sftp:download', (sender, req) => {
     const connId = sftpConnOwner(sender, req && req.connId);
-    return sftpManager.download({ connId, remotePath: sftpRemotePath(req.remotePath), localPath: sftpLocalPath(req.localPath), taskId: req.taskId });
+    return sftpManager.download({ connId, remotePath: sftpRemotePath(req.remotePath), localPath: sftpLocalPath(req.localPath), taskId: req.taskId, overwrite: req.overwrite === true });
   }, true);
-  handle('sftp:pause', (sender, taskId, pause) => sftpManager.pauseTask(sftpTaskOwner(sender, taskId)[0], !!pause), true);
-  handle('sftp:cancel', (sender, taskId) => sftpManager.markCanceled(sftpTaskOwner(sender, taskId)[0]), true);
-  handle('sftp:pause-batch', (sender, ids, pause) => sftpManager.pauseTasks(sftpTaskOwner(sender, ids), !!pause), true);
-  handle('sftp:cancel-batch', (sender, ids) => sftpManager.cancelTasks(sftpTaskOwner(sender, ids)), true);
+  handle('sftp:pause', async (sender, taskId, pause) => sftpManager.pauseTask((await sftpTaskOwner(sender, taskId))[0], !!pause), true);
+  handle('sftp:cancel', async (sender, taskId) => sftpManager.markCanceled((await sftpTaskOwner(sender, taskId))[0]), true);
+  handle('sftp:pause-batch', async (sender, ids, pause) => sftpManager.pauseTasks(await sftpTaskOwner(sender, ids), !!pause), true);
+  handle('sftp:cancel-batch', async (sender, ids) => sftpManager.cancelTasks(await sftpTaskOwner(sender, ids)), true);
   handle('sftp:tasks', (sender, connId) => sftpManager.listTasks(sftpConnOwner(sender, connId)), true);
   handle('sftp:close', (sender, connId) => {
     const rec = sftpManager.conns.get(connId);
     if (rec && rec.ownerId !== sender.id) throw sftpNotOwner();
-    if (editManager) editManager.closeConn(connId);
     return sftpManager.closeSession(connId);
   }, true);
-  handle('sftp:clipboard-files', async (sender, fullList) => {
-    const out = [];
-    const pushFile = (p) => {
-      if (!p) return;
-      const s = String(p).trim();
-      if (!s || out.includes(s)) return;
-      try {
-        if (fs.existsSync(s)) out.push(s);
-      } catch (_) {}
-    };
-    // macOS Finder and Linux file managers publish file URLs rather than the Windows HDROP formats
-    if (process.platform === 'darwin') {
-      try {
-        const bm = clipboard.readBookmark();
-        if (bm && bm.data) pushFile(fileURLToPath(bm.data));
-      } catch (_) {}
-      if (!out.length) {
+  handle('sftp:clipboard-files', async () => {
+    const files = new Set();
+    function collect(text, allowLocalPaths = false) {
+      for (const line of text.split(/\r?\n/)) {
         try {
-          const txt = clipboard.readText();
-          if (txt && txt.trim().indexOf('file://') === 0) pushFile(fileURLToPath(txt.trim()));
-        } catch (_) {}
-      }
-    } else if (process.platform === 'linux') {
-      try {
-        const uri = clipboard.readText('text/uri-list') || clipboard.readText();
-        String(uri || '').split(/\r?\n/).forEach((line) => {
-          const s = line.trim();
-          if (s.indexOf('file://') === 0) {
-            try {
-              pushFile(fileURLToPath(s));
-            } catch (_) {}
-          } else if (s.charAt(0) === '/') pushFile(s);
-        });
-      } catch (_) {}
-    }
-    if (process.platform === 'win32') {
-      // Only the real paste pays for the shell round trip; the menu just needs a yes/no.
-      if (fullList) (await readWinClipboardFiles()).forEach(pushFile);
-      if (!out.length) {
-        try {
-          const w = clipboard.readBuffer('FileNameW');
-          if (w && w.length >= 2) pushFile(w.toString('ucs2').replace(/\0.*$/, '').trim());
-        } catch (_) {}
-      }
-      if (!out.length) {
-        try {
-          const a = clipboard.readBuffer('FileName');
-          if (a && a.length >= 1) pushFile(a.toString('utf8').replace(/\0.*$/, '').trim());
+          const url = line.trim();
+          const file = /^file:\/\//i.test(url) ? fileURLToPath(url)
+            : allowLocalPaths && line.startsWith('/') ? line : '';
+          if (file && fs.existsSync(file)) files.add(file);
         } catch (_) {}
       }
     }
-    return out;
+
+    try {
+      const fileType = 'text/uri-list';
+      const items = await clipboard.read();
+      for (const item of items) {
+        if (item.types.includes(fileType)) collect(await (await item.getType(fileType)).text());
+      }
+      if (!files.size && process.platform !== 'win32') {
+        collect(await clipboard.readText(), process.platform === 'linux');
+      }
+    } catch (error) {
+      logger.warn('sftp', 'clipboard file list failed', { code: error.code });
+      throw error;
+    }
+    return [...files];
   }, true);
   handle('sftp:pick-local-dir', (sender) => {
     const en = store.getSettings().lang === 'en';

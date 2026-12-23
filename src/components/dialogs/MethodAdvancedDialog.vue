@@ -142,7 +142,7 @@
 </template>
 
 <script>
-import { connectionErrorMessage, store, api, unwrap } from '../../store';
+import { connectionErrorMessage, store, api, unwrap } from '@/src/store';
 import {
   ADVANCED_FIELDS,
   ADVANCED_DEFAULTS,
@@ -151,8 +151,8 @@ import {
   requiredRule,
   RDP_CLIENT_CATALOG,
   osKeyFromPlatform,
-} from '../../constants';
-import { t } from '../../i18n';
+} from '@/src/constants';
+import { t } from '@/src/i18n';
 
 export default {
   name: 'MethodAdvancedDialog',
@@ -239,6 +239,10 @@ export default {
       if (v.visible) this.loadForm();
     },
   },
+  created() {
+    this._clientBrowseId = 0;
+    this._clientProbeId = 0;
+  },
   methods: {
     fieldLabel(f) {
       return t(f.labelKey);
@@ -270,6 +274,8 @@ export default {
       this.clearFieldErrors();
     },
     onClientChange() {
+      this._clientBrowseId++;
+      this._clientProbeId++;
       this.form.clientPath = '';
       this.probing = false;
       this.clearFieldErrors(['client', 'clientPath']);
@@ -290,10 +296,15 @@ export default {
       if (this.probing) return;
       const id = String(this.form.client || '');
       if (!id || !api.rdpProbeClient) return;
+      const form = this.form;
+      const dlg = this.dlg;
+      const request = ++this._clientProbeId;
+      const current = () => this.visible && this.dlg === dlg && this.form === form
+        && form.client === id && request === this._clientProbeId;
       this.probing = true;
       try {
         const res = unwrap(await api.rdpProbeClient(id));
-        if (this.form.client !== id) return;
+        if (!current()) return;
         if (res && res.ok && res.path) {
           this.form.clientPath = res.path;
           this.clearFieldErrors('clientPath');
@@ -302,16 +313,23 @@ export default {
           this.$message.warning(t('adv.rdp.clientPath.detectMissing'));
         }
       } catch (e) {
-        if (this.form.client !== id) return;
+        if (!current()) return;
         this.$message.warning(t('adv.rdp.clientPath.detectMissing'));
       } finally {
-        this.probing = false;
+        if (current()) this.probing = false;
       }
     },
     async runClientBrowse() {
       if (!api.rdpPickClientBinary) return;
+      const form = this.form;
+      const dlg = this.dlg;
+      const client = form.client;
+      const request = ++this._clientBrowseId;
+      const current = () => this.visible && this.dlg === dlg && this.form === form
+        && form.client === client && request === this._clientBrowseId;
       try {
-        const res = unwrap(await api.rdpPickClientBinary(String(this.form.client || '')));
+        const res = unwrap(await api.rdpPickClientBinary(String(client || '')));
+        if (!current()) return;
         if (res && res.ok && res.path) {
           this.form.clientPath = res.path;
           this.clearFieldErrors('clientPath');
@@ -319,7 +337,7 @@ export default {
           this.$message.error(t('adv.rdp.clientPath.wrongFile'));
         }
       } catch (e) {
-        this.$message.error(connectionErrorMessage(e));
+        if (current()) this.$message.error(connectionErrorMessage(e));
       }
     },
     selectOptionRule(f) {
@@ -330,9 +348,9 @@ export default {
     },
     async confirm() {
       if (this.isView) return;
+      const { dlg, form } = this;
       const formOk = await this.validateForm();
-      if (!formOk) return;
-      const dlg = this.dlg;
+      if (!formOk || !this.visible || this.dlg !== dlg || this.form !== form) return;
       const methodId = this.methodId;
       const started = Date.now();
       const defaults = this.defaults();

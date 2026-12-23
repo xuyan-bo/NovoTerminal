@@ -66,14 +66,16 @@
 </template>
 
 <script>
-import { api, unwrap } from '../../store';
+import { api, unwrap } from '@/src/store';
 
 const RANGES = [
   { key: '7', label: 'home.w.aiuD7', days: 7 },
   { key: '15', label: 'home.w.aiuD15', days: 15 },
   { key: '30', label: 'home.w.aiuD30', days: 30 },
 ];
-const DAY = 86400000;
+function localDayBefore(date, days) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() - days);
+}
 const TREND_CAP = 30;
 
 export default {
@@ -83,13 +85,9 @@ export default {
     visible: { type: Boolean, default: true },
   },
   data() {
-    return { RANGES, range: '7', raw: null };
+    return { RANGES, range: '7', raw: null, usageAsOf: null };
   },
   computed: {
-    sinceMs() {
-      const r = RANGES.find((x) => x.key === this.range);
-      return Date.now() - r.days * DAY;
-    },
     /** 主进程已按当前窗口过滤完毕，这里只做展示聚合；「其他」= 旧版未记录模型的轮次 */
     stat() {
       const list = this.raw ? this.raw.models : [];
@@ -111,10 +109,10 @@ export default {
       if (!this.raw) return [];
       const byDay = new Map(this.raw.days.map((d) => [d.d, d.models]));
       const r = RANGES.find((x) => x.key === this.range);
-      const today = new Date();
+      const today = this.usageAsOf;
       const keys = [];
       for (let i = r.days - 1; i >= 0; i -= 1) {
-        const d = new Date(today.getTime() - i * DAY);
+        const d = localDayBefore(today, i);
         keys.push(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'));
       }
       return keys.slice(-TREND_CAP).map((d) => ({ d, models: byDay.get(d) || {} }));
@@ -152,6 +150,9 @@ export default {
       else this.stopTimer();
     },
   },
+  created() {
+    this._loadId = 0;
+  },
   mounted() {
     if (this.visible) this.startTimer();
   },
@@ -167,10 +168,17 @@ export default {
     stopTimer() {
       clearInterval(this._timer);
       this._timer = null;
+      this._loadId += 1;
     },
     async load() {
+      const loadId = ++this._loadId;
+      const now = new Date();
+      const range = RANGES.find((x) => x.key === this.range);
+      const sinceMs = localDayBefore(now, range.days - 1).getTime();
       try {
-        const r = unwrap(await api.homeAiUsage({ sinceMs: this.sinceMs }));
+        const r = unwrap(await api.homeAiUsage({ sinceMs }));
+        if (loadId !== this._loadId) return;
+        this.usageAsOf = now;
         this.raw = r && r.ok !== false ? r : null;
       } catch (_) {
         // 无桥接预览：保持空态
@@ -179,6 +187,7 @@ export default {
     setRange(key) {
       if (this.range === key) return;
       this.range = key;
+      this.raw = null;
       this.load();
     },
     /** 每列是否显示日期；末尾列始终显示 */
