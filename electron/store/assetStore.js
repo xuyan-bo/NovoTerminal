@@ -108,15 +108,20 @@ class AssetStore {
   /** 数据已经写到新位置后，删掉原目录里遗留的库文件；只碰主库与它的备份 */
   discardMovedFiles(fromDir) {
     const removed = [];
+    const remaining = [];
     for (const name of ['novoterminal.json', 'novoterminal.json.bak']) {
       const p = path.join(fromDir, name);
       if (path.resolve(p) === path.resolve(this.file) || path.resolve(p) === path.resolve(this.backupFile)) continue;
       try {
-        fs.rmSync(p, { force: true });
+        fs.rmSync(p);
         removed.push(name);
-      } catch (_) {}
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        remaining.push(name);
+        this.logEvent('warn', 'old library file could not be removed', { file: p, code: error.code });
+      }
     }
-    return removed;
+    return { removed, remaining };
   }
 
   async load({ strict = false } = {}) {
@@ -544,6 +549,7 @@ class AssetStore {
       aiAccess: payload.aiAccess === 'allow' ? 'allow' : 'deny',
       methods: normalizeAssetMethods(payload.methods),
     };
+    for (const cid of new Set(credentialIds(asset))) this.requireCredential(cid);
     const groups = this.data.groups.map((group) => group === g ? { ...g, nodes: [...g.nodes, asset] } : group);
     await this.replaceData({ ...this.data, groups });
     this.logEvent('info', 'asset created', { assetId: asset.id, gid: g.id, name: asset.name, host: asset.host });
@@ -571,6 +577,7 @@ class AssetStore {
       aiAccess: payload.aiAccess != null ? (payload.aiAccess === 'allow' ? 'allow' : 'deny') : asset.aiAccess,
     });
     if (payload.auth != null) asset.auth = normalizeMainAuth(payload.auth);
+    for (const cid of new Set(credentialIds(asset))) this.requireCredential(cid);
     const moved = group !== target;
     const groups = this.data.groups.map((g) => {
       if (g === group) {
@@ -675,6 +682,7 @@ class AssetStore {
         : { use: 'custom', mode: 'inline', user: answer.user, pass: answer.pass }
     );
     if (!auth) throw new Error(this.L('凭证信息不完整，无法记住', 'Credential is incomplete; nothing was saved'));
+    if (auth.mode === 'credential') this.requireCredential(auth.credentialId);
     row.auth = auth;
     methods[methodId] = row;
     const groups = this.data.groups.map((g) => g === hit.group
@@ -765,7 +773,8 @@ class AssetStore {
   async reorderCredential(p) {
     const fromId = p && p.fromId;
     const moved = this.requireCredential(fromId);
-    const beforeId = p && p.beforeId && p.beforeId !== fromId ? p.beforeId : null;
+    const beforeId = p && p.beforeId || null;
+    if (beforeId === fromId) return this.snapshot();
     const before = beforeId ? this.requireCredential(beforeId) : null;
     const credentials = this.data.credentials.filter((credential) => credential !== moved);
     credentials.splice(

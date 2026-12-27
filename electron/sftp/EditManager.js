@@ -154,9 +154,12 @@ class EditManager {
     const { key, connId, remotePath } = rec;
     const tempRoot = this.tempRoot();
     const st = await this.sftp.stat(connId, remotePath);
+    if (rec.abort.signal.aborted) throw fail('SFTP_CANCELED');
     if (!st.exists) throw fail('SFTP_EDIT_MISSING');
     if (st.isDir) throw fail('SFTP_EDIT_DIR');
-    if (isBinaryHead(await this.sftp.readHead(connId, remotePath, HEAD_BYTES))) throw fail('SFTP_EDIT_BINARY');
+    const head = await this.sftp.readHead(connId, remotePath, HEAD_BYTES);
+    if (rec.abort.signal.aborted) throw fail('SFTP_CANCELED');
+    if (isBinaryHead(head)) throw fail('SFTP_EDIT_BINARY');
     fs.mkdirSync(tempRoot, { recursive: true });
     const dir = fs.mkdtempSync(path.join(tempRoot, 'edit-'));
     const tempPath = path.join(dir, safeTempName(remotePath));

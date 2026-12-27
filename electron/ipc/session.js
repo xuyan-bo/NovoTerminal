@@ -98,6 +98,15 @@ module.exports = function registerSessionIpc(ctx) {
       throw Object.assign(new Error('External session is not hosted by this window'), { code: 'SSH_OWNER' });
     }
     if (!hit) throw new Error('asset not found');
+    const ownerId = sender.id;
+    // 握手期间移走最后一个页签会销毁原窗口，已交接的连接由新宿主回收。
+    const canceledAfterConnect = (manager, sessionId) => {
+      if (signal.aborted) return true;
+      if (!sender.isDestroyed()) return false;
+      if (!manager.sessions.has(sessionId) || manager.owns(sessionId, ownerId)) return true;
+      (external ? externalSshLog : logger).info(req.methodId, 'terminal connected after handover', { sessionId, ownerId });
+      return false;
+    };
     const ensureActive = () => {
       if (signal.aborted || sender.isDestroyed()) {
         const code = req.methodId === 'telnet' ? 'TELNET_CANCELED' : 'SSH_CANCELED';
@@ -120,7 +129,7 @@ module.exports = function registerSessionIpc(ctx) {
         method: { id: 'telnet', port: telnetPort, advanced: telnetMethod.advanced },
         cols: req.cols, rows: req.rows,
       });
-      if (signal.aborted || sender.isDestroyed()) {
+      if (canceledAfterConnect(telnetSessions, telnetResult.sessionId)) {
         telnetSessions.disconnect(telnetResult.sessionId);
         throw Object.assign(new Error('Telnet connection canceled'), { code: 'TELNET_CANCELED' });
       }
@@ -163,12 +172,7 @@ module.exports = function registerSessionIpc(ctx) {
         used = again;
       }
     }
-    /**
-     * 只有发起方窗口已经没了才收回这条连接：那时没人接手。所有权在握手中被 `ssh:attach` 转走
-     * 是正常交接（页签被搬到另一个窗口），不能当成取消——否则刚接手的窗口只会拿到一条已断开的会话。
-     * 渲染端自己丢弃结果时（重连、关页签）都按 liveSessionId 显式断开，不需要这里兜底。
-     */
-    if (signal.aborted || sender.isDestroyed()) {
+    if (canceledAfterConnect(sshSessions, result.sessionId)) {
       sshSessions.disconnect(result.sessionId);
       throw Object.assign(new Error('SSH connection canceled'), { code: 'SSH_CANCELED' });
     }

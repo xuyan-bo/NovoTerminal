@@ -51,6 +51,39 @@ function loadUpdater(root, electron, spawn) {
   }
 }
 
+it('清理上次的安装包完成后才开始下载新安装包', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-update-cleanup-'));
+  const dir = path.join(root, 'novoterminal-update');
+  const gate = Promise.withResolvers();
+  const rm = fs.promises.rm;
+  const mkdir = vi.spyOn(fs.promises, 'mkdir');
+  const remove = vi.spyOn(fs.promises, 'rm').mockImplementationOnce(async (...args) => {
+    await gate.promise;
+    return rm(...args);
+  });
+  const fetch = vi.fn(async () => new Response('installer'));
+  const updater = loadUpdater(root, { net: { fetch }, shell: { openPath: async () => '' } });
+  updater.selectVersion('2.0.0');
+  const cleanup = updater.cleanStaleInstaller();
+  const download = updater.downloadInstaller({ url: 'mock:installer', name: 'setup.exe' }, '2.0.0');
+  try {
+    await new Promise(setImmediate);
+    expect(mkdir).not.toHaveBeenCalled();
+    gate.resolve();
+    await cleanup;
+    const { file } = await download;
+    expect(path.dirname(path.dirname(file))).toBe(dir);
+    expect(fs.readFileSync(file, 'utf8')).toBe('installer');
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    gate.resolve();
+    await Promise.allSettled([cleanup, download]);
+    remove.mockRestore();
+    mkdir.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it.each(['version changed', 'launch failed', 'stage failed'])('Linux 安装准备后失败会保留原件并清理暂存包 (%s)', async (reason) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-update-stage-'));
   const target = path.join(root, 'NovoTerminal.AppImage');

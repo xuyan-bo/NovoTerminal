@@ -411,7 +411,6 @@ function tryRDPHandshake(host, port, x224Request, tls12only, register) {
         tlsOpts.maxVersion = 'TLSv1.2';
       }
       const tlsSocket = tls.connect(tlsOpts, () => {
-        if (register) register(tlsSocket);
         clearTimeout(tlsTimer);
         const peerCert = tlsSocket.getPeerCertificate(true);
         resolve({
@@ -433,6 +432,7 @@ function tryRDPHandshake(host, port, x224Request, tls12only, register) {
         clearTimeout(tlsTimer);
         reject(new Error('TLS connection closed during handshake'));
       });
+      if (register) register(tlsSocket);
     };
     tcpSocket.on('data', onResponse);
   });

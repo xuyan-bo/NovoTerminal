@@ -46,6 +46,7 @@ class VncSessionManager {
     this.send = send || (() => {});
     this.log = log;
     this.sessions = new Map();
+    this.starting = new Map();
     this._seq = 0;
   }
 
@@ -99,19 +100,11 @@ class VncSessionManager {
       },
     });
 
+    this.starting.set(sessionId, req.ownerId);
     try {
       const { wsUrl, port: wsPort } = await proxy.start();
-      // 监听建立期间宿主窗口可能已经销毁：那时 closeOwner 手上还没有这条记录可关，只能在这里收掉，
-      // 否则本地端口会一直挂到应用退出。
       const owner = req.ownerId === undefined ? null : webContents.fromId(req.ownerId);
-      if (req.ownerId !== undefined && (!owner || owner.isDestroyed())) {
-        this.log &&
-          this.log.warn('vnc', 'vnc connect aborted: owner window gone', {
-            sessionId,
-            host,
-            port,
-            ownerId: req.ownerId,
-          });
+      if (!this.starting.has(sessionId) || (req.ownerId !== undefined && (!owner || owner.isDestroyed()))) {
         throw Object.assign(new Error('VNC host window closed during connect'), { code: 'VNC_CANCELED' });
       }
       this.sessions.set(sessionId, {
@@ -139,13 +132,17 @@ class VncSessionManager {
       };
     } catch (e) {
       proxy.stop();
-      // 宿主窗口没了不算代理故障：按原错误码回给渲染端，界面才有对应文案
-      if (e && e.code === 'VNC_CANCELED') throw e;
+      if (!this.starting.has(sessionId) || e?.code === 'VNC_CANCELED') {
+        this.log?.warn('vnc', 'vnc proxy startup canceled', { sessionId, host, port, ownerId: req.ownerId });
+        throw Object.assign(new Error('VNC connection canceled during proxy startup'), { code: 'VNC_CANCELED' });
+      }
       const err = Object.assign(new Error(e.message || String(e)), {
         code: 'VNC_PROXY_ERROR',
       });
       this._emit(sessionId, 'error', { code: err.code, message: err.message, host, port });
       throw err;
+    } finally {
+      this.starting.delete(sessionId);
     }
   }
 
@@ -185,6 +182,9 @@ class VncSessionManager {
 
   /** 宿主渲染进程销毁时兜底：按 ownerId 释放该窗口名下所有代理，避免 WebSocket 尚未建立的会话残留在本地监听 */
   closeOwner(ownerId) {
+    for (const [sessionId, owner] of this.starting) {
+      if (owner === ownerId) this.starting.delete(sessionId);
+    }
     for (const [sessionId, s] of this.sessions) {
       if (s.ownerId !== ownerId) continue;
       this.sessions.delete(sessionId);
@@ -195,6 +195,7 @@ class VncSessionManager {
   }
 
   destroyAll() {
+    this.starting.clear();
     for (const s of this.sessions.values()) {
       try {
         s.proxy.stop();

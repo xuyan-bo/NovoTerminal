@@ -4,7 +4,7 @@ import HomeMonitorCard from '@/src/components/home/HomeMonitorCard.vue';
 import HomeMonitorWidget from '@/src/components/home/HomeMonitorWidget.vue';
 
 vi.mock('@/src/store', () => ({
-  api: { homeMonitorSet: vi.fn() },
+  api: { homeMonitorSet: vi.fn(), homeMonitorRetry: vi.fn() },
   unwrap: (response) => response,
   dashboard: { monitorIntervalSec: 4 },
   store: { snapshot: { credentials: [] } },
@@ -59,4 +59,44 @@ it('keeps metric thresholds and handles missing monitor samples', () => {
   expect(card.tone(70, 'mem')).toBe('var(--success)');
   expect(card.tone(85, 'disk')).toBe('var(--warning)');
   expect(card.tone(86, 'cpu')).toBe('var(--danger)');
+});
+
+it('监控列表从空到有以及清空后重新选择时绑定当前视口', () => {
+  const observer = { disconnect: vi.fn(), observe: vi.fn() };
+  const widget = { ...HomeMonitorWidget.methods, visible: true, _ro: observer };
+  const first = { clientWidth: 900, clientHeight: 400 };
+  widget.setViewport(first);
+  expect(widget.viewW).toBe(900);
+  widget.setViewport(null);
+  expect(observer.disconnect).toHaveBeenCalled();
+  const second = { clientWidth: 550, clientHeight: 200 };
+  widget.setViewport(second);
+  expect(observer.observe.mock.calls).toEqual([[first], [second]]);
+  expect(widget.viewW).toBe(550);
+});
+
+it.each(['success', 'failure', 'hidden', 'normal'])('重试仅更新目标且保留新事件 %s', async (mode) => {
+  const widget = {
+    ...HomeMonitorWidget.methods, visible: true, _offMonitor: vi.fn(),
+    ids: ['a', 'b'], idSet: new Set(['a', 'b']), states: { b: { status: 'ok' } },
+    skipped: {}, hist: {}, snapshots: {},
+  };
+  const { promise, resolve, reject } = Promise.withResolvers();
+  api.homeMonitorRetry.mockReturnValueOnce(promise);
+  const result = widget.retry('a');
+  widget.visible = mode !== 'hidden';
+  if (mode !== 'normal') widget.onMonitorEvent({ type: 'state', assetId: 'a', status: 'ok' });
+  if (mode === 'failure') reject(new Error('late'));
+  else resolve({ states: widget.ids.map(assetId => ({ assetId, status: 'fail' })) });
+  await result;
+  widget.flushPending();
+  expect(widget.states.a.status).toBe(mode === 'normal' ? 'fail' : 'ok');
+  expect(widget.states.b.status).toBe('ok');
+});
+
+it('重新分页时允许卡片在 mounted 前卸载', () => {
+  const card = {};
+  HomeMonitorCard.created.call(card);
+  HomeMonitorCard.beforeUnmount.call(card);
+  expect(card._chart).toBeNull();
 });

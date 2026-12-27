@@ -189,16 +189,13 @@ module.exports = function registerSessionWindowsIpc(ctx) {
       detached.webContents.send('session:confirm-close', { tabIds, activeTabIds });
     });
     detached.webContents.on('render-process-gone', () => {
-      // 渲染进程死了就没人能答复关闭确认，也没人能报告拖放结束，三件事都在这里收尾。
       group.dead = true;
-      if (liveState.dockRaise?.source === detached) restoreDockTargets();
+      group.reason = 'renderer-gone';
+      if (!detached.isDestroyed()) detached.destroy();
     });
     detached.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       if (!isMainFrame) return;
       (group.temporary ? externalSshLog : logger).error('session', 'detached window did-fail-load', { groupId: gid, code, desc, url });
-      // 初始加载失败由 loadSessionRoute 的 await 捕获并清理；这里只兜底尚未就绪的那一档。
-      // 就绪后的偶发失败只记日志，不再销毁窗口，避免一次瞬态失败把已经正常的窗口杀掉。
-      if (!group.ready && !detached.isDestroyed()) detached.destroy();
     });
     try {
       await loadSessionRoute(detached, 'window?gid=' + gid);

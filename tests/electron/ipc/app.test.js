@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Module, { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
+import { compileFunction } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const filename = require.resolve('@/electron/ipc/app');
@@ -16,6 +17,95 @@ let sender;
 function setPlatform(value) {
   Object.defineProperty(process, 'platform', { configurable: true, value });
 }
+
+function quitHandler(overrides) {
+  const mainPath = require.resolve('@/electron/main');
+  const source = fs.readFileSync(mainPath, 'utf8');
+  const start = source.indexOf("let quitState = 'idle';");
+  const end = source.indexOf("app.on('window-all-closed'", start);
+  const nextQuit = vi.fn();
+  const context = {
+    app: { on: (_, handler) => { nextQuit.handler = handler; }, quit: nextQuit },
+    appQuitting: false, logger, resetAuthCache: vi.fn(), destroyTray: vi.fn(),
+    vncSessions: null, rdpSessions: null, sshSessions: null, telnetSessions: null,
+    sshMonitor: null, homeMonitor: null, aiAssistant: null, editManager: null, sshTests: new Map(),
+    sshPrompts: { destroyAll: vi.fn() }, authRequests: { destroyAll: vi.fn() }, externalSsh: { clear: vi.fn() },
+    sftpManager: null, sessions: null, store: null, logStore: null,
+    ...overrides,
+  };
+  compileFunction(source.slice(start, end), Object.keys(context), { filename: mainPath })(...Object.values(context));
+  return { handler: nextQuit.handler, quit: nextQuit };
+}
+
+it('退出时先停远端编辑轮询，等待 SFTP 清理并释放 Telnet，重复请求只清理一次', async () => {
+  vi.useFakeTimers();
+  const draining = Promise.withResolvers();
+  const editManager = { destroyAll: vi.fn() };
+  const sftpManager = { destroyAll: vi.fn(() => draining.promise) };
+  const telnetSessions = { destroyAll: vi.fn() };
+  const { handler, quit } = quitHandler({ editManager, sftpManager, telnetSessions });
+  const event = { preventDefault: vi.fn() };
+  try {
+    handler(event);
+    handler(event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(quit).not.toHaveBeenCalled();
+    draining.resolve();
+    await vi.runAllTimersAsync();
+    expect(editManager.destroyAll).toHaveBeenCalledBefore(sftpManager.destroyAll);
+    expect(sftpManager.destroyAll).toHaveBeenCalledOnce();
+    expect(telnetSessions.destroyAll).toHaveBeenCalledOnce();
+    expect(quit).toHaveBeenCalledOnce();
+    event.preventDefault.mockClear();
+    handler(event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  } finally {
+    draining.resolve();
+    vi.useRealTimers();
+  }
+});
+
+it('外部会话清理同步报错后，仍刷新资产库与日志并完成退出', async () => {
+  vi.useFakeTimers();
+  const sessions = { destroyAll: vi.fn(() => { throw new Error('cleanup failed'); }) };
+  const store = { flushPersist: vi.fn(async () => {}) };
+  const logStore = { flush: vi.fn(async () => {}) };
+  const { handler, quit } = quitHandler({ sessions, store, logStore });
+  try {
+    expect(() => handler({ preventDefault: vi.fn() })).not.toThrow();
+    await vi.runAllTimersAsync();
+    expect(store.flushPersist).toHaveBeenCalledOnce();
+    expect(logStore.flush).toHaveBeenCalledOnce();
+    expect(quit).toHaveBeenCalledOnce();
+    expect(logger.warn).toHaveBeenCalledWith('rdp', expect.any(String), expect.objectContaining({ message: 'cleanup failed' }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('SFTP 清理超过等待上限且日志刷新失败时，仍完成退出', async () => {
+  vi.useFakeTimers();
+  const draining = Promise.withResolvers();
+  const sftpManager = { destroyAll: vi.fn(() => draining.promise) };
+  const logStore = { flush: vi.fn(async () => { throw new Error('flush failed'); }) };
+  const destroyTray = vi.fn();
+  const { handler, quit } = quitHandler({ sftpManager, logStore, destroyTray });
+  try {
+    const quitting = handler({ preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(quit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await quitting;
+    expect(destroyTray).toHaveBeenCalledOnce();
+    expect(logStore.flush).toHaveBeenCalledOnce();
+    expect(logger.warn).toHaveBeenCalledWith('log', expect.any(String), expect.objectContaining({ message: 'flush failed' }));
+    expect(quit).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    draining.resolve();
+    vi.useRealTimers();
+  }
+});
 
 beforeEach(() => {
   handlers = new Map();

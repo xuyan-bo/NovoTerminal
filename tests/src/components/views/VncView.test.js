@@ -11,8 +11,7 @@ vi.mock('@/src/store', () => ({
 }));
 
 vi.mock('@novnc/novnc', () => ({
-  default: class {
-    addEventListener() {}
+  default: class extends EventTarget {
     disconnect() {}
   },
 }));
@@ -39,6 +38,38 @@ it('本机读取剪贴板失败仍按顺序转发远端粘贴按键', async () =
   } finally {
     clean();
   }
+});
+
+it('VNC 客户端断开时回收代理与订阅，并忽略旧客户端的桌面名称', async () => {
+  const off = vi.fn();
+  api.sessionAuth.mockResolvedValue({});
+  api.vncConnect.mockResolvedValue({ sessionId: 'vnc-ended' });
+  api.onVncState.mockReturnValueOnce(off);
+  api.vncDisconnect.mockClear().mockResolvedValue({});
+  const view = { ...VncView.methods, _connectVersion: 0, $refs: { screenEl: {} } };
+  await view.connect();
+  const rfb = view._rfb;
+  rfb.dispatchEvent(new CustomEvent('desktopname', { detail: { name: 'first desktop' } }));
+  expect(view.desktopName).toBe('first desktop');
+  rfb.dispatchEvent(new Event('disconnect'));
+  rfb.dispatchEvent(new CustomEvent('desktopname', { detail: { name: 'late desktop' } }));
+  expect(view.status).toBe('ended');
+  expect(view.liveSessionId).toBeNull();
+  expect(view._rfb).toBeNull();
+  expect(view.desktopName).toBe('');
+  expect(off).toHaveBeenCalledOnce();
+  expect(api.vncDisconnect).toHaveBeenCalledExactlyOnceWith('vnc-ended');
+});
+
+it('VNC 页签激活后在下一帧前换线时忽略旧的聚焦请求', () => {
+  const old = { focus: vi.fn() };
+  const current = { focus: vi.fn() };
+  const view = { active: true, _rfb: old, $nextTick: vi.fn() };
+  VncView.watch.active.call(view, true);
+  view._rfb = current;
+  view.$nextTick.mock.calls[0][0]();
+  expect(old.focus).not.toHaveBeenCalled();
+  expect(current.focus).not.toHaveBeenCalled();
 });
 
 it('VNC 重连和关闭时依次释放每条连接的尺寸观察器', async () => {

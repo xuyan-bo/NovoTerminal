@@ -21,10 +21,15 @@ export const model = {
   /** 换模型后窗口立刻变，即使还没提问：向主进程重取一次水位，它才知道新模型的预算。 */
   async refreshContext() {
     if (!this.available || !api.aiHistory) return;
-    const ck = this.convKey;
+    const { convKey, sessionId, modelKey } = this;
+    const historySeq = this._histSeq;
+    const seq = (this._contextSeq = (this._contextSeq || 0) + 1);
     try {
-      const r = unwrap(await api.aiHistory({ sessionId: this.sessionId, convId: ck, modelRef: this.modelRef }));
-      if (!this._disposed && r && ck === this.convKey) this.ctx = r.context || { ...EMPTY_CTX };
+      const r = unwrap(await api.aiHistory({ sessionId, convId: convKey, modelRef: this.modelRef }));
+      if (r && !this._disposed && seq === this._contextSeq && historySeq === this._histSeq
+        && sessionId === this.sessionId && convKey === this.convKey && modelKey === this.modelKey) {
+        this.ctx = r.context || { ...EMPTY_CTX };
+      }
     } catch (_) { /* 拿不到水位不影响提问 */ }
   },
 

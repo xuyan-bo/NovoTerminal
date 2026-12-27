@@ -79,6 +79,82 @@ describe('备份包加解密封装', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it('导出写入中断时保留旧备份并删除临时文件，重试后完整替换', async () => {
+    const destination = path.join(tmp, 'fixture.ntbak');
+    fs.writeFileSync(destination, 'previous backup');
+    const require = Module.createRequire(import.meta.url);
+    const filename = require.resolve('@/electron/ipc/store');
+    const mod = { exports: {} };
+    compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
+      if (id === 'electron') return {
+        app: { getPath: () => tmp, getVersion: () => '1.0.0' },
+        BrowserWindow: {},
+        dialog: { showSaveDialog: async () => ({ filePath: destination }) },
+      };
+      if (id === '@/electron/store/backup') return {
+        MIN_PASSWORD: 8, MAX_PASSWORD: 128, packBackupInWorker: async () => Buffer.from('new backup'),
+      };
+      if (id === '@/electron/auth/systemAuth') return { verifySystemAuth: async () => ({ ok: true }) };
+      return require(id);
+    }, mod);
+    const handlers = new Map();
+    mod.exports({
+      handle: (channel, fn) => handlers.set(channel, fn), isMainWindow: () => true,
+      logger: { info: vi.fn(), error: vi.fn() },
+      liveState: { win: { isDestroyed: () => false } }, mainWindowHwnd: () => 0,
+      store: { dataDir: () => tmp, getSettings: () => ({ lang: 'en' }), L: (_, en) => en },
+    });
+    const writeFile = fs.promises.writeFile;
+    const write = vi.spyOn(fs.promises, 'writeFile').mockImplementationOnce(async (file) => {
+      await writeFile(file, 'partial backup');
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    });
+    const exporting = () => handlers.get('backup:export')({ isDestroyed: () => false }, {
+      password: 'fixture-password', include: ['settings'],
+    });
+    try {
+      await expect(exporting()).rejects.toMatchObject({ code: 'ENOSPC' });
+      expect(fs.readFileSync(destination, 'utf8')).toBe('previous backup');
+      expect(fs.readdirSync(tmp)).toEqual(['fixture.ntbak']);
+      await expect(exporting()).resolves.toMatchObject({ ok: true, path: destination });
+      expect(fs.readFileSync(destination, 'utf8')).toBe('new backup');
+      expect(fs.readdirSync(tmp)).toEqual(['fixture.ntbak']);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('会话子目录读取失败时拒绝生成缺少记录的备份', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const sessionDir = path.join(store.dataDir(), 'ai-sessions', 'machine');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const readdir = fs.readdirSync;
+    const read = vi.spyOn(fs, 'readdirSync').mockImplementation((file, options) => {
+      if (file === sessionDir) throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+      return readdir(file, options);
+    });
+    try {
+      expect(() => backup.packBackup({ store, include: ['ai'], password: 'fixture-password' }))
+        .toThrow(expect.objectContaining({ code: 'EACCES' }));
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('导入提交后通知失败仍返回成功并移除暂存文件', async () => {
+    const { backup, assetStore } = await loadModules();
+    const store = await makeStore(assetStore.AssetStore);
+    const name = 'ai-sessions/machine/session.json';
+    const finish = vi.fn(() => { throw new Error('notification unavailable'); });
+    await expect(backup.restoreBackup({
+      store, entries: [{ name, data: Buffer.from('{}') }], beforeAiRestore: () => finish,
+    })).resolves.toMatchObject({ aiSessions: 1 });
+    expect(finish).toHaveBeenCalledExactlyOnceWith(true);
+    expect(fs.readFileSync(path.join(store.dataDir(), name), 'utf8')).toBe('{}');
+    expect(fs.readdirSync(store.dataDir()).some((name) => name.startsWith('.restore-'))).toBe(false);
+  });
+
   it('口令正确时往返还原设置、资产、凭证', async () => {
     const { backup, assetStore } = await loadModules();
     const store = await makeStore(assetStore.AssetStore);
@@ -345,7 +421,7 @@ describe('备份包加解密封装', () => {
     expect(applyZoom).toHaveBeenCalledTimes(4);
     expect(setTotalBytes).toHaveBeenLastCalledWith(40 * 1024 * 1024);
     expect(applyAutoLaunch).toHaveBeenNthCalledWith(3, false);
-    expect(applyProxy).toHaveBeenLastCalledWith({ proxyMode: 'none' });
+    expect(applyProxy).toHaveBeenLastCalledWith({ proxyMode: 'none' }, expect.any(Object));
     expect(rebuildTrayMenu).toHaveBeenCalledTimes(4);
     expect(publishTheme).toHaveBeenCalledTimes(4);
     expect(send).toHaveBeenLastCalledWith('store:changed', { reason: 'library-switch' });

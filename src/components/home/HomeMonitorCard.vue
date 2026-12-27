@@ -84,7 +84,7 @@ export default {
     this.renderNetChart();
   },
   beforeUnmount() {
-    this._observer.disconnect();
+    this._observer?.disconnect();
     this._chart?.dispose();
     this._chart = null;
   },

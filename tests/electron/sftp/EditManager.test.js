@@ -82,6 +82,25 @@ it.each(['CON.txt', 'aux', 'LPT1.log', 'COM¹.txt', 'name. ', '...'])('远端文
   expect(copy).not.toBe('');
 });
 
+it.each(['stat', 'readHead'])('关闭会话后停止编辑副本的准备工作 (%s)', async (step) => {
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  vi.spyOn(sftp, step).mockImplementationOnce(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  if (step === 'stat') vi.spyOn(sftp, 'readHead');
+  const opening = manager.openRemote(request);
+  await started.promise;
+  manager.closeOwner(request.ownerId);
+  pending.resolve(step === 'stat' ? { exists: true } : Buffer.from('original'));
+  await expect(opening).rejects.toMatchObject({ code: 'SFTP_CANCELED' });
+  if (step === 'stat') expect(sftp.readHead).not.toHaveBeenCalled();
+  expect(sftp.fetchToLocal).not.toHaveBeenCalled();
+  expect(fs.existsSync(manager.tempRoot())).toBe(false);
+  expect(manager._launch).not.toHaveBeenCalled();
+});
+
 it('下载途中关会话时清理副本，并允许同一个文件重新打开', async () => {
   const started = Promise.withResolvers();
   const download = Promise.withResolvers();

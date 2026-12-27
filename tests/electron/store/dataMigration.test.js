@@ -63,6 +63,24 @@ it('普通子目录仍可作为迁移目标，目录别名仍会识别为重叠'
   expect(() => validateDataMove(fromDir, path.join(alias, 'ai-sessions', 'new-library'))).toThrow(/overlaps/);
 });
 
+it('会话目标目录不可用时保留原会话，继续迁移背景与日志', async () => {
+  const file = path.join('ai-sessions', 'fixture.json');
+  const background = path.join('backgrounds', 'fixture.png');
+  for (const rel of [file, background]) {
+    fs.mkdirSync(path.dirname(path.join(fromDir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(fromDir, rel), rel);
+  }
+  fs.mkdirSync(toDir, { recursive: true });
+  fs.writeFileSync(path.join(toDir, 'ai-sessions'), 'destination blocker');
+
+  const result = await migrateSideData({ fromDir, toDir, logStore });
+  expect(result.errors).toEqual([expect.objectContaining({ file: path.join(toDir, 'ai-sessions') })]);
+  expect(fs.readFileSync(path.join(fromDir, file), 'utf8')).toBe(file);
+  expect(fs.readFileSync(path.join(toDir, background), 'utf8')).toBe(background);
+  expect(logStore.dir).toBe(path.join(toDir, 'logs'));
+  expect((await logStore.list()).entries.map((row) => row.message)).toContain('old entry');
+});
+
 it('迁移期间写入的日志在复制完成后按顺序落到新目录', async () => {
   const copyFile = fs.promises.copyFile;
   vi.spyOn(fs.promises, 'copyFile').mockImplementationOnce((from, to, flags) => {

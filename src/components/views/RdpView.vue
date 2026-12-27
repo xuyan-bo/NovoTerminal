@@ -230,7 +230,6 @@ export default {
 
     disconnectNow(silent) {
       this._connectVersion++;
-      this._closing = true;
       const sid = this.liveSessionId;
       this.liveSessionId = null;
       if (this.offState) {

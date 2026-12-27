@@ -343,6 +343,34 @@ function sftpHandlers(clipboard, context = {}) {
   return handlers;
 }
 
+it('SFTP 面板首次加载失败后允许重试，最终失败时仍回收窗口', async () => {
+  class Panel extends EventEmitter {
+    webContents = new EventEmitter();
+    isDestroyed() { return this.closed === true; }
+    destroy() { this.closed = true; this.emit('closed'); }
+  }
+  const sftpWindow = { panel: null, ready: false };
+  const deliver = vi.fn();
+  const loading = vi.fn(async (panel) => {
+    panel.webContents.emit('did-fail-load', {}, -6, 'file not found', 'file:///fixture', true);
+  }).mockRejectedValueOnce(new Error('retries exhausted'));
+  const handlers = sftpHandlers(undefined, {
+    BrowserWindow: Panel, sftpWindow, sftpPendingSessions: [], sftpCloseGuard: {},
+    logger: { info: vi.fn(), error: vi.fn() },
+    store: { findAsset: (id) => ({ asset: { id } }) },
+    sftpManager: { sessionMeta: (asset) => ({ assetId: asset.id }) },
+    resolveSftpInitialPath: async () => null,
+    sizedTo: () => ({}), mainWinSize: () => ({}), loadIndexWithRetry: loading,
+    deliverSftpSession: deliver,
+  });
+  const open = handlers.get('sftp:open-window');
+  await expect(open({}, { assetId: 'first' })).rejects.toThrow('retries exhausted');
+  expect(sftpWindow.panel).toBeNull();
+  await expect(open({}, { assetId: 'second' })).resolves.toEqual({ ok: true, reused: false });
+  expect(sftpWindow.panel.isDestroyed()).toBe(false);
+  expect(deliver).toHaveBeenLastCalledWith({ assetId: 'second', initialPath: null });
+});
+
 it.each([false, true])('旧面板关闭后不把晚到的会话交给新面板 (%s)', async (reused) => {
   class Panel extends EventEmitter {
     constructor() {

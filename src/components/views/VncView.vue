@@ -129,9 +129,10 @@ export default {
     },
     active(v) {
       this._refreshClipboardPoll?.();
-      if (v && this._rfb) {
+      const rfb = this._rfb;
+      if (v && rfb) {
         this.$nextTick(() => {
-          this._rfb.focus();
+          if (this.active && this._rfb === rfb) rfb.focus();
         });
       }
     },
@@ -214,6 +215,7 @@ export default {
           wsProtocols: ['binary'],
           shared: r.shared !== false,
         });
+        this._rfb = rfb;
         rfb.scaleViewport = isFit;
         rfb.clipViewport = !isFit;
         rfb.viewOnly = !!r.viewOnly;
@@ -265,28 +267,17 @@ export default {
 
         rfb.addEventListener('disconnect', () => {
           if (this._rfb !== rfb) return;
-          if (this._cleanupClipboard) {
-            this._cleanupClipboard();
-            this._cleanupClipboard = null;
-          }
-          if (this._resizeObserver) {
-            this._resizeObserver.disconnect();
-            this._resizeObserver = null;
-          }
-          if (this.status !== 'ended' && this.status !== 'error') {
-            this.status = 'ended';
-          }
+          this._rfb = null;
+          this.disconnectNow(this.status === 'error');
         });
 
         rfb.addEventListener('desktopname', (e) => {
-          this.desktopName = e.name || '';
+          if (this._rfb === rfb) this.desktopName = e.detail?.name || '';
         });
 
         rfb.addEventListener('credentialsrequired', () => {
-          rfb.sendCredentials({ username, password });
+          if (this._rfb === rfb) rfb.sendCredentials({ username, password });
         });
-
-        this._rfb = rfb;
 
         if (typeof ResizeObserver !== 'undefined' && screenEl) {
           this._resizeObserver = new ResizeObserver(() => {
@@ -493,6 +484,7 @@ export default {
       this._connectVersion++;
       const sid = this.liveSessionId;
       this.liveSessionId = null;
+      this.desktopName = '';
       if (this.offState) {
         this.offState();
         this.offState = null;

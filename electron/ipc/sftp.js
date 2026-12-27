@@ -101,7 +101,6 @@ module.exports = function registerSftpIpc(ctx) {
     panel.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
       if (!isMainFrame) return;
       logger.error('sftp', 'panel did-fail-load', { code, desc, url });
-      if (!sftpWindow.ready && !panel.isDestroyed()) panel.destroy();
     });
     let loadError = null;
     const loading = loadSftpPanel(panel).catch((error) => {

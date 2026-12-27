@@ -88,3 +88,31 @@ it('同一批日志跨越多个轮转文件时保留最近记录的顺序', asyn
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it('损坏日志行不占分页位置，截断的尾行不吞掉下次写入', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-damaged-'));
+  const log = new LogStore({ dir });
+  try {
+    fs.writeFileSync(log.logFile, '{"time":1,"message":"previous"}\ninvalid\n{"time":');
+    expect(await log.list({ order: 'asc', limit: 1 })).toMatchObject({ total: 1, entries: [{ message: 'previous' }] });
+    log.info('fixture', 'next');
+    expect(await log.list({ order: 'asc', offset: 1, limit: 1 })).toMatchObject({ total: 2, entries: [{ message: 'next' }] });
+  } finally {
+    await log.flush();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['retention', 'clear'])('轮转编号有缺口时仍清理适用的日志文件 (%s)', async (operation) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-gap-'));
+  const log = new LogStore({ dir, maxBytes: 100, totalBytes: 400 });
+  try {
+    for (const name of ['app.log.1', 'app.log.3', 'app.log.6', 'unrelated.txt']) fs.writeFileSync(path.join(dir, name), name);
+    if (operation === 'retention') await log.setTotalBytes(200);
+    else await log.clear();
+    const expected = operation === 'retention' ? ['app.log.1', 'unrelated.txt'] : ['unrelated.txt'];
+    expect(fs.readdirSync(dir)).toEqual(expected);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

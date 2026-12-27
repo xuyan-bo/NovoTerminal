@@ -135,8 +135,11 @@ async function switchDataPath(dir) {
   // 新库确实能读回才清掉原目录的库文件；读不回就全部保留，宁可留残留也不能丢数据
   let discarded = [];
   if (moving && !migrationIncomplete) {
-    if (await store.verifyActiveFile()) discarded = store.discardMovedFiles(fromDir);
-    else {
+    if (await store.verifyActiveFile()) {
+      const { removed, remaining } = store.discardMovedFiles(fromDir);
+      discarded = removed;
+      migrationIncomplete = remaining.length > 0;
+    } else {
       migrationIncomplete = true;
       logger.warn('settings', 'kept old data files, new copy unreadable', { from: fromDir, to: toDir });
     }
@@ -371,6 +374,7 @@ function createWindow() {
     },
   });
 
+  logger.info('app', 'main window created', size);
   bindWindowChrome(win);
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
@@ -701,7 +705,7 @@ app.whenReady().then(async () => {
     logger.error('store', 'initial load failed', { message: e && e.message, code: e && e.code });
   }
   // 代理先于任何出网请求生效（更新检查、搜索、AI 下载共用 defaultSession）
-  applyProxy(store.getSettings().network).then((r) => {
+  applyProxy(store.getSettings().network, logger).then((r) => {
     logger.info('settings', 'proxy applied at startup', { mode: r.mode });
   }).catch((e) => {
     logger.warn('settings', 'proxy apply failed at startup', { code: e.code, message: e.message });
@@ -800,25 +804,48 @@ app.whenReady().then(async () => {
  * 其余清理同步且只跑一次。
  */
 let quitState = 'idle';
-function quitCleanup() {
-  // Clean up sessions always. Tray cleanup must happen so macOS doesn't leak it.
-  resetAuthCache();
-  if (vncSessions) vncSessions.destroyAll();
-  if (rdpSessions) rdpSessions.destroyAll();
-  if (sshSessions) sshSessions.destroyAll();
-  if (sshMonitor) sshMonitor.destroyAll();
-  if (homeMonitor) homeMonitor.destroyAll();
-  if (aiAssistant) aiAssistant.destroyAll();
-  if (editManager) editManager.destroyAll();
-  for (const tests of sshTests.values()) for (const connection of tests) connection.close();
-  sshTests.clear();
-  sshPrompts.destroyAll();
-  authRequests.destroyAll();
-  externalSsh.clear();
-  destroyTray();
+async function runQuitAction(source, message, action) {
+  try {
+    await action();
+  } catch (error) {
+    logger.warn(source, message, { code: error?.code, message: error?.message });
+  }
 }
 
-app.on('before-quit', (e) => {
+async function waitForQuitActions(actions, timeout) {
+  let timer;
+  try {
+    await Promise.race([Promise.all(actions), new Promise((resolve) => { timer = setTimeout(resolve, timeout); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function quitCleanup() {
+  const actions = [
+    runQuitAction('auth', 'reset auth cache on quit failed', resetAuthCache),
+    runQuitAction('vnc', 'close VNC sessions on quit failed', () => vncSessions?.destroyAll()),
+    runQuitAction('rdp', 'close RDP proxies on quit failed', () => rdpSessions?.destroyAll()),
+    runQuitAction('ssh', 'close SSH sessions on quit failed', () => sshSessions?.destroyAll()),
+    runQuitAction('telnet', 'close Telnet sessions on quit failed', () => telnetSessions?.destroyAll()),
+    runQuitAction('ssh', 'close SSH monitor on quit failed', () => sshMonitor?.destroyAll()),
+    runQuitAction('ssh', 'close home monitor on quit failed', () => homeMonitor?.destroyAll()),
+    runQuitAction('ai', 'close AI assistant on quit failed', () => aiAssistant?.destroyAll()),
+    runQuitAction('ssh', 'close SSH prompts on quit failed', () => sshPrompts.destroyAll()),
+    runQuitAction('auth', 'close auth requests on quit failed', () => authRequests.destroyAll()),
+    runQuitAction('ssh', 'clear external SSH requests on quit failed', () => externalSsh.clear()),
+    runQuitAction('app', 'destroy tray on quit failed', destroyTray),
+  ];
+  for (const tests of sshTests.values()) {
+    for (const connection of tests) {
+      actions.push(runQuitAction('ssh', 'close SSH connection test on quit failed', () => connection.close()));
+    }
+  }
+  sshTests.clear();
+  await Promise.all(actions);
+}
+
+app.on('before-quit', async (e) => {
   // before-quit fires for both tray-initiated quit AND programmatic quit.
   // 独立窗口的关窗拦截在这里让路，否则带着活动会话的子窗口会把退出卡在确认上。
   appQuitting = true;
@@ -826,31 +853,20 @@ app.on('before-quit', (e) => {
   e.preventDefault();
   if (quitState === 'cleaning') return;
   quitState = 'cleaning';
-  const draining = Promise.all([
-    sftpManager
-      ? Promise.resolve(sftpManager.destroyAll()).catch((err) => {
-          logger.warn('sftp', 'destroy all on quit failed', { message: err && err.message });
-        })
-      : Promise.resolve(),
-    // 外部 RDP 客户端是独立进程，不等它收尾就退出会留下没人管的 mstsc/xfreerdp 窗口
-    sessions
-      ? sessions.destroyAll().catch((err) => {
-          logger.warn('rdp', 'destroy external sessions on quit failed', { message: err && err.message });
-        })
-      : Promise.resolve(),
-    // 延迟落盘的改动（如展开状态）必须在进程退出前写完；失败只告警，不拦退出
-    store
-      ? Promise.resolve(store.flushPersist()).catch((err) => {
-          logger.warn('store', 'flush persist on quit failed', { message: err && err.message, code: err && err.code });
-        })
-      : Promise.resolve(),
-  ]);
-  Promise.race([draining, new Promise((r) => setTimeout(r, 2500))]).then(async () => {
-    quitCleanup();
-    if (logStore) await Promise.race([logStore.flush(), new Promise((r) => setTimeout(r, 500))]);
+  try {
+    // 先停编辑监控，再清理 Worker，避免轮询在退出时提交新的文件回传。
+    await runQuitAction('sftp', 'stop editing on quit failed', () => editManager?.destroyAll());
+    await waitForQuitActions([
+      runQuitAction('sftp', 'destroy all on quit failed', () => sftpManager?.destroyAll()),
+      runQuitAction('rdp', 'destroy external sessions on quit failed', () => sessions?.destroyAll()),
+      runQuitAction('store', 'flush persist on quit failed', () => store?.flushPersist()),
+    ], 2500);
+    await quitCleanup();
+    await waitForQuitActions([runQuitAction('log', 'flush logs on quit failed', () => logStore?.flush())], 500);
+  } finally {
     quitState = 'done';
     app.quit();
-  });
+  }
 });
 
 app.on('window-all-closed', () => {

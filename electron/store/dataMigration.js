@@ -145,7 +145,12 @@ async function moveTree(srcDir, dstDir, errors) {
   const stat = { files: 0, bytes: 0, skipped: 0 };
   const todo = await listFiles(srcDir, errors);
   if (!todo.length) return stat;
-  await fsp.mkdir(dstDir, { recursive: true });
+  try {
+    await fsp.mkdir(dstDir, { recursive: true });
+  } catch (error) {
+    errors.push({ file: dstDir, reason: error.message });
+    return stat;
+  }
   for (const rel of todo) {
     const from = path.join(srcDir, rel);
     const to = path.join(dstDir, rel);

@@ -2,7 +2,7 @@
   <div class="hw-monitor" @mouseenter="paused = true" @mouseleave="paused = false">
     <div v-if="!ids.length" class="empty-tip">{{ $t('home.w.noneSelected') }}</div>
     <template v-else>
-      <div ref="viewport" class="mon-viewport">
+      <div :ref="setViewport" class="mon-viewport">
         <div class="mon-track" :style="trackStyle">
           <div v-for="(page, pi) in pages" :key="pi" class="mon-page" :style="pageStyle">
             <HomeMonitorCard
@@ -30,6 +30,7 @@
 </template>
 
 <script>
+import { toRaw } from 'vue';
 import HomeMonitorCard from '@/src/components/home/HomeMonitorCard.vue';
 import { dashboard, store, unwrap, api, findAsset, monitoredAssets } from '@/src/store';
 import { t } from '@/src/i18n';
@@ -122,7 +123,9 @@ export default {
       this.applyConfig();
     },
     visible(v) {
-      if (v) this.flushPending();
+      if (!v) return;
+      this.flushPending();
+      this.$nextTick(this.measure);
     },
     ids(next, previous) {
       if (next.length === previous.length && next.every((id, index) => id === previous[index])) return;
@@ -142,17 +145,14 @@ export default {
     },
   },
   created() {
+    this._viewport = null;
+    this._ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.measure());
     this._pending = null;
     this._configRequest = 0;
   },
   mounted() {
     this._offMonitor = api.onHomeMonitor(this.onMonitorEvent);
     this.applyConfig();
-    this.measure();
-    if (window.ResizeObserver) {
-      this._ro = new ResizeObserver(() => this.measure());
-      if (this.$refs.viewport) this._ro.observe(this.$refs.viewport);
-    }
     this.startFeed();
   },
   beforeUnmount() {
@@ -160,19 +160,22 @@ export default {
     if (this._offMonitor) this._offMonitor();
     this._offMonitor = null;
     this.stopFeed();
-    if (this._ro) {
-      try {
-        this._ro.disconnect();
-      } catch (_) {}
-      this._ro = null;
-    }
+    this._ro?.disconnect();
+    this._ro = null;
     api.homeMonitorSet({ assetIds: [] }).catch(() => {});
   },
   methods: {
+    setViewport(el) {
+      if (el === this._viewport) return;
+      if (this._viewport) this._ro?.disconnect();
+      this._viewport = el;
+      if (!el) return;
+      this._ro?.observe(el);
+      this.measure();
+    },
     measure() {
-      // 隐藏时视口尺寸归零，不能让列数计算跟着抖；回首页 ResizeObserver 会再触发
       if (!this.visible) return;
-      const el = this.$refs.viewport;
+      const el = this._viewport;
       if (!el) return;
       const w = el.clientWidth;
       const h = el.clientHeight;
@@ -281,17 +284,19 @@ export default {
       this.hist = p.hist;
     },
     async retry(id) {
-      this.states = { ...this.states, [id]: { ...(this.states[id] || {}), status: 'connecting', error: '' } };
+      const target = this._pending || this;
+      const waiting = { ...target.states[id], status: 'connecting', error: '' };
+      target.states[id] = waiting;
+      let next;
       try {
         const res = unwrap(await api.homeMonitorRetry(id));
-        if (!this._offMonitor || !this.ids.includes(id)) return;
-        const states = { ...this.states };
-        for (const s of res.states || []) if (this.ids.includes(s.assetId)) states[s.assetId] = s;
-        this.states = states;
+        next = res.states?.find(state => state.assetId === id);
       } catch (e) {
-        if (!this._offMonitor || !this.ids.includes(id)) return;
-        this.states = { ...this.states, [id]: { ...(this.states[id] || {}), status: 'fail', error: e.message } };
+        next = { ...waiting, status: 'fail', error: e.message };
       }
+      // 状态事件、配置刷新或再次重试都可能先于 IPC 返回。
+      const { states } = this._pending || this;
+      if (next && this._offMonitor && this.idSet.has(id) && toRaw(states[id]) === waiting) states[id] = next;
     },
     stateOf(id) {
       const st = this.states[id];

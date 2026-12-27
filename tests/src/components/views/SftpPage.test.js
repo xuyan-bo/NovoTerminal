@@ -93,6 +93,20 @@ it('POSIX 根目录下的冒号目录按原名导航，Windows 根目录下的�
   expect(api.sftpList).toHaveBeenLastCalledWith(session.connId, 'D:', true);
 });
 
+it('首个远端目录读取失败后，可以用右键刷新重试主目录', async () => {
+  Object.assign(session, { directoryReady: false, remotePath: '/', remoteHome: '/home/demo' });
+  view.s = session;
+  view.ctx = { side: 'remote' };
+  view.needRemote = SftpPage.methods.needRemote;
+  api.sftpList.mockResolvedValueOnce({ path: '/home/demo', items: [] });
+
+  await view.runCtx({ act: 'refresh' });
+
+  expect(api.sftpList).toHaveBeenCalledExactlyOnceWith(session.connId, '/home/demo', true);
+  expect(session.directoryReady).toBe(true);
+  expect(view.$message.warning).not.toHaveBeenCalled();
+});
+
 it('目录未就绪时双击和右键上传都不会提交文件', async () => {
   Object.assign(session, { directoryReady: false, remotePath: '/' });
   view.s = session;

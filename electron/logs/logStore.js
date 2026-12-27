@@ -75,6 +75,14 @@ function sanitizeMeta(meta, ancestors = new WeakSet()) {
   return undefined;
 }
 
+function readEntry(buf, start, end) {
+  try {
+    const entry = JSON.parse(buf.toString('utf8', start, end));
+    if (entry && typeof entry.time === 'number') return entry;
+  } catch (_) {}
+  return null;
+}
+
 function makeTester(level, needle) {
   return (e) => {
     if (!e || typeof e.time !== 'number') return false;
@@ -135,17 +143,24 @@ class LogStore {
     if (!Number.isFinite(n) || n <= 0) return this.totalBytes;
     this.totalBytes = n;
     this.keepBackups = this._backupCount(n);
-    for (let i = this.keepBackups + 1; ; i++) {
-      const extra = this.logFile + '.' + i;
-      if (!fs.existsSync(extra)) break;
-      try {
-        fs.rmSync(extra, { force: true });
-      } catch (_) {
-        break;
+    try {
+      for (const name of this._rotatedNames()) {
+        if (Number(name.slice('app.log.'.length)) <= this.keepBackups) continue;
+        try { fs.rmSync(path.join(this.dir, name), { force: true }); }
+        catch (error) { console.error('[log] retention cleanup failed', error.message); }
       }
-    }
+    } catch (error) { console.error('[log] retention enumeration failed', error.message); }
     this._forget();
     return this.totalBytes;
+  }
+
+  _rotatedNames() {
+    try {
+      return fs.readdirSync(this.dir).filter((name) => /^app\.log\.[1-9]\d*$/.test(name));
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
   }
 
   /** 日志目录跟随「存储位置」：后续写入与查询都指向新目录 */
@@ -251,7 +266,7 @@ class LogStore {
     return e;
   }
 
-  /** 只把以换行收尾的非空行记进索引：写坏了的尾巴不入账，下次查询重看，total 因此不会虚高 */
+  /** 只索引以换行收尾的有效记录，截断尾行等下次查询再检查。 */
   async _scan(e, file, from) {
     if (e.size <= from) return;
     const buf = await this._readRange(file, from, e.size - from);
@@ -260,7 +275,7 @@ class LogStore {
     for (;;) {
       const nl = buf.indexOf(0x0a, pos);
       if (nl < 0) break;
-      if (nl > pos) {
+      if (nl > pos && readEntry(buf, pos, nl)) {
         e.starts.push(from + pos);
         e.ends.push(from + nl);
       }
@@ -287,10 +302,7 @@ class LogStore {
       return e.ranges;
     }
     for (let n = e.upto; n < len; n++) {
-      let entry = null;
-      try {
-        entry = JSON.parse(buf.toString('utf8', e.starts[n] - a, e.ends[n] - a));
-      } catch (_) {}
+      const entry = readEntry(buf, e.starts[n] - a, e.ends[n] - a);
       if (test(entry)) e.ranges.push(n);
       if ((n - e.upto + 1) % FILTER_YIELD_LINES === 0) await new Promise((resolve) => setImmediate(resolve));
     }
@@ -316,11 +328,8 @@ class LogStore {
       return out;
     }
     for (const n of idx) {
-      let entry = null;
-      try {
-        entry = JSON.parse(buf.toString('utf8', e.starts[n] - a, e.ends[n] - a));
-      } catch (_) {}
-      if (entry && typeof entry.time === 'number') out.push(entry);
+      const entry = readEntry(buf, e.starts[n] - a, e.ends[n] - a);
+      if (entry) out.push(entry);
     }
     return out;
   }
@@ -408,8 +417,11 @@ class LogStore {
   _clear() {
     this._forget();
     const failures = [];
-    for (let i = 0; i <= this.keepBackups; i++) {
-      const file = i === 0 ? this.logFile : this.logFile + '.' + i;
+    let names = ['app.log'];
+    try { names = names.concat(this._rotatedNames()); }
+    catch (error) { failures.push(error); }
+    for (const name of names) {
+      const file = path.join(this.dir, name);
       try {
         fs.rmSync(file, { force: true });
       } catch (error) {
@@ -462,13 +474,18 @@ class LogStore {
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
+    const needsSeparator = size && (await this._readRange(this.logFile, size - 1, 1))[0] !== 0x0a;
+    if (needsSeparator && size <= this.maxBytes) lines[0] = '\n' + lines[0];
     let start = 0;
     for (let i = 0; i < lines.length; i++) {
       if (size > this.maxBytes) {
         if (i > start) await fs.promises.appendFile(this.logFile, lines.slice(start, i).join(''), 'utf8');
         const rotated = await this._rotate();
         start = i;
-        if (!rotated) break;
+        if (!rotated) {
+          if (i === 0 && needsSeparator) lines[0] = '\n' + lines[0];
+          break;
+        }
         size = 0;
       }
       size += Buffer.byteLength(lines[i], 'utf8');

@@ -135,6 +135,35 @@ describe('凭证加密落盘', () => {
     expect(readStore(store.file).settings.zoom).toBe(120);
   });
 
+  it.each(['create', 'update', 'remember'])('凭证先被删除时拒绝保存新的引用 (%s)', async (operation) => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    await store.createGroup({ name: 'fixture group' });
+    const gid = store.snapshot().groups.at(-1).id;
+    const { asset } = await store.createAsset(gid, { host: 'fixture.invalid', methods: { ssh: {} } });
+    await store.createCredential({ name: 'fixture credential', pass: 'fixture' });
+    const cid = store.snapshot().credentials[0].id;
+    const auth = { mode: 'credential', credentialId: cid };
+    const deleting = store.deleteCredential(cid);
+    const saving = operation === 'create' ? store.createAsset(gid, { auth })
+      : operation === 'update' ? store.updateAsset(asset.id, { methods: { ssh: { auth: { use: 'custom', ...auth } } } })
+        : store.rememberMethodAuth(asset.id, 'ssh', auth);
+    await expect(saving).rejects.toThrow();
+    await deleting;
+    expect(readStore(store.file).groups.find((group) => group.id === gid).nodes).toEqual([asset]);
+  });
+
+  it('凭证拖放到自身保持顺序', async () => {
+    const { AssetStore } = await loadStore();
+    const store = new AssetStore();
+    await store.init();
+    for (const name of ['first', 'second', 'third']) await store.createCredential({ name });
+    const before = store.snapshot().credentials;
+    await store.reorderCredential({ fromId: before[0].id, beforeId: before[0].id });
+    expect(store.snapshot().credentials).toEqual(before);
+  });
+
   it('备份恢复按最终资产和凭证校验主凭证与方式级引用', async () => {
     const { AssetStore } = await loadStore();
     const store = new AssetStore();
@@ -506,6 +535,28 @@ describe('凭证加密落盘', () => {
     await store.setCustomPath(target);
     expect(store.library).toBe(scope);
     expect(scope.dataDir).toBe(target);
+  });
+
+  it('迁移清理如实报告保留的旧库，也不会把原本不存在的备份算作已删除', async () => {
+    const { AssetStore } = await loadStore();
+    const logger = { warn: vi.fn(), info: vi.fn() };
+    const store = new AssetStore(logger);
+    await store.init();
+    const originalFile = store.file;
+    const originalDir = store.dataDir();
+    await store.setCustomPath(path.join(tmp, 'new-location'));
+    expect(fs.existsSync(originalFile + '.bak')).toBe(false);
+    const blocked = Object.assign(new Error('file in use'), { code: 'EBUSY' });
+    const rm = vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => { throw blocked; });
+    try {
+      expect(store.discardMovedFiles(originalDir)).toEqual({ removed: [], remaining: ['novoterminal.json'] });
+      expect(fs.existsSync(originalFile)).toBe(true);
+      expect(logger.warn).toHaveBeenCalledWith('assets', 'old library file could not be removed', expect.objectContaining({ code: 'EBUSY' }));
+    } finally {
+      rm.mockRestore();
+    }
+    expect(store.discardMovedFiles(originalDir)).toEqual({ removed: ['novoterminal.json'], remaining: [] });
+    expect(await store.verifyActiveFile()).toBe(true);
   });
 
   it('选择当前数据目录的联接不会切库或重写数据位置', async () => {

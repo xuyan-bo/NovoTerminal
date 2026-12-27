@@ -1,3 +1,4 @@
+import { toRaw } from 'vue';
 import { api, unwrap, store, setAiTargets, setAiSession, dropAiSession, releaseAiTarget, retainWorkspaceTargetTransport, aiTargetRefCount, findAsset, sshAssets } from '@/src/store';
 
 /** 执行目标上限：与主进程 aiManager 的 TARGET_CAP 一致，超出部分提示分批。 */
@@ -27,15 +28,17 @@ export const targetScope = {
     retainWorkspaceTargetTransport(assetId);
     if (store.aiSessions[assetId]?.state === 'ready') return;
     setAiSession(assetId, '', 'connecting');
+    const pending = toRaw(store.aiSessions[assetId]);
+    const current = () => !this._disposed && toRaw(store.aiSessions[assetId]) === pending && aiTargetRefCount(assetId) > 0;
     const connection = api.aiTargetConnect(assetId, automatic).then((result) => {
       const { sessionId } = unwrap(result);
-      if (this._disposed || aiTargetRefCount(assetId) === 0) {
+      if (!current()) {
         api.sshDisconnect(sessionId).catch(() => {});
         return;
       }
       setAiSession(assetId, sessionId, 'ready');
     }).catch(() => {
-      if (!this._disposed && aiTargetRefCount(assetId) > 0) setAiSession(assetId, '', 'error');
+      if (current()) setAiSession(assetId, '', 'error');
     }).finally(() => this._workspaceConnections.delete(assetId));
     this._workspaceConnections.set(assetId, connection);
     return connection;
@@ -65,18 +68,18 @@ export const targetScope = {
       if (!assetId || assetId === hostAssetId) continue;
       if (!want.includes(assetId)) want.push(assetId);
     }
-    // 先登记目标范围再建连：建连成功后的引用计数检查以 aiTargets 已含该资产为前提。
-    // 换加载另一条会话时目标表会被替换：旧范围里这次不带上的目标，引用归零就断开其后台通道
-    for (const assetId of store.aiTargets[this.scopeKey] || []) {
-      if (!want.includes(assetId) && aiTargetRefCount(assetId) <= 1) dropAiSession(assetId);
+    const selected = want.slice(0, TARGET_CAP);
+    const previous = store.aiTargets[this.scopeKey] || [];
+    setAiTargets(this.scopeKey, selected);
+    for (const assetId of previous) {
+      if (aiTargetRefCount(assetId) === 0) dropAiSession(assetId);
     }
-    setAiTargets(this.scopeKey, want.slice(0, TARGET_CAP));
     if (this.workspace) {
-      await Promise.all(sshAssets().filter((asset) => this.targetIds.includes(asset.id))
+      await Promise.all(sshAssets().filter((asset) => selected.includes(asset.id))
         .map((asset) => this.connectWorkspaceTarget(asset.id)));
       return;
     }
-    await Promise.all(want.slice(0, TARGET_CAP).map(async (assetId) => {
+    await Promise.all(selected.map(async (assetId) => {
       const live = store.aiSessions[assetId];
       // 连接中/已就绪的复用；失败的红点在这次重试
       if (live && (live.state === 'connecting' || live.state === 'ready')) return;
@@ -84,21 +87,17 @@ export const targetScope = {
       const asset = hit && hit.asset;
       if (!asset || !(asset.methods && asset.methods.ssh)) return;
       setAiSession(assetId, '', 'connecting');
+      const pending = toRaw(store.aiSessions[assetId]);
+      const current = () => toRaw(store.aiSessions[assetId]) === pending;
       try {
         const r = unwrap(await api.aiTargetConnect(assetId));
-        // 等待期间目标可能已被移除（引用归零）：到手的会话立即收回，不留孤儿登记
-        if (aiTargetRefCount(assetId) === 0) {
-          dropAiSession(assetId);
+        if (!current()) {
           api.sshDisconnect(r.sessionId).catch(() => {});
           return;
         }
         setAiSession(assetId, r.sessionId, 'ready');
       } catch {
-        if (aiTargetRefCount(assetId) === 0) {
-          dropAiSession(assetId);
-          return;
-        }
-        setAiSession(assetId, '', 'error');
+        if (current()) setAiSession(assetId, '', 'error');
       }
     }));
   },

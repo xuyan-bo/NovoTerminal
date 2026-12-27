@@ -2,10 +2,8 @@ const { screen } = require('electron');
 const path = require('path');
 
 /**
- * 窗口默认尺寸统一挂主窗口的基准尺寸上：主窗口取工作区比例，子窗口再取这个基准的比例。
- * 基准来自工作区而非主窗口当前 bounds，所以用户拉伸主窗口时子窗口不会跟着变，但三档比例同一基准换算，
- * 换机器或换分辨率后彼此的相对大小保持一致。floor 只在小屏兜底，不会超出基准区域。
- * workAreaSize 是 DIP，已含系统缩放。
+ * 主窗口按工作区比例计算启动尺寸，再应用上限；子窗口按这套基准计算默认尺寸。
+ * workAreaSize 和尺寸上限均使用 DIP。floor 只在小屏兜底，不会超出基准区域。
  */
 const MAIN_WIN = { rw: 0.875, rh: 0.897, floorW: 1375, floorH: 805 };
 // 拆分会话多为放大看单条终端/桌面，需接近主窗口但露出主窗口边缘以便拖回；SFTP 本地+远端双栏加传输队列最吃宽度
@@ -21,7 +19,11 @@ function sizedTo(base, { rw, rh, floorW, floorH }) {
 
 /** 主窗口在指定工作区上的尺寸；子窗口都以此为基准 */
 function mainWinSize(area) {
-  return sizedTo(area || screen.getPrimaryDisplay().workAreaSize, MAIN_WIN);
+  const { width, height } = sizedTo(area || screen.getPrimaryDisplay().workAreaSize, MAIN_WIN);
+  return {
+    width: Math.min(width, 1500),
+    height: Math.min(height, 840),
+  };
 }
 
 const windowChrome = process.platform === 'darwin'

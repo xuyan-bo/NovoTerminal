@@ -10,6 +10,31 @@ import { compileFunction } from 'node:vm';
 const require = createRequire(import.meta.url);
 const { RdpProxy } = require('@/electron/session/RdpProxy');
 
+it.each([
+  ['rdp', 'reload'], ['rdp', 'shutdown'], ['vnc', 'reload'], ['vnc', 'shutdown'],
+])('%s 监听启动后若遇到 %s，迟到的监听会被释放', async (protocol, reason) => {
+  const title = protocol === 'rdp' ? 'Rdp' : 'Vnc';
+  const filename = require.resolve(`@/electron/${protocol}/${title}SessionManager`);
+  const mod = { exports: {} };
+  const listening = Promise.withResolvers();
+  const stop = vi.fn();
+  compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
+    if (id === 'electron') return { webContents: { fromId: () => ({ isDestroyed: () => false }) } };
+    if (id === `@/electron/session/${title}Proxy`) {
+      return { [title + 'Proxy']: class { start() { return listening.promise; } stop() { stop(); } } };
+    }
+    return require(id);
+  }, mod);
+  const manager = new mod.exports[title + 'SessionManager']({});
+  const connecting = manager.connect({ ownerId: 1, asset: { host: 'fixture.invalid' } });
+  if (reason === 'reload') manager.closeOwner(1);
+  else manager.destroyAll();
+  listening.resolve({ wsUrl: 'ws://127.0.0.1:12345', port: 12345 });
+  await expect(connecting).rejects.toMatchObject({ code: protocol.toUpperCase() + '_CANCELED' });
+  expect(stop).toHaveBeenCalledOnce();
+  expect(manager.sessions.size).toBe(0);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -51,12 +76,14 @@ it('RDP 代理等待 X.224 时对端关闭会结束握手', async () => {
   await pending;
 });
 
-it('RDP 代理在 TLS 就绪前关闭时结束握手并释放超时计时器', async () => {
+it('RDP 代理在 TLS 建立时立即登记资源，关闭时释放超时计时器', async () => {
   vi.useFakeTimers();
   const { tcp, secure, handshake } = handshakeFixture();
   let failure;
-  const pending = handshake('fixture.invalid', 3389, Buffer.from('fixture'), false).catch((error) => { failure = error; });
+  const register = vi.fn();
+  const pending = handshake('fixture.invalid', 3389, Buffer.from('fixture'), false, register).catch((error) => { failure = error; });
   tcp.emit('data', Buffer.from([3, 0, 0, 11, 6, 0xd0, 0, 0, 0, 0, 0]));
+  expect(register.mock.calls).toEqual([[tcp], [secure]]);
   secure.emit('close');
   await Promise.resolve();
   expect(failure).toBeInstanceOf(Error);

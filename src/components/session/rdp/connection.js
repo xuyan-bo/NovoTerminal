@@ -36,6 +36,11 @@ const RDP_ERROR_KIND_KEYS = {
 /** 认证失败后当场自动重问几次（与主进程 SSH_AUTH_RETRY 同值） */
 const RDP_AUTH_RETRY = 2;
 
+function isAuthError(error) {
+  const kind = typeof error?.kind === 'function' ? error.kind() : -1;
+  return kind === 1 || kind === 2;
+}
+
 export default {
   errText(e) {
     const v = e && typeof e === 'object' ? e : null;
@@ -70,8 +75,7 @@ export default {
   },
   /** IronErrorKind 1/2 是口令类错误：记下重问标记，错误文案照旧返回给用户 */
   authErrorText(e) {
-    const kind = e && typeof e.kind === 'function' ? e.kind() : -1;
-    this._lastAuthError = kind === 1 || kind === 2;
+    this._lastAuthError = isAuthError(e);
     if (this._lastAuthError) this._reask = true;
     return this.errUserText(e);
   },
@@ -88,7 +92,6 @@ export default {
   },
   async connect() {
     this.disconnectNow(true);
-    this._closing = false;
     const version = this._connectVersion;
     this.status = 'connecting';
     this.statusDetail = '';
@@ -116,20 +119,21 @@ export default {
     }
     this.liveSessionId = r.sessionId;
 
+    let endedVersion;
     this.offState = api.onRdpState((ev) => {
       if (!ev || ev.sessionId !== this.liveSessionId) return;
       // 代理的 connected 只到 TCP+TLS 与 RDCleanPath，认证仍发生在 wasm 侧，不能提前翻绿：
       // builder.connect() 取回 Session 才算连上，与 VNC 故意忽略代理 ready 是同一条口径。
       if (ev.type === 'ended') {
-        // 代理在报错后紧接着也会结束，不能让随后的 ended 把失败原因抹成「已断开」。
-        if (this.status === 'error') return;
-        this.status = 'ended';
-        this.statusDetail = '';
-        this._clearScreen();
+        // 握手中的正常断链交给 WASM 报认证结果，保留重新询问凭证的机会。
+        if (this.status === 'connected') {
+          this.disconnectNow(false);
+          endedVersion = this._connectVersion;
+        }
       } else if (ev.type === 'error') {
+        this.disconnectNow(true);
         this.status = 'error';
         this.statusDetail = this.errText(ev);
-        this._clearScreen();
       }
     });
 
@@ -240,18 +244,19 @@ export default {
           if (this.session === session) this.cleanupSession(session);
         })
         .catch((e) => {
-          if (this._closing) return;
+          const currentSession = this.session === session;
+          // 代理可能先结束，随后 WASM 才报认证拒绝。新一轮连接开始后旧错误作废。
+          const lateAuthError = !this._disposed && endedVersion === this._connectVersion && isAuthError(e);
+          if (!currentSession && !lateAuthError) return;
           console.error('[rdp] session.run error:', e);
-          if (this.session === session) {
-            api.logWrite?.({
-              level: 'warn', source: 'rdp', message: 'rdp session runtime failed',
-              meta: { sessionId: r.sessionId, code: 'RDP_RUNTIME' },
-            })?.catch(() => {});
-            this.disconnectNow(true);
-            this.status = 'error';
-            this.statusDetail = this.authErrorText(e);
-            this.retryAuth();
-          }
+          api.logWrite?.({
+            level: 'warn', source: 'rdp', message: 'rdp session runtime failed',
+            meta: { sessionId: r.sessionId, code: 'RDP_RUNTIME' },
+          })?.catch(() => {});
+          if (currentSession) this.disconnectNow(true);
+          this.status = 'error';
+          this.statusDetail = this.authErrorText(e);
+          this.retryAuth();
         });
 
       refresh().catch(() => {});

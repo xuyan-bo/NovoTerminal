@@ -128,6 +128,25 @@ it.each(['校验表单', '合并审批规则'])('重新打开后旧保存停止�
   expect(dialog.form.zoom).toBe(125);
 });
 
+it('设置重新打开并读取期间，快照刷新不会恢复上一次取消的外观草稿', async () => {
+  const dialog = makeDialog();
+  api.getSettings.mockResolvedValueOnce({ theme: 'light' });
+  await dialog.load();
+  dialog.form.theme = 'dark';
+  SettingsDialog.computed.visible.set.call(dialog, false);
+  dialog.applyAppearance.mockClear();
+  const response = Promise.withResolvers();
+  api.getSettings.mockReturnValueOnce(response.promise);
+  const loading = dialog.load();
+
+  SettingsDialog.watch.persistedSettings.call(dialog);
+  expect(dialog.applyAppearance).not.toHaveBeenCalled();
+
+  response.resolve({ theme: 'light' });
+  await loading;
+  expect(dialog.applyAppearance).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ theme: 'light' }));
+});
+
 it('关闭设置后忽略尚未完成的加载，不重新应用临时外观', async () => {
   const dialog = makeDialog();
   store.snapshot = { settings: { theme: 'light' } };

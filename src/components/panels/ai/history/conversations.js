@@ -43,10 +43,12 @@ export const conversations = {
     if (this.recordId) { this.parkCurrent(); this.clearLocal(true); this.refreshHistory(); return; }
     if (!api.aiArchiveSession) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
     this.archiveBusy = true;
-    // 归档后会话改由记录键标识：先记下当前槽位，草稿要跟着搬到记录键上
+    const { sessionId, convKey, _loadSeq, _terminalRevision } = this;
+    const current = () => !this._disposed && this.sessionId === sessionId && this.convKey === convKey
+      && this._loadSeq === _loadSeq && this._terminalRevision === _terminalRevision;
     try {
-      const r = unwrap(await api.aiArchiveSession({ sessionId: this.sessionId, convId: this.convKey, title: this.sessionTitle }));
-      if (this._disposed) return;
+      const r = unwrap(await api.aiArchiveSession({ sessionId, convId: convKey, title: this.sessionTitle }));
+      if (!current()) return;
       this.clearLocal();
       if (r && r.archived) {
         this.$message.success(t('ai.archived', { name: r.archived.title || t('ai.untitled') }));
@@ -54,7 +56,7 @@ export const conversations = {
         this.refreshHistory();
       }
     } catch (e) {
-      this.reportHistoryActionError(e);
+      if (current()) this.reportHistoryActionError(e);
     } finally {
       this.archiveBusy = false;
     }
@@ -104,6 +106,7 @@ export const conversations = {
     this.ctx = { ...EMPTY_CTX };
     // 新会话自己没在跑：不清掉会把上一场会话的忙状态带过来，发送时被误排进队列
     this.running = false;
+    this.compacting = false;
     this.stopping = false;
     this.agentOpen = false;
     this.agentView = null;

@@ -75,13 +75,13 @@ export default {
     this.openCtxAt(e, side, f, items);
   },
   /** 远端侧（以及本机→远端的上传）要先有连接；本机侧操作不该依赖有没有页签。 */
-  needRemote() {
+  needRemote(requireDirectory = true) {
     const s = this.s;
     if (!s?.connId) {
       this.$message.warning(t('err.SFTP_NO_CONN'));
       return null;
     }
-    if (s.directoryReady === false) {
+    if (requireDirectory && s.directoryReady === false) {
       this.$message.warning(t('err.SFTP_LIST'));
       return null;
     }
@@ -91,7 +91,7 @@ export default {
     const { side, item } = this.ctx;
     this.closeCtx();
     const needsRemote = side === 'remote' || it.act.indexOf('upload') === 0 || it.act === 'paste';
-    const s = needsRemote ? this.needRemote() : this.s;
+    const s = needsRemote ? this.needRemote(it.act !== 'refresh') : this.s;
     if (needsRemote && !s) return;
     const targets = this.selItems(side);
     const list = targets.length ? targets : item ? [item] : [];
@@ -105,7 +105,7 @@ export default {
       if (side === 'local') {
         if (this.localPath === localPath) return this.goLocal(localPath);
       } else if (sameConnection() && s.remotePath === remotePath) {
-        return this.goRemote(s, remotePath);
+        return this.goRemote(s, s.directoryReady === false ? s.remoteHome : remotePath);
       }
     };
     // 与面板拖拽那条同源：文件走 downloadPaths，目录走聚合任务，队列里能看到进度也能暂停取消

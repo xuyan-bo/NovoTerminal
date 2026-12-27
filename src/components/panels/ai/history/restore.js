@@ -272,6 +272,7 @@ export const restore = {
       this.items = [];
       this.queued = this.queuedByConv[key] || [];
       this.running = !!s.running;
+      this.compacting = false;
       this.stopping = false;
       this.error = null;
       this.follow = true;

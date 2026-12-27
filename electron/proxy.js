@@ -48,18 +48,26 @@ function setProxyConfig(network) {
 
 /** 启动时与保存设置后都调这一个口子；旧连接要掐掉，否则 keep-alive 会继续走老路由 */
 let appliedConfig;
+let pendingConnectionClose = false;
 let applyTail = Promise.resolve();
 
-function applyProxy(network) {
+function applyProxy(network, log) {
   const config = setProxyConfig(network);
   const applying = applyTail.then(async () => {
-    if (isDeepStrictEqual(config, appliedConfig)) return null;
+    const changed = !isDeepStrictEqual(config, appliedConfig);
+    if (!changed && !pendingConnectionClose) return null;
     const { session } = require('electron');
-    await session.defaultSession.setProxy(config);
-    appliedConfig = config;
+    if (changed) {
+      await session.defaultSession.setProxy(config);
+      appliedConfig = config;
+      pendingConnectionClose = true;
+    }
     try {
       await session.defaultSession.closeAllConnections();
-    } catch (_) { /* 关闭失败不影响新连接按新配置建立 */ }
+      pendingConnectionClose = false;
+    } catch (error) {
+      log?.warn('settings', 'old proxy connections could not be closed', { mode: config.mode, code: error.code });
+    }
     return { mode: config.mode };
   });
   applyTail = applying.catch(() => {});
@@ -126,7 +134,11 @@ async function chromiumManualFetch(net, session, input, init) {
       reject(source.signal.reason);
     };
     source.signal.addEventListener('abort', abort, { once: true });
-    request.once('close', () => source.signal.removeEventListener('abort', abort));
+    request.once('close', () => {
+      source.signal.removeEventListener('abort', abort);
+      reject(source.signal.aborted ? source.signal.reason
+        : Object.assign(new Error('Chromium request closed before a response'), { code: 'PROXY_REQUEST_CLOSED' }));
+    });
     request.once('error', reject);
     // session.fetch() cancels manual redirects before returning headers.
     request.once('redirect', (status, _method, target) => {

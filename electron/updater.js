@@ -40,6 +40,7 @@ const pendingInstallers = new Map();
 const downloads = new Map();
 let selectedVersion = '';
 let installing;
+let staleInstallerCleanup;
 
 function mode() {
   if (!app.isPackaged) return 'manual';
@@ -126,6 +127,7 @@ async function runDownload(asset, version) {
   if (!asset || !asset.url) {
     throw Object.assign(new Error('no installer asset'), { code: 'UPDATE_UNAVAILABLE' });
   }
+  await cleanStaleInstaller();
   if (!version || version !== selectedVersion) {
     throw Object.assign(new Error('The available update version changed'), { code: 'UPDATE_VERSION_CHANGED' });
   }
@@ -253,12 +255,11 @@ function install(version) {
 }
 
 /** 清理上次残留的安装包，避免临时目录堆积；启动时调用一次即可 */
-async function cleanStaleInstaller() {
-  try {
-    await fsp.rm(UPDATE_DIR, { recursive: true, force: true });
-  } catch (_) {
-    /* 目录不存在或文件被占用都无所谓 */
-  }
+function cleanStaleInstaller() {
+  staleInstallerCleanup ??= fsp.rm(UPDATE_DIR, { recursive: true, force: true }).catch((error) => {
+    logger?.warn('update', 'stale installer cleanup failed', { code: error.code });
+  });
+  return staleInstallerCleanup;
 }
 
 /** 发行版标签只认数字版本前缀，V/v 前缀均可且缺位补 0（V1.0.0 与 1.0 等价），杂字符（v3.9.2last 之类）按可比部分处理 */

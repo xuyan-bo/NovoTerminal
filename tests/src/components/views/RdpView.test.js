@@ -157,7 +157,7 @@ it('内置 RDP 首次发送数字键前同步 Num Lock，失焦后重新同步',
   expect(rdp.session.releaseAllInputs).toHaveBeenCalledOnce();
 });
 
-it('RDP 运行失败后释放输入、代理状态订阅和尺寸观察器', async () => {
+it.each(['runtime error', 'proxy ended', 'auth error after proxy ended', 'auth error after reconnect'])('RDP 会话结束时释放资源并只重试当前会话的认证失败 (%s)', async (reason) => {
   const running = Promise.withResolvers();
   const disposeInput = vi.fn();
   const offState = vi.fn();
@@ -166,7 +166,8 @@ it('RDP 运行失败后释放输入、代理状态订阅和尺寸观察器', asy
   api.rdpConnect.mockResolvedValue({ sessionId: 'rdp-fixture', host: 'fixture.invalid' });
   api.sessionAuth.mockResolvedValue({});
   api.onRdpState.mockReturnValue(offState);
-  api.rdpDisconnect.mockResolvedValue({});
+  api.rdpDisconnect.mockClear().mockResolvedValue({});
+  api.onRdpState.mockClear();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('window', { screen: { width: 800, height: 600 } });
   vi.stubGlobal('ResizeObserver', class {
@@ -176,15 +177,65 @@ it('RDP 运行失败后释放输入、代理状态订阅和尺寸观察器', asy
   const screen = {
     ...RdpView.methods, _connectVersion: 0, $refs: { canvas: {}, screenEl: {} },
     _startClipPoll: vi.fn(), _applyScale: vi.fn(), _clearScreen: vi.fn(),
+    retryAuth: vi.fn(),
     setupInput() { this._disposeInput = disposeInput; },
   };
   await screen.connect();
   expect(screen.status).toBe('connected');
-  running.reject(new Error('runtime failure'));
-  await vi.waitFor(() => expect(screen.status).toBe('error'));
+  if (reason === 'runtime error') {
+    running.reject(new Error('runtime failure'));
+    await vi.waitFor(() => expect(screen.status).toBe('error'));
+  } else {
+    api.onRdpState.mock.calls[0][0]({ sessionId: 'rdp-fixture', type: 'ended' });
+    expect(screen.status).toBe('ended');
+    if (reason === 'proxy ended') running.resolve();
+    else {
+      if (reason === 'auth error after reconnect') {
+        screen._connectVersion++;
+        screen.status = 'connecting';
+      }
+      running.reject(Object.assign(new Error('logon failure'), { kind: () => 2 }));
+      await new Promise(setImmediate);
+      if (reason === 'auth error after proxy ended') {
+        expect(screen.status).toBe('error');
+        expect(screen.retryAuth).toHaveBeenCalledOnce();
+      } else {
+        expect(screen.status).toBe('connecting');
+        expect(screen.retryAuth).not.toHaveBeenCalled();
+      }
+    }
+  }
   expect(screen.liveSessionId).toBeNull();
   expect(disposeInput).toHaveBeenCalledOnce();
   expect(offState).toHaveBeenCalledOnce();
   expect(disconnectObserver).toHaveBeenCalledOnce();
   expect(api.rdpDisconnect).toHaveBeenCalledExactlyOnceWith('rdp-fixture');
+});
+
+it('RDP 代理在认证期间报错时立即清理，迟到的认证回复不能启动会话', async () => {
+  const auth = Promise.withResolvers();
+  const off = vi.fn();
+  run.mockClear();
+  api.rdpConnect.mockResolvedValueOnce({ sessionId: 'rdp-failed', host: 'fixture.invalid' });
+  api.rdpDisconnect.mockClear().mockResolvedValue({});
+  api.onRdpState.mockClear().mockReturnValueOnce(off);
+  api.sessionAuth.mockClear().mockReturnValueOnce(auth.promise);
+  vi.stubGlobal('window', { screen: { width: 800, height: 600 } });
+  const screen = {
+    ...RdpView.methods, _connectVersion: 0, $refs: { canvas: {}, screenEl: {} },
+    _startClipPoll: vi.fn(), _applyScale: vi.fn(), _clearScreen: vi.fn(), setupInput: vi.fn(),
+  };
+  const connecting = screen.connect();
+  await vi.waitFor(() => expect(api.sessionAuth).toHaveBeenCalledOnce());
+  const notify = api.onRdpState.mock.calls[0][0];
+  notify({ sessionId: 'rdp-failed', type: 'error', message: 'proxy closed' });
+  notify({ sessionId: 'rdp-failed', type: 'ended' });
+  auth.resolve({});
+  await connecting;
+  expect(screen.status).toBe('error');
+  expect(screen.statusDetail).toBe('proxy closed');
+  expect(screen.liveSessionId).toBeNull();
+  expect(off).toHaveBeenCalledOnce();
+  expect(api.rdpDisconnect).toHaveBeenCalledExactlyOnceWith('rdp-failed');
+  expect(run).not.toHaveBeenCalled();
 });

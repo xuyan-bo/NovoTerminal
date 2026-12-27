@@ -359,7 +359,7 @@ export default {
     },
     /** 任何 store:changed 都会 refresh() 并按已落盘值重贴外观，弹窗开着时未保存的预览不能被它打回。 */
     persistedSettings() {
-      if (this.visible) this.applyAppearance(this.form);
+      if (this.visible && this.settingsLoaded) this.applyAppearance(this.form);
     },
     /** 跟随系统时 OS 明暗翻转会晚一步生效：与手动切深浅一样，背景回该明暗的默认首项并同步推荐主题色。 */
     systemThemeTickValue() {

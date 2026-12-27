@@ -24,7 +24,7 @@ module.exports = function registerStoreIpc(ctx) {
     await logStore.setTotalBytes(clampedLogTotalMb(settings.logTotalMb) * MB);
     applyZoom();
     if (syncAutoLaunch) applyAutoLaunch(settings.autoLaunch);
-    await applyProxy(settings.network).catch((e) => {
+    await applyProxy(settings.network, logger).catch((e) => {
       logger.warn('settings', 'proxy apply failed after loading settings', { reason, code: e.code, message: e.message });
     });
     rebuildTrayMenu();
@@ -167,7 +167,7 @@ module.exports = function registerStoreIpc(ctx) {
     if ('autoLaunch' in clean) applyAutoLaunch(clean.autoLaunch);
     // 重设代理会关闭现有连接，直接保存其它设置时应保留正在进行的请求。
     if ('network' in clean) {
-      await applyProxy(s.network).then((r) => {
+      await applyProxy(s.network, logger).then((r) => {
         if (r) logger.info('settings', 'proxy applied', { mode: r.mode });
       }).catch((e) => {
         logger.warn('settings', 'proxy apply failed', { code: e.code, message: e.message });
@@ -238,11 +238,23 @@ module.exports = function registerStoreIpc(ctx) {
       throw e;
     }
     if (sender.isDestroyed() || !isMainWindow(sender)) throw untrustedSenderError();
+    let staging;
     try {
-      await fs.promises.writeFile(r.filePath, buffer);
+      staging = await fs.promises.mkdtemp(path.join(path.dirname(r.filePath), '.novo-backup-'));
+      const staged = path.join(staging, 'backup.ntbak');
+      await fs.promises.writeFile(staged, buffer);
+      if (sender.isDestroyed() || !isMainWindow(sender)) throw untrustedSenderError();
+      if (store.dataDir() !== expectedDir) throw Object.assign(new Error('The active data library changed'), { code: 'BACKUP_LIBRARY_CHANGED' });
+      await fs.promises.rename(staged, r.filePath);
     } catch (e) {
       logger.error('backup', 'backup write failed', { file: path.basename(r.filePath), code: e.code, message: e.message });
       throw e;
+    } finally {
+      if (staging) {
+        await fs.promises.rm(staging, { recursive: true, force: true }).catch((error) => {
+          logger.warn('backup', 'backup export staging cleanup failed', { code: error.code });
+        });
+      }
     }
     logger.info('backup', 'backup exported', { include, bytes: buffer.length, file: path.basename(r.filePath) });
     return { ok: true, path: r.filePath, bytes: buffer.length };

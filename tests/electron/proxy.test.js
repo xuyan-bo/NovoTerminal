@@ -70,6 +70,52 @@ it('并发保存手动代理和直连时，按顺序应用并以最后一次保�
   expect(closeAllConnections).toHaveBeenCalledTimes(3);
 });
 
+it('关闭旧连接失败后，保存相同代理会重试清理且无需重复设置代理规则', async () => {
+  const setProxy = vi.fn().mockResolvedValue(undefined);
+  const closeAllConnections = vi.fn().mockRejectedValueOnce(new Error('network service busy')).mockResolvedValue(undefined);
+  session.defaultSession = { setProxy, closeAllConnections };
+  const config = { proxyMode: 'none' };
+  const log = { warn: vi.fn() };
+  await proxy.applyProxy(config, log);
+  await proxy.applyProxy(config);
+  await proxy.applyProxy(config);
+  expect(setProxy).toHaveBeenCalledOnce();
+  expect(closeAllConnections).toHaveBeenCalledTimes(2);
+  expect(log.warn).toHaveBeenCalledExactlyOnceWith('settings', 'old proxy connections could not be closed', expect.objectContaining({ mode: 'direct' }));
+});
+
+it.each([false, true])('手动重定向请求在收到响应前关闭时结束等待并保留取消原因 (%s)', async (aborted) => {
+  const electronVersion = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+  const processType = Object.getOwnPropertyDescriptor(process, 'type');
+  const controller = new AbortController();
+  const reason = new Error('cancel fixture');
+  const request = Object.assign(new EventEmitter(), {
+    setHeader: vi.fn(),
+    abort() { this.emit('close'); },
+    end() {
+      queueMicrotask(() => {
+        if (aborted) controller.abort(reason);
+        else this.emit('close');
+      });
+    },
+  });
+  net.request = vi.fn(() => request);
+  session.defaultSession = {};
+  try {
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'fixture' });
+    Object.defineProperty(process, 'type', { configurable: true, value: 'browser' });
+    const pending = proxy.appFetch('https://fixture.invalid/start', { redirect: 'manual', signal: controller.signal }).catch((error) => error);
+    const result = await Promise.race([pending, new Promise((resolve) => setImmediate(resolve))]);
+    if (aborted) expect(result).toBe(reason);
+    else expect(result).toMatchObject({ code: 'PROXY_REQUEST_CLOSED' });
+  } finally {
+    if (electronVersion) Object.defineProperty(process.versions, 'electron', electronVersion);
+    else delete process.versions.electron;
+    if (processType) Object.defineProperty(process, 'type', processType);
+    else delete process.type;
+  }
+});
+
 it('共享探针分区等待上一轮关闭连接后才切换代理', async () => {
   const closing = Promise.withResolvers();
   const setProxy = vi.fn().mockResolvedValue(undefined);

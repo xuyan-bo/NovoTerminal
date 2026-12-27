@@ -1,11 +1,110 @@
 import { describe, it, expect, vi } from 'vitest';
 import AiAssistantPanel from '@/src/components/panels/AiAssistantPanel.vue';
-import { api } from '@/src/store';
+import { api, store, releaseAiTarget, releaseAiTargets, setAiTargets, setAiSession } from '@/src/store';
 import { newTurn } from '@/src/lib/ai/aiSession';
 
 vi.mock('@/src/store', async (importOriginal) => {
   const original = await importOriginal();
-  return { ...original, api: { aiHistory: vi.fn(), aiApprove: vi.fn(), aiCancel: vi.fn() } };
+  return {
+    ...original,
+    api: {
+      aiHistory: vi.fn(), aiApprove: vi.fn(), aiCancel: vi.fn(), aiArchiveSession: vi.fn(),
+      aiTargetConnect: vi.fn(), sshDisconnect: vi.fn(),
+    },
+  };
+});
+
+it.each(['切换模型', 'SSH 重连', '重新查询'])('%s后忽略旧的上下文用量回包', async (change) => {
+  const response = Promise.withResolvers();
+  api.aiHistory.mockReturnValueOnce(response.promise).mockResolvedValueOnce({ context: { used: 2 } });
+  const panel = {
+    ...AiAssistantPanel.methods, available: true, sessionId: 'ssh-old', convKey: '', modelKey: 'service::old',
+  };
+  const old = panel.refreshContext();
+  if (change === '切换模型') panel.modelKey = 'service::new';
+  if (change === 'SSH 重连') panel.sessionId = 'ssh-new';
+  if (change === '重新查询') await panel.refreshContext();
+  else panel.ctx = { used: 2 };
+  api.aiHistory.mockReset();
+  response.resolve({ context: { used: 1 } });
+  await old;
+  expect(panel.ctx).toEqual({ used: 2 });
+});
+
+it.each(['重连', '打开历史'])('归档回包到达时不清空%s后的对话', async (action) => {
+  const response = Promise.withResolvers();
+  api.aiArchiveSession.mockReturnValueOnce(response.promise);
+  const panel = {
+    ...AiAssistantPanel.methods, sessionId: 'ssh-old', convKey: '', items: [{ kind: 'user' }],
+    _terminalRevision: 1, _loadSeq: 1, clearLocal: vi.fn(),
+  };
+  const archiving = panel.newSession();
+  if (action === '重连') {
+    panel.sessionId = 'ssh-new';
+    panel._terminalRevision += 1;
+  } else {
+    panel._loadSeq += 1;
+  }
+  response.resolve({ ok: true });
+  await archiving;
+  expect(panel.clearLocal).not.toHaveBeenCalled();
+  expect(panel.archiveBusy).toBe(false);
+});
+
+it('新建工作台会话时清除上一场后台压缩的忙状态', async () => {
+  const panel = {
+    ...AiAssistantPanel.methods,
+    workspace: true, convKey: 'ws:old', running: true, compacting: true,
+    targetDlg: {}, liveRows: {}, saveDraft: vi.fn(), stopTypewriter: vi.fn(), pickDefaultModel: vi.fn(),
+    parkCurrent: vi.fn(), persistDraft: vi.fn(),
+  };
+  await panel.newSession();
+  expect(panel.convKey).not.toBe('ws:old');
+  expect(panel.running).toBe(false);
+  expect(panel.compacting).toBe(false);
+});
+
+it.each(['成功', '失败'])('重新添加目标后，旧连接%s不会覆盖新连接', async (outcome) => {
+  const groups = store.snapshot.groups;
+  const asset = { id: 'target-fixture', methods: { ssh: {} } };
+  const scopeKey = 'scope-fixture';
+  const response = Promise.withResolvers();
+  api.aiTargetConnect.mockReturnValueOnce(response.promise).mockResolvedValueOnce({ sessionId: 'ssh-new' });
+  api.sshDisconnect.mockClear().mockResolvedValue({});
+  store.snapshot.groups = [{ id: 'group-fixture', nodes: [asset] }];
+  const panel = { ...AiAssistantPanel.methods, scopeKey, workspace: false };
+  try {
+    const old = panel.resolveTargetAssets([asset.id]);
+    releaseAiTarget(scopeKey, asset.id);
+    await panel.resolveTargetAssets([asset.id]);
+    expect(store.aiSessions[asset.id]).toMatchObject({ state: 'ready', sessionId: 'ssh-new' });
+    if (outcome === '成功') response.resolve({ sessionId: 'ssh-old' });
+    else response.reject(new Error('old connection failed'));
+    await old;
+    expect(store.aiSessions[asset.id]).toMatchObject({ state: 'ready', sessionId: 'ssh-new' });
+    if (outcome === '成功') expect(api.sshDisconnect).toHaveBeenCalledExactlyOnceWith('ssh-old');
+    else expect(api.sshDisconnect).not.toHaveBeenCalled();
+  } finally {
+    releaseAiTarget(scopeKey, asset.id);
+    store.snapshot.groups = groups;
+  }
+});
+
+it('目标被排到上限之外时释放最后一个引用对应的后台连接', async () => {
+  const scopeKey = 'scope-cap-fixture';
+  const assetId = 'old-target-fixture';
+  const ids = Array.from({ length: 16 }, (_, i) => 'target-cap-' + i);
+  const panel = { ...AiAssistantPanel.methods, scopeKey, workspace: false };
+  setAiTargets(scopeKey, [assetId]);
+  setAiSession(assetId, 'ssh-dropped', 'ready');
+  try {
+    await panel.resolveTargetAssets([...ids, assetId]);
+    expect(store.aiTargets[scopeKey]).toEqual(ids);
+    expect(store.aiSessions[assetId]).toBeUndefined();
+  } finally {
+    releaseAiTargets(scopeKey);
+    delete store.aiSessions[assetId];
+  }
 });
 
 describe('AI 会话恢复与审批事件', () => {

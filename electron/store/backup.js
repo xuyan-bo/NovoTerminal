@@ -263,18 +263,18 @@ function decrypt(buf, password) {
 
 /* ------------------------------- collect / restore ------------------------------- */
 
-/** 递归列出目录下的文件（相对路径，'/' 分隔），无目录或读取失败返回空数组。 */
-function listFiles(root, rel = '') {
-  const out = [];
+/** 会话目录尚未创建时没有数据可导出，读取过程中丢失的子目录视为导出失败。 */
+function listFiles(root, rel = '', out = []) {
   let entries;
   try {
     entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true });
-  } catch (_) {
+  } catch (error) {
+    if (rel || error.code !== 'ENOENT') throw error;
     return out;
   }
   for (const e of entries) {
     const next = rel ? rel + '/' + e.name : e.name;
-    if (e.isDirectory()) out.push(...listFiles(root, next));
+    if (e.isDirectory()) listFiles(root, next, out);
     else if (e.isFile()) out.push(next);
   }
   return out;
@@ -562,7 +562,8 @@ async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) 
     }
     throw error;
   } finally {
-    finishAiRestore?.(committed);
+    try { finishAiRestore?.(committed); }
+    catch (error) { store.logEvent('warn', 'backup restore finalization failed', { committed, code: error.code }); }
     if (staging) {
       try { await fs.promises.rm(staging, { recursive: true, force: true }); }
       catch (error) { store.logEvent('warn', 'backup staging cleanup failed', { code: error.code }); }
