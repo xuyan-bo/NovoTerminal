@@ -213,7 +213,6 @@ export default {
       offData: null,
       offState: null,
       ro: null,
-      roTerm: null,
       monitorOpen: false,
       monitorEver: false,
       monitorState: 'probing',
@@ -409,12 +408,12 @@ export default {
     this.initTerm();
     if (this.attachSessionId && api.sshAttach) this.attachTo(this.attachSessionId);
     else this.connect();
-    window.addEventListener('resize', this.scheduleFit);
+    if (!this.ro) window.addEventListener('resize', this.scheduleFit);
     window.addEventListener('focus', this.onWindowFocus);
   },
   beforeUnmount() {
     this._disposed = true;
-    window.removeEventListener('resize', this.scheduleFit);
+    if (!this.ro) window.removeEventListener('resize', this.scheduleFit);
     window.removeEventListener('focus', this.onWindowFocus);
     if (this._fitTimer) clearTimeout(this._fitTimer);
     if (this._rsTimer) clearTimeout(this._rsTimer);

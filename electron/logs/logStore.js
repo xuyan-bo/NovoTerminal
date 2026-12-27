@@ -498,19 +498,25 @@ class LogStore {
   }
 
   async _rotate() {
-    this._forget();
     try {
-      await fs.promises.rm(this.logFile + '.' + this.keepBackups, { force: true });
+      const oldest = this.logFile + '.' + this.keepBackups;
+      await fs.promises.rm(oldest, { force: true });
+      this._indexMap.delete(oldest);
       for (let i = this.keepBackups - 1; i >= 0; i--) {
         const from = i ? this.logFile + '.' + i : this.logFile;
+        const to = this.logFile + '.' + (i + 1);
+        const index = this._indexMap.get(from);
+        this._indexMap.delete(from);
         try {
-          await fs.promises.rename(from, this.logFile + '.' + (i + 1));
+          await fs.promises.rename(from, to);
+          if (index) this._indexMap.set(to, index);
         } catch (error) {
           if (error.code !== 'ENOENT') throw error;
         }
       }
       return true;
     } catch (error) {
+      this._forget();
       console.error('[log] rotation failed', error.message);
       return false;
     }

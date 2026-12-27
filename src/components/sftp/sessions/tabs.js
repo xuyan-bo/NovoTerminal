@@ -171,7 +171,7 @@ export default {
     const index = this.sessions.findIndex((x) => x.id === item.id);
     const s = index >= 0 ? this.sessions[index] : null;
     if (!s) return;
-    if (item.act === 'refresh') this.goRemote(s, s.remotePath);
+    if (item.act === 'refresh') this.refreshRemote(s);
     else if (item.act === 'copy') this.copySession(s);
     else if (item.act === 'closeCurrent') this.closeTab(s);
     else if (item.act === 'closeOthers') this.closeTabsBulk(this.sessions.filter((x) => x.id !== s.id));

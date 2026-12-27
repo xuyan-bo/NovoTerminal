@@ -27,8 +27,12 @@ function parseSshUrl(value) {
   } catch (_) { throw invalid(); }
 }
 
-function parseExternalSsh(args) {
-  if (!Array.isArray(args) || !args.length) return null;
+function parseExternalSsh(rawArgs) {
+  if (!Array.isArray(rawArgs) || !rawArgs.length) return null;
+  // Chromium 会向 second-instance 参数里插入 --original-process-start-time 等长开关，ssh 本身没有长选项，统一剔除
+  const args = rawArgs.filter((arg, index) => rawArgs[index - 1] === '-pw'
+    || typeof arg !== 'string' || !arg.startsWith('--'));
+  if (!args.length) return null;
   if (args.length > 64) throw invalid();
   if (args.some((arg) => typeof arg !== 'string' || arg.length > 16384 || /[\x00-\x1f\x7f]/.test(arg))) throw invalid();
   const tokens = args.slice();

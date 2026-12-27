@@ -150,6 +150,33 @@ it('首个远端目录读取失败后，可以用右键刷新重试主目录', a
   expect(view.$message.warning).not.toHaveBeenCalled();
 });
 
+it('页签菜单刷新未就绪的远端面板时读取主目录', async () => {
+  Object.assign(session, { id: 'tab', directoryReady: false, remotePath: '/', remoteHome: '/home/demo' });
+  view.sessions = [session];
+  api.sftpList.mockResolvedValue({ path: '/home/demo', items: [] });
+
+  view.onTabCtxSelect({ act: 'refresh', id: session.id });
+  expect(api.sftpList).toHaveBeenCalledExactlyOnceWith(session.connId, '/home/demo', true);
+});
+
+it('拖拽悬停直接根据当前行高亮目录，实际落点仍从列表解析', () => {
+  const event = startDrag();
+  const directory = { name: 'target', isDir: true };
+  view.remotePath = '/old';
+  view.itemsOf = vi.fn(() => [directory]);
+  const attributes = { 'data-name': directory.name, 'data-isdir': '1', 'data-parent': '0' };
+  const row = { getAttribute: (key) => attributes[key] };
+  event.target = { closest: () => row };
+
+  view.onZoneDragOver(event, 'remote');
+  expect(view.dropHi).toBe('r:target');
+  expect(view.itemsOf).not.toHaveBeenCalled();
+  expect(view.dropRowPath('remote', row)).toBe('/old/target');
+  attributes['data-parent'] = '1';
+  view.onZoneDragOver(event, 'remote');
+  expect(view.dropHi).toBe('');
+});
+
 it('目录未就绪时双击和右键上传都不会提交文件', async () => {
   Object.assign(session, { directoryReady: false, remotePath: '/' });
   view.s = session;

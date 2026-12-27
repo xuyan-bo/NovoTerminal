@@ -21,6 +21,7 @@ it.each(['切换模型', 'SSH 重连', '重新查询'])('%s后忽略旧的上下
     ...AiAssistantPanel.methods, available: true, sessionId: 'ssh-old', convKey: '', modelKey: 'service::old',
   };
   const old = panel.refreshContext();
+  expect(api.aiHistory).toHaveBeenLastCalledWith(expect.objectContaining({ contextOnly: true }));
   if (change === '切换模型') panel.modelKey = 'service::new';
   if (change === 'SSH 重连') panel.sessionId = 'ssh-new';
   if (change === '重新查询') await panel.refreshContext();
@@ -29,6 +30,20 @@ it.each(['切换模型', 'SSH 重连', '重新查询'])('%s后忽略旧的上下
   response.resolve({ context: { used: 1 } });
   await old;
   expect(panel.ctx).toEqual({ used: 2 });
+});
+
+it('长会话滚动时用少量位置读取定位当前提问', () => {
+  const anchors = Array.from({ length: 4096 }, (_, index) => ({ rowIndex: index }));
+  const readTop = vi.fn((index) => ({ top: index * 10 }));
+  const log = {
+    clientHeight: 100,
+    children: anchors.map((_, index) => ({ getBoundingClientRect: () => readTop(index) })),
+    getBoundingClientRect: () => ({ top: 20000 }),
+  };
+  const panel = { railAnchors: anchors, $refs: { logEl: log }, atBottom: () => false };
+  AiAssistantPanel.methods.updateRailActive.call(panel);
+  expect(panel.railActive).toBe(2003);
+  expect(readTop.mock.calls.length).toBeLessThan(14);
 });
 
 it.each(['重连', '打开历史'])('归档回包到达时不清空%s后的对话', async (action) => {

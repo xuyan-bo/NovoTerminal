@@ -223,15 +223,25 @@ export default {
         s.refreshTimer = setTimeout(tick, REFRESH_AFTER_DONE_MS);
         return;
       }
-      s.refreshStartedAt = 0;
       const want = s.refreshDirs;
-      s.refreshDirs = null;
-      // 用户正在手动导航时跳过这一批后台刷新，避免和双击抢同一个 remoteLoading 闸门
-      if (want.remote && want.remote.connId === s.connId && want.remote.dir === s.remotePath && !s.remoteLoading) {
-        this.goRemote(s, want.remote.dir);
+      if (want.remote && (want.remote.connId !== s.connId || want.remote.dir !== s.remotePath)) delete want.remote;
+      if (want.local && (s !== this.s || want.local.dir !== this.localPath)) delete want.local;
+      // 等当前请求结束再刷新，避免丢掉读取期间刚完成的文件。
+      if (want.remote && !s.remoteLoading) {
+        const { dir } = want.remote;
+        delete want.remote;
+        this.goRemote(s, dir);
       }
-      if (want.local && s === this.s && want.local.dir === this.localPath && !this.localLoading) {
-        this.goLocal(want.local.dir);
+      if (want.local && !this.localLoading) {
+        const { dir } = want.local;
+        delete want.local;
+        this.goLocal(dir);
+      }
+      if (want.remote || want.local) {
+        s.refreshTimer = setTimeout(tick, REFRESH_AFTER_DONE_MS);
+      } else {
+        s.refreshDirs = null;
+        s.refreshStartedAt = 0;
       }
     };
     s.refreshTimer = setTimeout(tick, REFRESH_AFTER_DONE_MS);

@@ -8,6 +8,56 @@ import MarkdownWorker from '@/src/lib/markdownWorker.js?worker';
 /** 需要按块级元素渲染的 token，其余在列表项里当行内内容处理。 */
 const BLOCK_TYPES = ['paragraph', 'heading', 'code', 'blockquote', 'table', 'hr'];
 const WORKER_THRESHOLD = 20000;
+const queuedParses = new Set();
+let parseWorker = null;
+let parsingView = null;
+let workerIdleTimer = null;
+
+function stopParseWorker() {
+  clearTimeout(workerIdleTimer);
+  workerIdleTimer = null;
+  parseWorker?.terminate();
+  parseWorker = null;
+}
+
+function finishParse(worker, tokens, failed) {
+  if (parseWorker !== worker || !parsingView) return;
+  const view = parsingView;
+  parsingView = null;
+  if (failed) stopParseWorker();
+  view.finishWorkerParse(tokens, failed);
+  pumpParses();
+  if (parsingView || !parseWorker) return;
+  if (view.cursor) workerIdleTimer = setTimeout(stopParseWorker, 1000);
+  else stopParseWorker();
+}
+
+function pumpParses() {
+  while (!parsingView && queuedParses.size) {
+    clearTimeout(workerIdleTimer);
+    workerIdleTimer = null;
+    const view = queuedParses.values().next().value;
+    queuedParses.delete(view);
+    if (view.pendingText !== null) {
+      view._parsing = view.pendingText;
+      view.pendingText = null;
+    }
+    parsingView = view;
+    try {
+      if (!parseWorker) {
+        const worker = new MarkdownWorker();
+        parseWorker = worker;
+        worker.onmessage = ({ data }) => finishParse(worker, data, false);
+        worker.onerror = worker.onmessageerror = () => finishParse(worker, null, true);
+      }
+      parseWorker.postMessage(view._parsing);
+    } catch (_) {
+      parsingView = null;
+      stopParseWorker();
+      view.finishWorkerParse(null, true);
+    }
+  }
+}
 /**
  * 流式正文每 16ms 追加一次，若每次追加都全量重解析，整段输出就是 O(n²)。
  * 按文本长度分档：短回答直接跟拍（打字机才逐字可见），长文本才拉开间隔控制开销。
@@ -56,7 +106,6 @@ export default {
     },
   },
   created() {
-    this._markdownWorker = null;
     this._parsing = null;
     this._workerFailed = false;
   },
@@ -66,7 +115,13 @@ export default {
   beforeUnmount() {
     if (this.parseTimer) clearTimeout(this.parseTimer);
     if (this.copyTimer) clearTimeout(this.copyTimer);
-    this.stopWorker();
+    queuedParses.delete(this);
+    if (parsingView === this) {
+      parsingView = null;
+      stopParseWorker();
+      queueMicrotask(pumpParses);
+    }
+    this._parsing = null;
   },
   render() {
     return h('div', { class: 'md' }, this.blocks(this.tokens, this.cursorNode()));
@@ -102,43 +157,24 @@ export default {
     },
     parseInWorker(text) {
       if (this._workerFailed || typeof Worker !== 'function') return false;
-      try {
-        if (!this._markdownWorker) {
-          const worker = new MarkdownWorker();
-          this._markdownWorker = worker;
-          worker.onmessage = ({ data }) => {
-            if (this._markdownWorker !== worker) return;
-            const parsed = this._parsing;
-            this._parsing = null;
-            // 编辑或切换内容时丢掉旧结果；持续追加时允许已解析前缀先显示。
-            if (this.pendingText === null || (this.cursor && this.pendingText.startsWith(parsed))) {
-              this.applyParsed(parsed, data);
-            }
-            this.scheduleParse();
-            if (!this.cursor && this._parsing === null) this.stopWorker();
-          };
-          worker.onerror = worker.onmessageerror = () => {
-            if (this._markdownWorker !== worker) return;
-            const latest = this.pendingText ?? this._parsing;
-            this._workerFailed = true;
-            this.stopWorker();
-            this.pendingText = latest;
-            this.commit();
-          };
-        }
-        this._parsing = text;
-        this._markdownWorker.postMessage(text);
-        return true;
-      } catch (_) {
-        this._workerFailed = true;
-        this.stopWorker();
-        return false;
-      }
+      this._parsing = text;
+      queuedParses.add(this);
+      pumpParses();
+      return true;
     },
-    stopWorker() {
-      this._markdownWorker?.terminate();
-      this._markdownWorker = null;
+    finishWorkerParse(tokens, failed) {
+      const parsed = this._parsing;
       this._parsing = null;
+      if (failed) {
+        this._workerFailed = true;
+        this.pendingText ??= parsed;
+        this.commit();
+        return;
+      }
+      if (this.pendingText === null || (this.cursor && this.pendingText.startsWith(parsed))) {
+        this.applyParsed(parsed, tokens);
+      }
+      this.scheduleParse();
     },
     applyParsed(text, tokens = null) {
       this.source = text;

@@ -1,6 +1,7 @@
 const collectors = require('@/electron/ssh/monitor/collectors');
 const { PowerShellChannel } = require('@/electron/ssh/monitor/PowerShellChannel');
 const { exec: remoteExec, platformOf } = require('@/electron/ssh/exec');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const PROBE_TIMEOUT_MS = 6000;
 const META_TIMEOUT_MS = 12000;
@@ -15,8 +16,8 @@ function monitorError(code, message) {
 }
 
 /** 沿用监控自己的超时错误码，避免调用方看到通用的 SSH_EXEC_TIMEOUT。 */
-function exec(client, command, charset, timeoutMs) {
-  return remoteExec(client, command, charset, timeoutMs, 'SSH_MONITOR_TIMEOUT');
+function exec(client, command, charset, timeoutMs, signal) {
+  return remoteExec(client, command, charset, timeoutMs, 'SSH_MONITOR_TIMEOUT', signal);
 }
 
 class SshMonitorManager {
@@ -52,6 +53,7 @@ class SshMonitorManager {
       return { ok: true, supported: existing.supported !== false, platform: existing.platform, meta: existing.meta, snapshot: existing.lastSnapshot, intervalSec: Math.round(existing.intervalMs / 1000) };
     }
     const runner = { platform: null, meta: null, supported: false, lastSnapshot: null, timer: null, state: null, failures: 0, collector: null, stopRequested: false, intervalMs: null, shell: null, busy: false };
+    runner.abort = new AbortController();
     if (requestedMs) runner.intervalMs = requestedMs;
     this.runners.set(sessionId, runner);
     runner.pending = this.runStart(sessionId, runner).catch((e) => {
@@ -74,6 +76,7 @@ class SshMonitorManager {
       return { ok: true, supported: false, reason: 'not-ready' };
     }
     const { client, charset, host, port } = target;
+    const { signal } = runner.abort;
     const active = () => this.runners.get(sessionId) === runner && !runner.stopRequested;
     const stopped = { ok: true, supported: false, reason: 'not-ready' };
     const platform = await this.probe(target, { sessionId, host, port });
@@ -103,9 +106,10 @@ class SshMonitorManager {
     } else {
       let meta = null;
       try {
-        const metaOut = await exec(client, collector.metaCommand, charset, META_TIMEOUT_MS);
+        const metaOut = await exec(client, collector.metaCommand, charset, META_TIMEOUT_MS, signal);
         meta = collector.parseMeta(metaOut.stdout);
       } catch (e) {
+        if (!active()) return stopped;
         this.log && this.log.warn('ssh', 'ssh monitor meta failed', { sessionId, host, message: e.message });
       }
       if (!active()) return stopped;
@@ -114,11 +118,11 @@ class SshMonitorManager {
       runner.meta = meta;
       try {
         // 首帧也要有速率：先取一帧纯做差分基准，隔 1 秒后再取真正广播的首帧（与 Windows boot 的双采样同语义）
-        const seed = await exec(client, collector.pollCommand, charset, POLL_TIMEOUT_MS);
+        const seed = await exec(client, collector.pollCommand, charset, POLL_TIMEOUT_MS, signal);
         if (!active()) return stopped;
         const seeded = collector.parsePoll(seed.stdout, null);
         if (seeded) runner.state = seeded.prev;
-        await new Promise((resolve) => setTimeout(resolve, START_SEED_GAP_MS));
+        await delay(START_SEED_GAP_MS, undefined, { signal });
         snapshot = await this.pollOnce(sessionId, runner);
       } catch (e) {
         if (!active()) return stopped;
@@ -149,7 +153,7 @@ class SshMonitorManager {
   async openResident(sessionId, runner, target) {
     // boot 脚本把远端 [Console]::OutputEncoding 固定成 UTF-8，通道也必须按 UTF-8 解码，
     // 否则会拿终端的 GBK 等字符集去解 UTF-8 字节，meta 里的发行版/CPU 型号/时区全是乱码
-    const shell = await PowerShellChannel.open({ client: target.client, charset: 'UTF-8', log: this.log });
+    const shell = await PowerShellChannel.open({ client: target.client, charset: 'UTF-8', log: this.log, signal: runner.abort.signal });
     if (this.runners.get(sessionId) !== runner || runner.stopRequested) {
       shell.destroy();
       return null;
@@ -204,7 +208,7 @@ class SshMonitorManager {
     runner.busy = true;
     try {
       if (runner.collector.resident) return await this.pollResident(sessionId, runner, target);
-      const out = await exec(target.client, runner.collector.pollCommand, target.charset, POLL_TIMEOUT_MS);
+      const out = await exec(target.client, runner.collector.pollCommand, target.charset, POLL_TIMEOUT_MS, runner.abort.signal);
       return this.applyPoll(sessionId, runner, out.stdout);
     } catch (e) {
       if (this.runners.get(sessionId) !== runner || runner.stopRequested) return null;
@@ -278,6 +282,7 @@ class SshMonitorManager {
     if (!runner) return { ok: true, existed: false };
     this.runners.delete(sessionId);
     runner.stopRequested = true;
+    runner.abort.abort();
     if (runner.timer) clearInterval(runner.timer);
     this.dropShell(runner);
     this.log && this.log.info('ssh', 'ssh monitor stopped', { sessionId, platform: runner.platform });

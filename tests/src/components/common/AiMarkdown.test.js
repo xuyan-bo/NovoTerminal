@@ -78,6 +78,29 @@ describe('AiMarkdown', () => {
     }
   });
 
+  it('长历史只提交一个在途解析，切换会话时撤销排队的正文', () => {
+    vi.stubGlobal('Worker', function Worker() {});
+    worker.postMessage.mockClear();
+    const texts = ['first', 'discarded', 'third'].map((word) => word.repeat(5000));
+    const views = texts.map((text) => {
+      const view = { ...AiMarkdown.data.call({ text }), ...AiMarkdown.methods, cursor: false };
+      AiMarkdown.created.call(view);
+      AiMarkdown.mounted.call(view);
+      return view;
+    });
+    try {
+      expect(worker.postMessage.mock.calls).toEqual([[texts[0]]]);
+      AiMarkdown.beforeUnmount.call(views[1]);
+      worker.onmessage({ data: [{ type: 'paragraph', text: texts[0] }] });
+      expect(worker.postMessage.mock.calls).toEqual([[texts[0]], [texts[2]]]);
+      worker.onmessage({ data: [{ type: 'paragraph', text: texts[2] }] });
+      expect(views.map(({ source }) => source)).toEqual([texts[0], '', texts[2]]);
+    } finally {
+      for (const view of views) AiMarkdown.beforeUnmount.call(view);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('剪贴板返回失败时提示错误，重新复制成功后才显示已复制', async () => {
     vi.useFakeTimers();
     try {

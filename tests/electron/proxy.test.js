@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Module, { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
 
 const require = createRequire(import.meta.url);
 const filename = require.resolve('@/electron/proxy');
@@ -108,6 +109,40 @@ it.each([false, true])('手动重定向请求在收到响应前关闭时结束�
     const result = await Promise.race([pending, new Promise((resolve) => setImmediate(resolve))]);
     if (aborted) expect(result).toBe(reason);
     else expect(result).toMatchObject({ code: 'PROXY_REQUEST_CLOSED' });
+  } finally {
+    if (electronVersion) Object.defineProperty(process.versions, 'electron', electronVersion);
+    else delete process.versions.electron;
+    if (processType) Object.defineProperty(process, 'type', processType);
+    else delete process.type;
+  }
+});
+
+it('Electron 可写请求先结束时仍等待响应，收到响应后继续支持取消', async () => {
+  const electronVersion = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+  const processType = Object.getOwnPropertyDescriptor(process, 'type');
+  const controller = new AbortController();
+  const reason = new Error('cancel fixture stream');
+  const response = Object.assign(new Readable({ read() {} }), { statusCode: 200, statusMessage: 'OK', headers: {} });
+  const request = Object.assign(new EventEmitter(), {
+    setHeader: vi.fn(), abort: vi.fn(),
+    end() {
+      this.emit('finish');
+      this.emit('close');
+      setImmediate(() => this.emit('response', response));
+    },
+  });
+  net.request = vi.fn(() => request);
+  session.defaultSession = {};
+  try {
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'fixture' });
+    Object.defineProperty(process, 'type', { configurable: true, value: 'browser' });
+    const result = await proxy.appFetch('https://fixture.invalid/start', { redirect: 'manual', signal: controller.signal });
+    expect(result.status).toBe(200);
+    const body = result.text();
+    controller.abort(reason);
+    await expect(body).rejects.toBe(reason);
+    expect(request.abort).toHaveBeenCalledOnce();
+    expect(response.destroyed).toBe(true);
   } finally {
     if (electronVersion) Object.defineProperty(process.versions, 'electron', electronVersion);
     else delete process.versions.electron;

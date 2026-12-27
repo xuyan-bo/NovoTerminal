@@ -157,8 +157,9 @@ it('手动删除会话后迟到的自动标题不能重新归档', async () => {
   const localRequire = createRequire(filename);
   const mod = { exports: {} };
   const reply = Promise.withResolvers();
+  const completeOnce = vi.fn(() => reply.promise);
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === '@/electron/ai/aiClient' ? { completeOnce: () => reply.promise } : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? { completeOnce } : localRequire(id), mod,
   );
   const sessions = { read: () => null, remove: vi.fn(), write: vi.fn() };
   const store = { getSettings: () => ({}) };
@@ -168,10 +169,75 @@ it('手动删除会话后迟到的自动标题不能重新归档', async () => {
   Object.assign(conv, { recordId: req.id, title: 'Original', titleAuto: true, record: [{ role: 'user', text: 'Fixture' }] });
   const pending = manager._aiTitle(conv, {});
   manager.removeSession(req);
+  expect(completeOnce.mock.calls[0][0].signal.aborted).toBe(true);
   reply.resolve({ text: 'Late title' });
   await pending;
   expect(sessions.remove).toHaveBeenCalledOnce();
   expect(sessions.write).not.toHaveBeenCalled();
+});
+
+it('取消 AI 回合立即清理读屏等待，迟到回包不能再匹配', async () => {
+  const send = vi.fn();
+  const sessionId = 'ssh-fixture';
+  const manager = new AiManager({ ssh: { execTarget: () => ({ ownerId: 1 }) }, send });
+  const abort = new AbortController();
+  const pending = manager._requestScreen(sessionId, abort.signal);
+  const requestId = send.mock.calls[0][1].requestId;
+  abort.abort();
+  await expect(pending).resolves.toBe('');
+  expect(manager.pendingScreens.size).toBe(0);
+  expect(manager.screenReply({ sessionId, requestId, text: 'late screen' })).toEqual({ ok: false });
+});
+
+it('打开工作台长会话只读一次记录，模型切换只回传上下文用量', () => {
+  const recordId = 'ais-fixture';
+  const record = { id: recordId, messages: [{ role: 'user', text: 'first question' }], draft: 'unfinished' };
+  const sessions = { read: vi.fn(() => record), setOverrides: vi.fn() };
+  const manager = new AiManager({ store: { getSettings: () => ({}) }, sessions, ssh: { execTarget: () => null } });
+  const request = { sessionId: 'ai-workspace', convId: 'ws:' + recordId, open: true };
+  expect(manager.history(request)).toMatchObject({ record: [{ text: 'first question' }], draft: 'unfinished' });
+  expect(manager.history({ ...request, contextOnly: true })).toEqual({ ok: true, context: null });
+  expect(manager.history(request).draft).toBe('unfinished');
+  expect(sessions.read).toHaveBeenCalledOnce();
+});
+
+it('反复打开长历史只缓存最近的空闲会话，重开恢复草稿、模型和完整分支', () => {
+  const createRecord = (id) => ({
+    id, title: id, draft: 'unfinished ' + id, permission: 'ask', permissionRules: [],
+    modelRef: { serviceId: 'fixture', modelId: 'saved' },
+    messages: [{ role: 'user', text: 'Question ' + id }],
+    context: { pi: [{ type: 'session', id }, { type: 'message', id: 'm1', message: { content: 'History ' + id } }] },
+  });
+  const sessions = { read: vi.fn((asset, protocol, id) => createRecord(id)) };
+  const manager = new AiManager({ store: { getSettings: () => ({}) }, sessions, ssh: { execTarget: () => null } });
+  const request = (i) => ({ sessionId: 'ai-workspace', convId: 'ws:ais-fixture-' + i, open: true });
+  for (let i = 0; i < 12; i += 1) manager.history(request(i));
+  expect(manager.conversations.size).toBe(4);
+  expect(manager.overrides.size).toBe(4);
+  expect(manager.conversations.has('ai-workspace|' + request(0).convId)).toBe(false);
+  expect(manager.history({ ...request(0), open: false })).toMatchObject({
+    draft: 'unfinished ais-fixture-0', modelOverride: { modelId: 'saved' },
+    record: [{ text: 'Question ais-fixture-0' }],
+  });
+  const reopened = manager.conversations.get('ai-workspace|' + request(0).convId);
+  expect(reopened.savedContext[1].message.content).toBe('History ais-fixture-0');
+  expect(manager.conversations.size).toBe(4);
+  expect(sessions.read.mock.calls.filter(([, , id]) => id === 'ais-fixture-0')).toHaveLength(2);
+});
+
+it('工作台淘汰空闲历史时跳过正在运行、待归档和正在恢复的会话', () => {
+  const sessions = { read: vi.fn((asset, protocol, id) => ({ id, messages: [{ role: 'user', text: id }], permission: 'ask', permissionRules: [] })) };
+  const manager = new AiManager({ store: { getSettings: () => ({}) }, sessions, ssh: { execTarget: () => null } });
+  const request = (i) => ({ sessionId: 'ai-workspace', convId: 'ws:ais-fixture-' + i, open: true });
+  const slot = (i) => 'ai-workspace|' + request(i).convId;
+  for (let i = 0; i < 3; i += 1) manager.history(request(i));
+  manager.conversations.get(slot(0)).running = true;
+  manager._record(manager.conversations.get(slot(1)), { role: 'ai', text: 'Unsaved response' });
+  manager.conversations.get(slot(2)).restoring = {};
+  for (let i = 3; i < 12; i += 1) manager.history(request(i));
+  expect([0, 1, 2].every((i) => manager.conversations.has(slot(i)))).toBe(true);
+  expect(manager.conversations.size).toBe(7);
+  expect(manager.conversations.get(slot(1)).record.at(-1).text).toBe('Unsaved response');
 });
 
 it('系统打开附件失败时将错误返回界面', async () => {
@@ -371,6 +437,19 @@ describe('Pi 会话上下文', () => {
     expect(state.messages.at(-3).content).toBe('CURRENT');
     expect(state.messages.at(-1)).toMatchObject({ toolCallId: 'call', toolName: 'lookup' });
     expect(context.snapshot().filter((entry) => entry.type === 'message')).toHaveLength(5);
+  });
+
+  it('反复编辑旧提问时 Pi 内存只保留当前分支', async () => {
+    const model = { baseUrl: 'http://127.0.0.1:1/v1', model: 'm', contextTokens: 7000 };
+    const context = await AiContext.open();
+    context.append({ role: 'user', content: 'Keep this' }, model, 'u-base');
+    for (let i = 0; i < 10; i += 1) {
+      context.append({ role: 'user', content: 'Question ' + i }, model, 'u-edited');
+      context.append({ role: 'assistant', content: 'x'.repeat(10000) + i }, model);
+      expect(context.rewind('u-edited')).toBe(true);
+      expect(context.session.getEntryCount()).toBe(1);
+    }
+    expect(context.session.getEntries()[0].message.content).toBe('Keep this');
   });
 
   it('输入能放进窗口时，过高的输出上限只在当轮降低', async () => {

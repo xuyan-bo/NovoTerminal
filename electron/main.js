@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, net, protocol } = require('electron');
+const { app, BrowserWindow, webContents, ipcMain, dialog, Menu, net, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
@@ -312,21 +312,27 @@ const { applyZoom, resolveInitialTheme, publishTheme, applyNativeTheme, appearan
 const applyAutoLaunch = (enabled) => setAutoLaunch(enabled, logger);
 
 // ---------- Single instance lock ----------
-const gotLock = app.requestSingleInstanceLock();
+const startupArgs = process.argv.slice(process.defaultApp ? 2 : 1);
+const gotLock = app.requestSingleInstanceLock({ args: startupArgs });
 if (!gotLock) {
   app.quit();
   return;
 }
-app.on('second-instance', (_event, argv, workingDirectory) => {
-  receiveExternalSsh(argv.slice(process.defaultApp ? 2 : 1), workingDirectory);
+app.on('second-instance', (_event, argv, workingDirectory, additionalData) => {
+  // second-instance 的 argv 会被重新排序并插入 Chromium 开关，不能当原始参数用；
+  // 以第二实例自己传来的参数为准，缺失时再回退到 argv
+  const args = Array.isArray(additionalData && additionalData.args)
+    ? additionalData.args
+    : argv.slice(process.defaultApp ? 2 : 1);
+  receiveExternalSsh(args, workingDirectory);
   if (app.isReady()) showMainWindow();
 });
 app.on('open-url', (event, url) => {
   event.preventDefault();
-  receiveExternalSsh([url]);
+  if (/^ssh:\/\//i.test(url)) receiveExternalSsh([url]);
   if (app.isReady()) showMainWindow();
 });
-receiveExternalSsh(process.argv.slice(process.defaultApp ? 2 : 1));
+receiveExternalSsh(startupArgs);
 
 function send(channel, payload) {
   // Broadcast to all windows so SFTP child windows receive progress events. During teardown the
@@ -347,10 +353,11 @@ function sendToPanel(channel, payload) {
 
 /** Targeted send used by SSH events: only the window currently hosting the session needs them. */
 function sendToOwner(channel, payload, ownerId) {
-  const owner = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !w.webContents.isDestroyed() && w.webContents.id === ownerId);
-  if (!owner) return;
+  if (!Number.isInteger(ownerId)) return;
+  const contents = webContents.fromId(ownerId);
+  if (!contents || contents.isDestroyed() || !BrowserWindow.fromWebContents(contents)) return;
   try {
-    owner.webContents.send(channel, payload);
+    contents.send(channel, payload);
   } catch (_) {}
 }
 
@@ -741,6 +748,7 @@ app.whenReady().then(async () => {
     // from its own destroyed event, so the session's end state has no renderer left to receive it.
     send: sendToOwner,
     onEnded: (sessionId) => {
+      if (sshMonitor) sshMonitor.stop(sessionId);
       if (aiAssistant) aiAssistant.stopSession(sessionId, 'session-ended');
     },
   });
@@ -756,10 +764,11 @@ app.whenReady().then(async () => {
     store,
     sessions: aiSessionsStore,
     homeMonitor,
-    // AI 工作台的伪会话没有 SSH owner：事件不带 ownerId，回落广播给全部窗口（主窗口消费）
-    send: (channel, payload, ownerId) => (Number.isInteger(ownerId)
-      ? sendToOwner(channel, payload, ownerId)
-      : send(channel, payload)),
+    send: (channel, payload, ownerId) => {
+      if (Number.isInteger(ownerId)) return sendToOwner(channel, payload, ownerId);
+      if (payload.sessionId === 'ai-workspace') return sendToHost(channel, payload);
+      return send(channel, payload);
+    },
     log: logger,
   });
   vncSessions = new VncSessionManager({ send, log: logger });

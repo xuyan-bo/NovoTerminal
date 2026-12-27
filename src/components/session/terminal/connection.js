@@ -42,7 +42,7 @@ export default {
           ? (t('ssh.errorPrefix') + ' ' + this.statusDetail).trim()
           : t('ssh.endedHint'));
       }
-    });
+    }, sid);
   },
 
   /**

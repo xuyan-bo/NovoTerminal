@@ -4,6 +4,7 @@ const SHELL_COMMAND = 'powershell.exe -NoProfile -NonInteractive -Command -';
 const FRAME_END = '@@NTEND@@';
 const OPEN_TIMEOUT_MS = 15000;
 const STDERR_KEEP = 400;
+const MAX_FRAME_CHARS = 1024 * 1024;
 
 function channelError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -32,16 +33,24 @@ class PowerShellChannel {
     channel.on('error', (e) => this.onEnd(e));
   }
 
-  static open({ client, charset, log, timeoutMs = OPEN_TIMEOUT_MS }) {
+  static open({ client, charset, log, signal, timeoutMs = OPEN_TIMEOUT_MS }) {
     return new Promise((resolve, reject) => {
       let settled = false;
+      let timer;
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+      };
       const fail = (error) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        cleanup();
         reject(error);
       };
-      const timer = setTimeout(() => fail(channelError('SSH_MONITOR_TIMEOUT', 'monitor powershell channel open timed out')), timeoutMs);
+      const abort = () => fail(channelError('SSH_MONITOR_CHANNEL_CLOSED', 'monitor powershell channel open canceled'));
+      if (signal?.aborted) return abort();
+      signal?.addEventListener('abort', abort, { once: true });
+      timer = setTimeout(() => fail(channelError('SSH_MONITOR_TIMEOUT', 'monitor powershell channel open timed out')), timeoutMs);
       try {
         client.exec(SHELL_COMMAND, (err, chan) => {
           if (err) return fail(err);
@@ -50,7 +59,7 @@ class PowerShellChannel {
             return;
           }
           settled = true;
-          clearTimeout(timer);
+          cleanup();
           resolve(new PowerShellChannel(chan, charset, log));
         });
       } catch (e) {
@@ -63,7 +72,7 @@ class PowerShellChannel {
     if (!this.alive) return Promise.reject(channelError('SSH_MONITOR_CHANNEL_CLOSED', 'monitor powershell channel is closed'));
     if (this.pending) return Promise.reject(channelError('SSH_MONITOR_BUSY', 'monitor powershell frame already in flight'));
     return new Promise((resolve, reject) => {
-      const waiter = { resolve, reject, lines: [], timer: null };
+      const waiter = { resolve, reject, lines: [], chars: 0, timer: null };
       waiter.timer = setTimeout(() => {
         if (this.pending !== waiter) return;
         this.pending = null;
@@ -85,6 +94,7 @@ class PowerShellChannel {
   destroy() {
     this.closing = true;
     this.alive = false;
+    this.tail = '';
     const chan = this.channel;
     this.channel = null;
     const waiter = this.pending;
@@ -101,6 +111,7 @@ class PowerShellChannel {
   }
 
   onData(chunk) {
+    if (!this.alive) return;
     let text;
     try {
       text = this.decoder.write(Buffer.from(chunk));
@@ -112,7 +123,11 @@ class PowerShellChannel {
     this.tail = lines.pop();
     for (const line of lines) {
       if (line.trim() !== FRAME_END) {
-        if (this.pending) this.pending.lines.push(line);
+        if (this.pending) {
+          this.pending.chars += line.length + 1;
+          if (this.pending.chars > MAX_FRAME_CHARS) return this.frameTooLarge();
+          this.pending.lines.push(line);
+        }
         continue;
       }
       const waiter = this.pending;
@@ -121,6 +136,11 @@ class PowerShellChannel {
       clearTimeout(waiter.timer);
       waiter.resolve(waiter.lines.join('\n'));
     }
+    if ((this.pending?.chars || 0) + this.tail.length > MAX_FRAME_CHARS) this.frameTooLarge();
+  }
+
+  frameTooLarge() {
+    this.onEnd(channelError('SSH_MONITOR_OUTPUT_LIMIT', 'monitor powershell frame exceeded the output limit'));
   }
 
   onStderr(chunk) {
@@ -132,11 +152,13 @@ class PowerShellChannel {
     const channel = this.channel;
     this.alive = false;
     this.channel = null;
+    this.tail = '';
     const waiter = this.pending;
     this.pending = null;
     if (waiter) {
       clearTimeout(waiter.timer);
-      waiter.reject(channelError('SSH_MONITOR_CHANNEL_CLOSED', 'monitor powershell channel closed'));
+      waiter.reject(error?.code === 'SSH_MONITOR_OUTPUT_LIMIT' ? error
+        : channelError('SSH_MONITOR_CHANNEL_CLOSED', 'monitor powershell channel closed'));
     }
     if (!this.closing && this.log) {
       this.log.warn('ssh', 'ssh monitor powershell channel closed unexpectedly', {

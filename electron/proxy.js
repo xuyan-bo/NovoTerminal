@@ -129,23 +129,37 @@ async function chromiumManualFetch(net, session, input, init) {
     const request = net.request({
       url: source.url, method: source.method, session, credentials: 'omit', redirect: 'manual',
     });
+    let uploadFinished = false;
+    let incoming;
+    const cleanup = () => source.signal.removeEventListener('abort', abort);
+    const fail = (error) => {
+      cleanup();
+      if (incoming && !incoming.destroyed) incoming.destroy(error);
+      reject(error);
+    };
     const abort = () => {
       request.abort();
-      reject(source.signal.reason);
+      fail(source.signal.reason);
     };
     source.signal.addEventListener('abort', abort, { once: true });
+    request.once('finish', () => { uploadFinished = true; });
     request.once('close', () => {
-      source.signal.removeEventListener('abort', abort);
-      reject(source.signal.aborted ? source.signal.reason
+      // Electron 的可写端可能先触发 finish/close，随后才收到 Chromium 的响应。
+      if (uploadFinished) return;
+      fail(source.signal.aborted ? source.signal.reason
         : Object.assign(new Error('Chromium request closed before a response'), { code: 'PROXY_REQUEST_CLOSED' }));
     });
-    request.once('error', reject);
+    request.once('error', fail);
     // session.fetch() cancels manual redirects before returning headers.
     request.once('redirect', (status, _method, target) => {
+      cleanup();
       resolve(new Response(null, { status, headers: { location: target } }));
       request.abort();
     });
     request.once('response', (response) => {
+      incoming = response;
+      response.once('end', cleanup);
+      response.once('close', cleanup);
       const headers = new Headers();
       for (const [name, values] of Object.entries(response.headers)) {
         for (const value of Array.isArray(values) ? values : [values]) headers.append(name, value);
@@ -157,8 +171,12 @@ async function chromiumManualFetch(net, session, input, init) {
         strategy: { highWaterMark: 64 * 1024, size: (chunk) => chunk.length },
       }), { status: response.statusCode, statusText: response.statusMessage, headers }));
     });
-    for (const [name, value] of source.headers) request.setHeader(name, value);
-    request.end(payload);
+    try {
+      for (const [name, value] of source.headers) request.setHeader(name, value);
+      request.end(payload);
+    } catch (error) {
+      fail(error);
+    }
   });
 }
 

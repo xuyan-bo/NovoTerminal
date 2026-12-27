@@ -81,13 +81,12 @@ export default {
 
     // Observe the outer wrap (stable flex box), not the xterm DOM
     if (window.ResizeObserver) {
-      this.ro = new ResizeObserver(() => this.scheduleFit());
-      const target = this.$refs.wrapEl || this.$refs.termEl;
-      if (target) this.ro.observe(target);
-      // The monitor panel changes the terminal width without touching the wrap, so the
-      // terminal element itself needs its own observer.
-      this.roTerm = new ResizeObserver(() => this.scheduleFit());
-      if (this.$refs.termEl) this.roTerm.observe(this.$refs.termEl);
+      this.ro = new ResizeObserver((entries) => {
+        if (entries.some(({ contentRect }) => contentRect.width > 0 && contentRect.height > 0)) this.scheduleFit();
+      });
+      if (this.$refs.wrapEl) this.ro.observe(this.$refs.wrapEl);
+      // 侧栏改变终端宽度时，外层大小可能不变。
+      if (termEl) this.ro.observe(termEl);
     }
   },
 
@@ -114,12 +113,6 @@ export default {
         this.ro.disconnect();
       } catch (_) {}
       this.ro = null;
-    }
-    if (this.roTerm) {
-      try {
-        this.roTerm.disconnect();
-      } catch (_) {}
-      this.roTerm = null;
     }
     const termEl = this.$refs.termEl;
     if (termEl && this._onTermCtx) {

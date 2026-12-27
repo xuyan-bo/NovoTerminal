@@ -89,6 +89,36 @@ it('同一批日志跨越多个轮转文件时保留最近记录的顺序', asyn
   }
 });
 
+it('轮转复用保留文件的行索引和筛选结果，只扫描新增日志', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-index-'));
+  const log = new LogStore({ dir, maxBytes: 1024, totalBytes: 3072 });
+  const read = vi.spyOn(log, '_readRange');
+  const filter = { level: 'warn', keyword: 'match' };
+  try {
+    log.warn('fixture', 'match discarded');
+    await log.rotate();
+    log.info('fixture', 'other older entry');
+    log.warn('fixture', 'match older');
+    await log.rotate();
+    log.info('fixture', 'other recent entry');
+    log.warn('fixture', 'match latest');
+    expect((await log.list(filter)).total).toBe(3);
+    await log.rotate();
+    log.info('fixture', 'new current entry');
+    read.mockClear();
+
+    expect(await log.list(filter)).toMatchObject({
+      total: 2, entries: [{ message: 'match latest' }, { message: 'match older' }],
+    });
+    const historyReads = read.mock.calls.filter(([file]) => file !== log.logFile);
+    expect(historyReads.map(([file]) => file)).toEqual([log.logFile + '.1', log.logFile + '.2']);
+    for (const [file, , length] of historyReads) expect(length).toBeLessThan(fs.statSync(file).size);
+  } finally {
+    await log.flush();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('损坏日志行不占分页位置，截断的尾行不吞掉下次写入', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-damaged-'));
   const log = new LogStore({ dir });

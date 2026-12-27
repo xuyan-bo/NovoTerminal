@@ -97,7 +97,7 @@ export const streaming = {
   jumpAnchor(a, i) {
     const log = this.$refs.logEl;
     if (!log || !a) return;
-    const el = [...log.querySelectorAll('[data-row-key]')].find((x) => x.getAttribute('data-row-key') === a.key);
+    const el = log.children[a.rowIndex];
     if (!el) return;
     this.follow = false;
     this.railActive = i;
@@ -126,17 +126,18 @@ export const streaming = {
     const log = this.$refs.logEl;
     if (!log || anchors.length < 2) { this.railActive = 0; return; }
     if (this.atBottom()) { this.railActive = anchors.length - 1; return; }
-    const els = new Map();
-    for (const el of log.querySelectorAll('[data-row-key]')) els.set(el.getAttribute('data-row-key'), el);
     const edge = log.getBoundingClientRect().top + log.clientHeight * 0.32;
-    let active = 0;
-    for (let i = 0; i < anchors.length; i += 1) {
-      const el = els.get(anchors[i].key);
-      if (!el) continue;
-      if (el.getBoundingClientRect().top <= edge) active = i;
-      else break;
+    let start = 0;
+    let end = anchors.length;
+    // 有历史时容器的子元素与 items 按同一顺序渲染。
+    while (start < end) {
+      const mid = Math.floor((start + end) / 2);
+      const el = log.children[anchors[mid].rowIndex];
+      if (!el) return;
+      if (el.getBoundingClientRect().top <= edge) start = mid + 1;
+      else end = mid;
     }
-    this.railActive = active;
+    this.railActive = Math.max(0, start - 1);
   },
 
   /** 流式增量只在用户没有往上翻时才把会话区拽到底部。 */
@@ -216,12 +217,12 @@ export const streamingComputed = {
   /** 进度条刻度：每条用户提问一个锚点；只读行身份与提问文字，不碰流式正文，避免每拍跟着重算。 */
   railAnchors() {
     const out = [];
-    for (const row of this.items) {
+    for (const [rowIndex, row] of this.items.entries()) {
       if (row.kind !== 'user' && row.kind !== 'steer') continue;
       const text = String(row.text || '').trim();
       const files = (row.attachments || []).map((a) => a.name).filter(Boolean).join('、');
       if (!text && !files) continue;
-      out.push({ key: row.key, q: text || files });
+      out.push({ key: row.key, q: text || files, rowIndex });
     }
     return out;
   },
@@ -230,10 +231,8 @@ export const streamingComputed = {
   railTip() {
     const a = this.railAnchors[this.railHover];
     if (!a) return null;
-    const at = this.items.findIndex((r) => r.key === a.key);
-    if (at < 0) return null;
     const parts = [];
-    for (let i = at + 1; i < this.items.length; i += 1) {
+    for (let i = a.rowIndex + 1; i < this.items.length; i += 1) {
       const r = this.items[i];
       if (r.kind === 'user' || r.kind === 'steer') break;
       if (r.kind !== 'turn') continue;

@@ -289,6 +289,10 @@ function cancelSessionJobs(sessionId) {
   jobsBySession.delete(key);
 }
 
+function hasSessionJobs(sessionId) {
+  return (jobsBySession.get(sessionId)?.size || 0) > 0;
+}
+
 /**
  * @param {object} ctx { sessionId, target, cwd, settings, requestApproval, requestChoice, readScreen, signal, log, hosts, workspace, listAssets }
  * hosts 是本轮的执行目标（主主机在前，target 为 execTarget 返回值）；单机会话缺省为只有主主机，
@@ -1930,4 +1934,4 @@ function createTools(ctx) {
   return { definitions, invoke };
 }
 
-module.exports = { createTools, cancelSessionJobs, commandBrief };
+module.exports = { createTools, cancelSessionJobs, hasSessionJobs, commandBrief };

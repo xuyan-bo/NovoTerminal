@@ -67,6 +67,9 @@ class AiContext {
     if (!entry) return false;
     if (entry.parentId) this.session.branch(entry.parentId);
     else this.session.resetLeaf();
+    // Pi 保留旧分支用于切回，编辑提问已明确丢弃该分支。
+    this.session = this.openSession(this.snapshot());
+    this.discardLive();
     return true;
   }
 
@@ -102,7 +105,8 @@ class AiContext {
     const room = window - maxTokens - overhead;
     let current = projected;
     let messages = current.map(({ message }) => message);
-    const input = overhead + this.tokens(messages);
+    const estimated = this.tokens(messages);
+    const input = overhead + estimated;
     const shouldCompact = this.pi.shouldCompact(input, window, {
       ...compaction, reserveTokens: Math.max(compaction.reserveTokens, maxTokens),
     });
@@ -119,7 +123,7 @@ class AiContext {
       current = current.slice(at);
       messages = current.map(({ message }) => message);
     }
-    const parts = { ...fixed, messages: this.tokens(messages) };
+    const parts = { ...fixed, messages: current === projected ? estimated : this.tokens(messages) };
     const used = overhead + parts.messages;
     const imageEntries = model.supportImages === false ? [] : current.filter(({ sourceId, message }) =>
       sourceId && message.role === 'user' && Array.isArray(message.content) && message.content.some((part) => part.type === 'image'))

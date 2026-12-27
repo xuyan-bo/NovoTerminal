@@ -1,4 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 
 /**
  * 回归护栏：Vue 3 的响应式是深代理，而结构化克隆（ipcRenderer.invoke 的序列化方式）
@@ -76,6 +80,28 @@ describe('api 桥接边界', () => {
     const api = await loadBridge({ onAiEvent: (cb) => cb });
     const handler = () => {};
     expect(api.onAiEvent(handler)).toBe(handler);
+  });
+
+  it('多条终端会话共用一个 IPC 状态监听，只唤醒订阅该会话的终端', async () => {
+    const ipcRenderer = new EventEmitter();
+    const exposeInMainWorld = vi.fn();
+    const require = createRequire(import.meta.url);
+    runInNewContext(readFileSync(require.resolve('@/electron/preload'), 'utf8'), {
+      require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld } }), process,
+    });
+    const api = await loadBridge(exposeInMainWorld.mock.calls[0][1]);
+    const callbacks = Array.from({ length: 60 }, () => vi.fn());
+    const unsubscribes = callbacks.map((callback, index) => api.onSshState(callback, `ssh-${index}`));
+    const global = vi.fn();
+    const unsubscribeGlobal = api.onSshState(global);
+    expect(ipcRenderer.listenerCount('ssh:state')).toBe(1);
+    const event = { type: 'ready', sessionId: 'ssh-36' };
+    ipcRenderer.emit('ssh:state', {}, event);
+    expect(callbacks.filter((callback) => callback.mock.calls.length)).toEqual([callbacks[36]]);
+    expect(global).toHaveBeenCalledExactlyOnceWith(event);
+    for (const unsubscribe of unsubscribes) unsubscribe();
+    unsubscribeGlobal();
+    expect(ipcRenderer.listenerCount('ssh:state')).toBe(0);
   });
 
   it('File 这类原生对象不被摊平（拖拽取路径依赖它的实例）', async () => {

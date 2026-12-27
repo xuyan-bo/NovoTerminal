@@ -30,7 +30,6 @@
         @drag-start="onDragStart"
         @drag-end="onDragEnd"
         @drag-over="onZoneDragOver"
-        @row-over="onRowOver"
         @drag-leave="dropHi = ''"
         @zone-drop="onZoneDrop"
       />
@@ -123,7 +122,6 @@
               @drag-start="onDragStart"
               @drag-end="onDragEnd"
               @drag-over="onZoneDragOver"
-              @row-over="onRowOver"
               @drag-leave="dropHi = ''"
               @zone-drop="onZoneDrop"
             >

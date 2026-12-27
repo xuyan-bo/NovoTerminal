@@ -25,7 +25,7 @@ export const model = {
     const historySeq = this._histSeq;
     const seq = (this._contextSeq = (this._contextSeq || 0) + 1);
     try {
-      const r = unwrap(await api.aiHistory({ sessionId, convId: convKey, modelRef: this.modelRef }));
+      const r = unwrap(await api.aiHistory({ sessionId, convId: convKey, modelRef: this.modelRef, contextOnly: true }));
       if (r && !this._disposed && seq === this._contextSeq && historySeq === this._histSeq
         && sessionId === this.sessionId && convKey === this.convKey && modelKey === this.modelKey) {
         this.ctx = r.context || { ...EMPTY_CTX };

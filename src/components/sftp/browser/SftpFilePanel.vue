@@ -76,7 +76,7 @@
           @contextmenu.prevent.stop="!f.isParent && $emit('item-context', $event, side, f)"
           @dragstart="beginDrag($event, f)"
           @dragend="endDrag($event)"
-          @dragover.prevent.stop="$emit('row-over', $event, side, f)"
+          @dragover.prevent.stop="$emit('drag-over', $event, side)"
           @dragleave="$emit('drag-leave', $event)"
         >
           <!-- 图标按文档相对路径取 public/icons，file:// 下同样能解析。 -->
@@ -114,7 +114,6 @@ export default {
     'drag-end',
     'drag-over',
     'drag-leave',
-    'row-over',
     'zone-drop',
     'marquee',
   ],

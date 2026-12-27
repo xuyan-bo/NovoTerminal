@@ -73,17 +73,9 @@ export default {
       return;
     }
     const el = e.target && e.target.closest ? e.target.closest('.file-row') : null;
-    const overDir = el ? this.dropRowPath(zoneSide, el) : '';
-    this.dropHi = overDir ? (zoneSide === 'local' ? 'l:' : 'r:') + (el.getAttribute('data-name') || '') : '';
-  },
-  onRowOver(e, targetSide, f) {
-    this.onZoneDragOver(e, targetSide);
-    if (f && f.isDir && !f.isParent && !f.isDrive && targetSide) {
-      const payload = this.dragPayload;
-      if (payload && payload.side !== targetSide) {
-        this.dropHi = (targetSide === 'local' ? 'l:' : 'r:') + f.name;
-      }
-    }
+    const name = el?.getAttribute('data-isdir') === '1' && el.getAttribute('data-parent') !== '1'
+      ? el.getAttribute('data-name') : '';
+    this.dropHi = name ? (zoneSide === 'local' ? 'l:' : 'r:') + name : '';
   },
   // Preserve direct panel destinations; runDrop resolves folder rows separately.
   onZoneDrop(e, zoneSide) {

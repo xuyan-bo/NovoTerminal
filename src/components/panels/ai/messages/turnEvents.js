@@ -111,7 +111,7 @@ const handlers = {
 
   toolProgress(panel, ev) {
     // 只更新已经在跑的卡片：进度是纯展示，不该为它新建回合或改动正文
-    const turn = (ev.turnId && panel.items.find((i) => i.kind === 'turn' && i.turnId === ev.turnId))
+    const turn = (ev.turnId && panel.items.findLast((i) => i.kind === 'turn' && i.turnId === ev.turnId))
       || panel.items.findLast((i) => i.kind === 'turn' && i.running);
     if (!turn) return;
     const node = turn.nodes.find((n) => n.nk === 'cmd' && n.callId === ev.callId);
@@ -304,7 +304,7 @@ export const turnEvents = {
    */
   turnOf(ev) {
     if (ev.turnId) {
-      const hit = this.items.find((i) => i.kind === 'turn' && i.turnId === ev.turnId);
+      const hit = this.items.findLast((i) => i.kind === 'turn' && i.turnId === ev.turnId);
       if (hit) return hit;
     }
     const live = this.items.findLast((i) => i.kind === 'turn' && i.running);

@@ -21,7 +21,7 @@ const { streamChat, completeOnce } = require('@/electron/ai/aiClient');
 const { runAgentTurns } = require('@/electron/ai/turn/aiRuntime');
 const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('@/electron/ai/sessions/aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('@/electron/ai/aiSettings');
-const { createTools, cancelSessionJobs, commandBrief } = require('@/electron/ai/tools/aiTools');
+const { createTools, cancelSessionJobs, hasSessionJobs, commandBrief } = require('@/electron/ai/tools/aiTools');
 const { redactToolOutput } = require('@/electron/logs/logStore');
 const { normalizeWorkflow, normalizeJob } = require('@/electron/ai/tools/aiOps');
 const { channelDegraded } = require('@/electron/ssh/exec');
@@ -47,6 +47,8 @@ const OUTPUT_MAX = 8192;
  * 首页旁的固定页签用它提问——0 目标时只能聊天，选了资产就走后台 SSH 通道执行。
  */
 const WORKSPACE_ID = 'ai-workspace';
+const WORKSPACE_RECORD_KEY = /^ws:ais-[a-zA-Z0-9-]{1,64}$/;
+const IDLE_WORKSPACE_CACHE_SIZE = 3;
 /**
  * 会话 id 校验：普通 SSH 会话是 ssh-<uuid>，工作台伪会话是 ai-workspace（WORKSPACE_ID）。
  * 校验点必须两者都放行，否则工作台的提问/插话/历史会被当非法 id 拒掉。
@@ -92,7 +94,9 @@ class AiManager {
     /** 会话内的偏好覆盖（审批级别、模型）；没有覆盖的项跟随设置里的默认值，随会话一起销毁。 */
     this.overrides = new Map(); // sessionId -> { permission?, modelRef? }
     this.deletedWorkspaceIds = new Set();
-    this.pendingScreens = new Map(); // requestId -> { sessionId, resolve, timer }
+    this.workspaceHistorySeq = 0;
+    this.workspaceViewKey = '';
+    this.pendingScreens = new Map(); // requestId -> { sessionId, finish }
     this.eventSeq = 0;
     this.retiring = new Set();
     /** 选区翻译/释义这类一次性请求：不建会话、不落盘，发完即从表里移除。 */
@@ -133,7 +137,7 @@ class AiManager {
          */
         titleAuto: false,
         /** 自动命名请求在途标记：防止同一场会话并发起多个命名请求。 */
-        titlePending: false,
+        titleAbort: null,
         /** 当前任务计划（todowrite）：随轮次保存，system 提示里会重新声明，压缩后也不丢。 */
         todos: [],
         /** 审批卡片串行锁：并行工具调用可能同时要确认，同一时刻只给用户看一张。 */
@@ -206,9 +210,9 @@ class AiManager {
     return this._meta(req && req.sessionId, req && req.convId).meta;
   }
 
-  _workspaceSession(req, create = false) {
+  _workspaceSession(req, create = false, missingOk = false) {
     const key = req && req.convId;
-    if (req?.sessionId !== WORKSPACE_ID || typeof key !== 'string' || !/^ws:ais-[a-zA-Z0-9-]{1,64}$/.test(key)) {
+    if (req?.sessionId !== WORKSPACE_ID || typeof key !== 'string' || !WORKSPACE_RECORD_KEY.test(key)) {
       throw aiError('AI_REQUEST', 'invalid workspace conversation');
     }
     if (this.deletedWorkspaceIds.has(key)) throw aiError('AI_SESSION_GONE', '会话记录不存在');
@@ -217,16 +221,35 @@ class AiManager {
     const id = key.slice(3);
     const { assetId, protocol } = conv.meta;
     const saved = this.sessions.read(assetId, protocol, id);
-    if (!saved && !create) throw aiError('AI_SESSION_GONE', '会话记录不存在');
+    if (!saved && !create) {
+      if (missingOk) return conv;
+      throw aiError('AI_SESSION_GONE', '会话记录不存在');
+    }
     if (saved) {
-      this.openSession({ ...req, id });
+      this.openSession({ ...req, id }, saved);
       return conv;
     }
     const defaults = this._workspaceDefaults();
     this.sessions.write({ ...conv.meta, id, ...defaults, messages: [] });
     Object.assign(this._override(WORKSPACE_ID, key), defaults);
     conv.recordId = id;
+    conv.workspaceSaved = true;
     return conv;
+  }
+
+  _trimWorkspaceHistory() {
+    // 正在运行或尚未落盘的会话仍由当前槽位持有，后台命令也还要向该槽位写回结果。
+    const idle = [...this.conversations].filter(([slot, conv]) => conv.sessionId === WORKSPACE_ID
+      && WORKSPACE_RECORD_KEY.test(conv.convKey) && conv.recordId && conv.workspaceSaved
+      && conv.convKey !== this.workspaceViewKey && !conv.running && !conv.restoring && !conv.titleAbort
+      && !hasSessionJobs(slot));
+    idle.sort(([, a], [, b]) => (b.workspaceHistorySeq || 0) - (a.workspaceHistorySeq || 0));
+    const released = idle.slice(IDLE_WORKSPACE_CACHE_SIZE);
+    for (const [slot] of released) {
+      this.conversations.delete(slot);
+      this.overrides.delete(slot);
+    }
+    if (released.length) this.log?.info('ai', 'idle workspace histories released', { count: released.length });
   }
 
   _workspaceDefaults() {
@@ -260,6 +283,7 @@ class AiManager {
       this.releaseDraftAttachments(retained, conv.recordId);
       throw error;
     }
+    conv.draft = req.draft;
     conv.draftAttachmentIds = ids;
     this.releaseDraftAttachments(previous.filter((id) => !ids.includes(id)), conv.recordId);
     return { ok: true, recordId: conv.recordId };
@@ -276,6 +300,7 @@ class AiManager {
   }
 
   _record(conv, entry) {
+    conv.workspaceSaved = false;
     conv.record.push(entry);
     const liveKind = entry.role === 'ai' ? 'say' : entry.role === 'think' ? 'think' : '';
     if (liveKind && conv.liveNodes.some((node) => node.nk === liveKind)) {
@@ -372,6 +397,7 @@ class AiManager {
     if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
     const archived = this._archive(conv, req && req.title);
     if (conv.record.length && !archived) throw aiError('AI_ARCHIVE_FAILED', 'AI conversation could not be saved');
+    conv.titleAbort?.abort();
     conv.piContext = conv.savedContext = conv.legacyContext = null;
     conv.record = [];
     conv.recordId = '';
@@ -423,6 +449,7 @@ class AiManager {
       }, conv.library?.dataDir);
       conv.recordId = summary.id;
       conv.title = summary.title;
+      conv.workspaceSaved = true;
       // 只置 true 不置 false：后续归档带着内存里的兜底名再来，不能把它洗成「用户起的名」；
       // 改成 false 的入口只有三处——用户改名、AI 命名成功、载入已有记录。
       if (fallbackTitle) conv.titleAuto = true;
@@ -439,7 +466,7 @@ class AiManager {
    * 失败只记日志、保留首条提问的兜底名；生成期间被改名、切走或新建会话就放弃这份结果。
    */
   async _aiTitle(conv, model) {
-    if (!conv.titleAuto || conv.titlePending) return;
+    if (!conv.titleAuto || conv.titleAbort) return;
     const slot = this._convSlot(conv.sessionId, conv.convKey);
     const current = () => this.isCurrentLibrary(conv) && this.conversations.get(slot) === conv && !conv.restoring;
     if (!current()) return;
@@ -454,7 +481,8 @@ class AiManager {
     // 生成期间会话可能被改名/切走/重新开档：记下此刻的身份，回来时对不上就放弃
     const atRecordId = conv.recordId;
     const atTitle = conv.title;
-    conv.titlePending = true;
+    const abort = new AbortController();
+    conv.titleAbort = abort;
     const en = this.store.getSettings().lang === 'en';
     try {
       const res = await completeOnce({
@@ -471,23 +499,26 @@ class AiManager {
         // 思考型模型会把额度先花在 reasoning 上，给足余量免得 content 为空
         maxTokens: 512,
         temperature: 0.2,
+        signal: abort.signal,
       });
       const title = String(res.text || '').trim().split(/\r?\n/)[0]
         .replace(/^[\s"'「『【（(]+/, '')
         .replace(/[\s"'」』】）)。.,!?！？]+$/, '')
         .slice(0, TITLE_CHARS);
       if (!title) return;
-      if (!current()) return;
+      if (abort.signal.aborted || !current()) return;
       if (!conv.titleAuto || conv.title !== atTitle || conv.recordId !== atRecordId) return;
+      conv.workspaceSaved = false;
       conv.title = title;
       conv.titleAuto = false;
       this._archive(conv, title, false);
       this.emitTurn(conv, { type: 'title', title, recordId: conv.recordId });
       this.log && this.log.info('ai', 'ai session title generated', { sessionId: conv.sessionId, host: conv.meta ? conv.meta.host : '', model: model.model, title });
     } catch (error) {
-      this.log && this.log.warn('ai', 'ai session title generation failed, keep fallback title', { sessionId: conv.sessionId, code: error.code, message: error.message });
+      if (!abort.signal.aborted) this.log?.warn('ai', 'ai session title generation failed, keep fallback title', { sessionId: conv.sessionId, code: error.code, message: error.message });
     } finally {
-      conv.titlePending = false;
+      if (conv.titleAbort === abort) conv.titleAbort = null;
+      if (conv.sessionId === WORKSPACE_ID) this._trimWorkspaceHistory();
     }
   }
 
@@ -529,6 +560,7 @@ class AiManager {
     const session = this.sessions.rename(scope.assetId, scope.protocol, req.id, req.title);
     // 改的正是当前这条记录时，内存里的名字必须跟着变，否则下一轮写文件会覆盖回旧名
     if (conv && req.id === conv.recordId) {
+      conv.titleAbort?.abort();
       conv.title = session.title;
       conv.titleAuto = false;
     }
@@ -546,6 +578,7 @@ class AiManager {
     this.sessions.remove(scope.assetId, scope.protocol, req.id);
     this.releaseDraftAttachments(draftIds, req.id);
     if (workspace) {
+      conv?.titleAbort?.abort();
       this.deletedWorkspaceIds.add('ws:' + req.id);
       cancelSessionJobs(slot);
       this.conversations.delete(slot);
@@ -554,6 +587,7 @@ class AiManager {
     }
     const cleared = !!conv && req.id === conv.recordId;
     if (cleared) {
+      conv.titleAbort?.abort();
       // 删掉的就是当前对话：内存里一并丢掉，不然下一轮会把它当成新会话再写一份
       conv.recordId = '';
       conv.title = '';
@@ -611,7 +645,7 @@ class AiManager {
    * 这样用户接着提问就是在延续这条会话，而不是从空白重新开始。
    * 载入前无条件把内存里的对话写回文件，避免切走时丢掉刚产生的几轮。
    */
-  openSession(req) {
+  openSession(req, loadedRecord) {
     if (req?.sessionId === WORKSPACE_ID && /^ws:ais-/.test(req.convId || '') && req.convId !== 'ws:' + req.id) {
       throw aiError('AI_REQUEST', 'workspace conversation does not match record');
     }
@@ -625,10 +659,12 @@ class AiManager {
     // 已落盘的记录每轮结束都会写盘，这里不能再归一次：write 会把 updatedAt
     // 刷成 now，被切走的会话凭空跳到列表最前，把刚选中的会话顶到下面。
     if (!conv.recordId) this._archive(conv, conv.title);
-    const rec = this.sessions.read(conv.meta.assetId, conv.meta.protocol, req.id);
+    const rec = loadedRecord ?? this.sessions.read(conv.meta.assetId, conv.meta.protocol, req.id);
     if (!rec) throw aiError('AI_SESSION_GONE', '会话记录不存在');
+    conv.titleAbort?.abort();
     this._ensureUserMeta(rec.messages);
     conv.record = rec.messages.slice();
+    conv.draft = rec.draft || '';
     conv.draftAttachmentIds = attachmentIds(rec.draftAttachmentIds);
     conv.recordId = rec.id;
     conv.title = rec.title;
@@ -665,6 +701,7 @@ class AiManager {
     }
     if (ov.permission || ov.modelRef || Array.isArray(ov.permissionRules)) this.overrides.set(slot, ov);
     else this.overrides.delete(slot);
+    conv.workspaceSaved = true;
     const { context: _context, ...session } = rec;
     return { ok: true, session, permissionOverride: ov.permission || '', modelOverride: ov.modelRef || null };
   }
@@ -843,6 +880,7 @@ class AiManager {
     if (!this.isCurrentLibrary(conv) || this.conversations.get(this._convSlot(conv.sessionId, conv.convKey)) !== conv) {
       throw aiError('AI_CANCELED', 'Conversation changed');
     }
+    conv.workspaceSaved = false;
     conv.record.length = at;
     if (!conv.piContext?.rewind(userId)) {
       conv.piContext = conv.savedContext = null;
@@ -864,8 +902,16 @@ class AiManager {
    */
   history(req) {
     const sessionId = req && req.sessionId;
-    const conv = sessionId === WORKSPACE_ID && req.open
-      ? this._workspaceSession(req) : this.conversations.get(this._convSlot(sessionId, req && req.convId));
+    const contextOnly = req?.contextOnly === true;
+    const workspaceHistory = sessionId === WORKSPACE_ID && !contextOnly
+      && (req.open || (req.open === false && WORKSPACE_RECORD_KEY.test(req.convId || '')));
+    const conv = workspaceHistory ? this._workspaceSession(req, false, !req.open)
+      : this.conversations.get(this._convSlot(sessionId, req && req.convId));
+    if (workspaceHistory) {
+      this.workspaceViewKey = conv.convKey;
+      conv.workspaceHistorySeq = ++this.workspaceHistorySeq;
+      this._trimWorkspaceHistory();
+    }
     const ov = this.overrides.get(this._convSlot(sessionId, req && req.convId)) || {};
     const ref = this._normalizeRef(req && req.modelRef) || ov.modelRef || this.settings().defaultRef;
     let window = 0;
@@ -874,9 +920,12 @@ class AiManager {
     } catch (_) { /* 还没配好服务就没有窗口可报，圆环不显示 */ }
     const ctx = conv && conv.context;
     const used = ctx ? ctx.used : 0;
+    const context = window
+      ? { window, used, pct: Math.min(100, Math.round((used / window) * 100)), parts: ctx ? ctx.parts : null, reserve: ctx ? ctx.reserve : 0 }
+      : null;
+    if (contextOnly) return { ok: true, context };
     if (conv) this._ensureUserMeta(conv.record);
-    const draft = sessionId === WORKSPACE_ID && conv?.recordId
-      ? this.sessions.read(conv.meta.assetId, conv.meta.protocol, conv.recordId) : null;
+    const draft = sessionId === WORKSPACE_ID ? conv : null;
     return {
       ok: true,
       eventSeq: this.eventSeq,
@@ -903,9 +952,7 @@ class AiManager {
       steering: conv ? conv.steering.map((s) => ({
         id: s.id, text: s.text, attachments: (s.attachments || []).map(attachmentMeta),
       })) : [],
-      context: window
-        ? { window, used, pct: Math.min(100, Math.round((used / window) * 100)), parts: ctx ? ctx.parts : null, reserve: ctx ? ctx.reserve : 0 }
-        : null,
+      context,
     };
   }
 
@@ -991,9 +1038,7 @@ class AiManager {
     // 回包必须来自发起取屏的那条会话：ownSsh 只证明发送方拥有 payload 里的会话，
     // 单看全局 requestId 是挡不住「A 会话的面板替 B 会话作答」的。
     if (pending.sessionId !== payload.sessionId) return { ok: false };
-    clearTimeout(pending.timer);
-    this.pendingScreens.delete(id);
-    pending.resolve(typeof payload.text === 'string' ? payload.text : '');
+    pending.finish(typeof payload.text === 'string' ? payload.text : '');
     return { ok: true };
   }
 
@@ -1099,14 +1144,20 @@ class AiManager {
     return '计划已更新：共 ' + conv.todos.length + ' 步，已完成 ' + done + ' 步。';
   }
 
-  _requestScreen(sessionId) {
+  _requestScreen(sessionId, signal) {
+    if (signal?.aborted) return Promise.resolve('');
     const requestId = 'sc-' + crypto.randomUUID();
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
+      const finish = (text) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
         this.pendingScreens.delete(requestId);
-        resolve('');
-      }, SCREEN_TIMEOUT_MS);
-      this.pendingScreens.set(requestId, { sessionId, resolve, timer });
+        resolve(text);
+      };
+      const cancel = () => finish('');
+      const timer = setTimeout(cancel, SCREEN_TIMEOUT_MS);
+      this.pendingScreens.set(requestId, { sessionId, finish });
+      signal?.addEventListener('abort', cancel, { once: true });
       this.emit(sessionId, { type: 'screen-request', requestId });
     });
   }
@@ -1232,13 +1283,14 @@ class AiManager {
 
   async _requestContext(conv, scope, overflow = false) {
     const context = conv.piContext;
+    let state = context.window(scope, true);
     let compacted = false;
     if (scope.settings.compaction.enabled && conv.compressTurn !== conv.turnSeq
-      && (overflow || context.window(scope).shouldCompact)) {
+      && (overflow || state.shouldCompact)) {
       conv.compressTurn = conv.turnSeq;
       compacted = await this._compressContext(conv, scope);
+      if (compacted) state = context.window(scope, true);
     }
-    const state = context.window(scope, true);
     const availableOutput = state.window - state.used;
     if (state.overflow && availableOutput >= OUTPUT_FLOOR) {
       this.log?.info('ai', 'ai output reduced to fit context', { sessionId: conv.sessionId, from: scope.maxTokens, to: availableOutput });
@@ -1303,6 +1355,7 @@ class AiManager {
       conv.abort = null;
       this.retiring.delete(conv);
       if (this.conversations.get(slot) === conv) this.emitTurn(conv, { type: 'state', running: false, compacting: false });
+      if (sessionId === WORKSPACE_ID) this._trimWorkspaceHistory();
     }
   }
 
@@ -1486,7 +1539,7 @@ class AiManager {
         ? new Set(listedScope.map((t) => t.assetId)) : null, hosts) : null,
       requestApproval: (info) => this._requestApproval(conv, info),
       requestChoice: (info) => this._requestChoice(conv, info),
-      readScreen: () => this._requestScreen(sessionId),
+      readScreen: () => this._requestScreen(sessionId, abort.signal),
       getMetrics: (assetId) => this.homeMonitor?.metrics?.(assetId) || [],
       loadWorkflow: (id) => (conv.workflows || []).find((item) => item.id === id),
       saveWorkflow: (checkpoint) => saveOps('workflows', normalizeWorkflow(checkpoint, redactToolOutput), 12),
@@ -1564,6 +1617,7 @@ class AiManager {
     let context;
     try {
       context = await this._openContext(conv, model);
+      conv.workspaceSaved = false;
       for (const [index, item] of inputs.entries()) {
         const env = index === inputs.length - 1 ? envText : '';
         context.append({ role: 'user', content: userContent(item.text, item.attachments, model.supportImages, env) }, model, item.id);
@@ -1634,6 +1688,7 @@ class AiManager {
       // 异步进行不阻塞收尾；失败/被改名/切会话都静默放弃。
       if (stats.finished) setImmediate(() => { this._aiTitle(conv, model).catch(() => {}); });
       this._continueSteering(conv, req, abort, hostLabel);
+      if (sessionId === WORKSPACE_ID) this._trimWorkspaceHistory();
     }
   }
 
@@ -1779,6 +1834,7 @@ class AiManager {
     const conv = this.conversations.get(sessionId);
     if (!conv) return;
     if (conv.abort) conv.abort.abort();
+    conv.titleAbort?.abort();
     this._rejectApprovals(conv, reason || 'session-ended');
     this._dropSteering(conv, reason || 'session-ended');
     // 进行中的回合会在自己的 finally 里带完整内容归档；这里只收尾没在跑的会话，避免同一份记录写两遍。
@@ -1858,11 +1914,8 @@ class AiManager {
     for (const shot of this.oneShots.values()) if (shot.abort) shot.abort.abort();
     this.oneShots.clear();
     this.overrides.clear();
-    for (const pending of this.pendingScreens.values()) {
-      clearTimeout(pending.timer);
-      pending.resolve('');
-    }
-    this.pendingScreens.clear();
+    this.workspaceViewKey = '';
+    for (const pending of this.pendingScreens.values()) pending.finish('');
   }
 }
 

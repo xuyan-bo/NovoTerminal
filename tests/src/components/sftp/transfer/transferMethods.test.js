@@ -239,6 +239,25 @@ it.each(['navigate', 'switch', 'stay'])('下载完成后只刷新原会话仍在
   else expect(view.goLocal).not.toHaveBeenCalled();
 });
 
+it.each(['local', 'remote'])('目录读取期间完成传输时，在读取结束后补一次刷新 (%s)', async (side) => {
+  Object.assign(session, { pendingDone: new Set(), remotePath: '/work', remoteLoading: true });
+  Object.assign(view, { s: session, localPath: 'C:\\work', localLoading: true, goLocal: vi.fn(), goRemote: vi.fn() });
+  const task = side === 'local'
+    ? { direction: 'download', targetPath: 'C:\\work\\file.txt' }
+    : { direction: 'upload', targetPath: '/work/file.txt' };
+  view.refreshAfterDone(session, task);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(view.goLocal).not.toHaveBeenCalled();
+  expect(view.goRemote).not.toHaveBeenCalled();
+
+  view.localLoading = false;
+  session.remoteLoading = false;
+  await vi.advanceTimersByTimeAsync(600);
+  if (side === 'local') expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\work');
+  else expect(view.goRemote).toHaveBeenCalledExactlyOnceWith(session, '/work');
+  expect(session.refreshTimer).toBeNull();
+});
+
 it('上传时保留 POSIX 本地文件名内的反斜杠，并兼容 Windows 路径', async () => {
   view.startUpload = vi.fn();
   const posix = '/home/user/weekly\\report.txt';

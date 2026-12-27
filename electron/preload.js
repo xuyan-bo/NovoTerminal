@@ -6,6 +6,13 @@ try {
   initialTheme = ipcRenderer.sendSync('app:initial-theme') || 'dark';
 } catch (_) {}
 
+const sshStateSubscribers = new Map();
+const dispatchSshState = (_event, payload) => {
+  for (const listener of sshStateSubscribers.get(undefined) || []) listener(payload);
+  if (payload?.sessionId === undefined) return;
+  for (const listener of sshStateSubscribers.get(payload.sessionId) || []) listener(payload);
+};
+
 const api = {
   initialTheme,
   /** Electron 32+: File.path may be empty; use webUtils.getPathForFile */
@@ -150,10 +157,17 @@ const api = {
     ipcRenderer.on(ch, handler);
     return () => ipcRenderer.removeListener(ch, handler);
   },
-  onSshState: (cb) => {
-    const handler = (_e, payload) => cb(payload);
-    ipcRenderer.on('ssh:state', handler);
-    return () => ipcRenderer.removeListener('ssh:state', handler);
+  onSshState: (cb, sessionId) => {
+    if (!sshStateSubscribers.size) ipcRenderer.on('ssh:state', dispatchSshState);
+    if (!sshStateSubscribers.has(sessionId)) sshStateSubscribers.set(sessionId, new Set());
+    const listeners = sshStateSubscribers.get(sessionId);
+    const listener = (payload) => cb(payload);
+    listeners.add(listener);
+    return () => {
+      if (!listeners.delete(listener) || listeners.size) return;
+      sshStateSubscribers.delete(sessionId);
+      if (!sshStateSubscribers.size) ipcRenderer.removeListener('ssh:state', dispatchSshState);
+    };
   },
   /** AI 后台 SSH 通道不建页签，自动重连只用已保存且已信任的连接配置。 */
   aiTargetConnect: (assetId, automatic) => ipcRenderer.invoke('ai:target-connect', assetId, automatic),

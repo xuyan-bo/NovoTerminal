@@ -15,7 +15,11 @@ it.each([
   [['-ssh', 'gateway.example.com', '-P', '2222', '-l', 'user'], { host: 'gateway.example.com', username: 'user', port: 2222 }],
   [['gateway.example.com', '-p2222', '-luser', '-i', 'example_key'], { host: 'gateway.example.com', username: 'user', port: 2222, identityFile: 'example_key' }],
   [['gateway.example.com', '-l', 'user', '-pw', '-fixture'], { host: 'gateway.example.com', username: 'user', port: 22, password: '-fixture' }],
+  [['--allow-file-access-from-files', 'gateway.example.com', '-pw', '--fixture'],
+    { host: 'gateway.example.com', username: '', port: 22, password: '--fixture' }],
   [['-2', '-t', 'gateway.example.com'], { host: 'gateway.example.com', username: '', port: 22 }],
+  [['--original-process-start-time=133', 'gateway.example.com', '--allow-file-access-from-files', '-p', '2222'],
+    { host: 'gateway.example.com', username: '', port: 2222 }],
 ])('解析外部 SSH 参数 %j', (args, expected) => {
   expect(parseExternalSsh(args)).toEqual(expected);
 });
@@ -34,9 +38,10 @@ it.each([
   expect(() => parseExternalSsh(args)).toThrow(expect.objectContaining({ code: 'SSH_EXTERNAL_ARGS' }));
 });
 
-it('无参数启动不创建会话，队列只交付公开连接信息，关闭后清除秘密', () => {
+it('无参数或仅含 Chromium 启动开关时不创建会话', () => {
   const registry = new ExternalSsh();
   expect(registry.enqueue([])).toBeNull();
+  expect(parseExternalSsh(['--original-process-start-time=133', '--allow-file-access-from-files'])).toBeNull();
   const asset = registry.enqueue(['gateway.example.com', '-l', 'user', '-pw', 'fixture']);
   expect(asset).toMatchObject({ temporary: true, host: 'gateway.example.com', methods: { ssh: { port: 22 } } });
   expect(registry.takePending()).toEqual([asset]);

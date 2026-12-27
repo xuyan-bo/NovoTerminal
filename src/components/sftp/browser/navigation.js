@@ -1,3 +1,4 @@
+import { toRaw } from 'vue';
 import { api, unwrap, connectionErrorMessage } from '@/src/store';
 import { t } from '@/src/i18n';
 import { PARENT_ROW, joinRemote, localPathOf, panelListingItems, parentLocal, parentRemote, sortItems } from '@/src/components/sftp/utils';
@@ -92,10 +93,10 @@ export default {
         : { key, dir: key === 'name' ? 'asc' : 'desc' };
     if (side === 'local') {
       this.localSort = next;
-      this.localItems = sortItems(this.localItems, next);
+      this.localItems = sortItems(toRaw(this.localItems), next);
     } else {
       this.remoteSort = next;
-      this.remoteItems = sortItems(this.remoteItems, next);
+      this.remoteItems = sortItems(toRaw(this.remoteItems), next);
     }
   },
   onLocalDbl(f) {
