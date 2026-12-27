@@ -1,4 +1,4 @@
-import { DASH_WIDGETS } from '@/src/lib/dashWidgets.js';
+import { DASH_WIDGETS, DASH_DEFAULT_LAYOUT } from '@/src/lib/dashWidgets.js';
 
 /** 看板网格：12 列、行高 30、间距 10。布局项存 { id, x, y, w, h }（网格单位），渲染时按列宽换算成像素。 */
 export const DASH_COLS = 12;
@@ -272,4 +272,28 @@ export function appendItem(items, id) {
   const bottom = items.reduce((n, it) => Math.max(n, it.y + it.h), 0);
   const size = { w: clamp(def.w, limits.minW, limits.maxW), h: clamp(def.h, limits.minH, limits.maxH) };
   return placeItem([...items, { id, x: 0, y: bottom, ...size }], id, { x: 0, y: bottom });
+}
+
+function normalizeAssetIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const id of raw) {
+    if (typeof id === 'string' && id && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+export function normalizeDashboard(saved) {
+  const layout = Array.isArray(saved && saved.layout)
+    ? normalizeLayout(saved.layout)
+    : DASH_DEFAULT_LAYOUT.map((w) => ({ ...w }));
+  const cfg = saved && saved.cfg && typeof saved.cfg === 'object' ? saved.cfg : {};
+  const interval = Number(saved && saved.monitorIntervalSec);
+  const carousel = Number(saved && saved.carouselSec);
+  return {
+    layout,
+    cfg: { monitor: normalizeAssetIds(cfg.monitor) },
+    monitorIntervalSec: Number.isFinite(interval) && interval >= 2 && interval <= 60 ? Math.round(interval) : 4,
+    carouselSec: Number.isFinite(carousel) && carousel >= 3 && carousel <= 300 ? Math.round(carousel) : 20,
+  };
 }

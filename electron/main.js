@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, screen, net, nativeTheme, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, net, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFileSync } = require('child_process');
@@ -9,27 +9,24 @@ Module._resolveFilename = function (request, ...args) {
   if (request.startsWith('@/')) return resolveFilename.call(this, path.join(projectRoot, request.slice(2)), ...args);
   return resolveFilename.call(this, request, ...args);
 };
-const {
-  AssetStore,
-  authKindsFor,
-  cleanHexColor,
-  sanitizeTerminalTheme,
-  clampedLogTotalMb,
-  clampedZoom,
-  cleanOpacity,
-  SETTING_THEMES,
-  SETTING_FONT_SIZES,
-} = require('@/electron/store/assetStore');
+const { AssetStore } = require('@/electron/store/assetStore');
+const { clampedLogTotalMb, clampedZoom } = require('@/electron/store/settings');
+const { mainWinSize, sizedTo, SESSION_WIN, SFTP_WIN, windowChrome, windowIcon, bindWindowChrome } = require('@/electron/windows/geometry');
+const createDocking = require('@/electron/windows/docking');
+const configureNavigation = require('@/electron/windows/navigation');
+const createTrayController = require('@/electron/system/tray');
+const createAppearance = require('@/electron/system/appearance');
+const { applyAutoLaunch: setAutoLaunch } = require('@/electron/system/autoLaunch');
+const createWindowAuth = require('@/electron/ssh/windowAuth');
 const { migrateSideData } = require('@/electron/store/dataMigration');
 const { SessionManager } = require('@/electron/session/SessionManager');
 const { SshSessionManager } = require('@/electron/ssh/SshSessionManager');
 const { TelnetSessionManager } = require('@/electron/telnet/TelnetSessionManager');
-const { TELNET_DEFAULTS } = require('@/electron/telnet/connection');
+const { protocolKey, resolveAdvanced, mapRdpDisplay } = require('@/electron/session/advanced');
 const { SshMonitorManager } = require('@/electron/ssh/SshMonitorManager');
 const { HomeAssetMonitor } = require('@/electron/ssh/HomeAssetMonitor');
 const { AiManager } = require('@/electron/ai/aiManager');
-const { AiSessionStore } = require('@/electron/ai/sessionStore');
-const { SSH_DEFAULTS } = require('@/electron/ssh/connection');
+const { AiSessionStore } = require('@/electron/ai/sessions/sessionStore');
 const { createHostKeyVerifier } = require('@/electron/ssh/hostKeys');
 const { SshPrompts } = require('@/electron/ssh/SshPrompts');
 const { AuthRequests } = require('@/electron/session/AuthRequests');
@@ -50,20 +47,6 @@ const registerSftpIpc = require('@/electron/ipc/sftp');
 const registerAiIpc = require('@/electron/ipc/ai');
 const registerHomeIpc = require('@/electron/ipc/home');
 const { applyProxy } = require('@/electron/proxy');
-const pkg = require('@/package.json');
-
-// 更新检查只探测 GitHub 发行版；发行版对象没有稳定的 html_url 时发布页地址由仓库地址拼出
-const repoUrl = new URL(pkg.homepage);
-const repoPath = repoUrl.pathname.replace(/\/+$/, '');
-const RELEASES_PAGE = repoUrl.origin + repoPath + '/releases';
-const RELEASES_API = 'https://api.github.com/repos' + repoPath + '/releases?per_page=10';
-// 弱网余量即可，避免一次检查长时间挂起
-const RELEASES_TIMEOUT_MS = 6000;
-// Gitee 镜像作为首选源：国内直连比 GitHub API 稳，未配置 gitee 字段时整条链路跳过
-const giteeUrl = pkg.gitee ? new URL(pkg.gitee) : null;
-const GITEE_BASE = giteeUrl ? giteeUrl.origin + giteeUrl.pathname.replace(/\/+$/, '') : '';
-const GITEE_API = giteeUrl ? 'https://gitee.com/api/v5/repos' + giteeUrl.pathname.replace(/\/+$/, '') + '/releases?page=1&per_page=10' : '';
-const GITEE_TIMEOUT_MS = 5000;
 
 /**
  * 背景图协议：必须在 app ready 之前登记，渲染端 CSS 才能直接引用 novo-bg://local/<文件名>。
@@ -73,74 +56,6 @@ const BG_SCHEME = 'novo-bg';
 protocol.registerSchemesAsPrivileged([
   { scheme: BG_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true } },
 ]);
-
-/** Advanced defaults mirrored from renderer constants — used when method.advanced is missing */
-const ADVANCED_DEFAULTS = {
-  rdp: {
-    engine: 'ironrdp',
-    client: '',
-    clientPath: '',
-    resolution: 'auto',
-    screenMode: 'fullscreen',
-    monitors: 'single',
-    promptCredentials: false,
-    adminSession: false,
-    clipboard: true,
-    nla: true,
-  },
-  ssh: SSH_DEFAULTS,
-  telnet: TELNET_DEFAULTS,
-};
-
-function protocolKey(id) {
-  return String(id || '').toLowerCase();
-}
-
-/**
- * 主进程的宽松版本：脏值静默回落默认。
- * 与 electron/ssh|telnet/connection.js 的严格版本不同——那两处在真正建连时会把类型不符
- * 直接抛 SSH_CONFIG，这里只是拿不到坏参数就沿用默认，保证界面不会因为一条旧数据打不开。
- */
-function resolveAdvanced(methodId, saved) {
-  const key = protocolKey(methodId);
-  const base = { ...(ADVANCED_DEFAULTS[key] || {}) };
-  if (!saved || typeof saved !== 'object') return base;
-  Object.keys(base).forEach((k) => {
-    const v = saved[k];
-    if (v === undefined || v === null) return;
-    if (typeof base[k] === 'string' && String(v).trim() === '') return;
-    if (typeof base[k] === 'number') {
-      const n = Number(v);
-      if (Number.isNaN(n) || String(v).trim() === '') return;
-      base[k] = n;
-      return;
-    }
-    if (typeof base[k] === 'boolean') {
-      base[k] = !!v;
-      return;
-    }
-    if (v !== '') base[k] = v;
-  });
-  return base;
-}
-
-function mapRdpDisplay(advanced) {
-  const adv = advanced || ADVANCED_DEFAULTS.rdp;
-  const mode = adv.screenMode === 'fullscreen' ? 'fullscreen' : 'window';
-  const display = {
-    mode,
-    multimon: adv.monitors === 'multi',
-    promptCredentials: !!adv.promptCredentials,
-  };
-  if (adv.resolution && adv.resolution !== 'auto') {
-    const [w, h] = String(adv.resolution).split('x').map(Number);
-    if (w > 0 && h > 0) {
-      display.width = w;
-      display.height = h;
-    }
-  }
-  return display;
-}
 
 let win = null;
 let store = null;
@@ -155,8 +70,6 @@ let vncSessions = null;
 let rdpSessions = null;
 let sftpManager = null;
 let editManager = null;
-let tray = null;
-let trayDestroying = false;
 let logStore = null;
 
 /** Logger facade handed to managers; no-op until logStore is created. */
@@ -192,145 +105,6 @@ function takeExternalSsh(sender) {
   return { assets, errors };
 }
 const MB = 1024 * 1024;
-/** 广播用的外观快照：三扇窗口都靠它同步主题色、背景与终端配色 */
-function appearanceOf(settings) {
-  const s = settings || {};
-  return {
-    theme: SETTING_THEMES.includes(s.theme) ? s.theme : 'system',
-    bgPreset: String(s.bgPreset || '').slice(0, 40),
-    bgCustom: cleanHexColor(s.bgCustom),
-    accentColor: cleanHexColor(s.accentColor),
-    accentCustom: cleanHexColor(s.accentCustom),
-    bgImage: String(s.bgImage || '').slice(0, 120),
-    fontSize: SETTING_FONT_SIZES.includes(s.fontSize) ? s.fontSize : 'normal',
-    uiOpacity: cleanOpacity(s.uiOpacity),
-    // 终端配色也随外观广播：其它窗口不重新拉设置，只能靠这条同步
-    terminalTheme: sanitizeTerminalTheme(s.terminalTheme),
-  };
-}
-
-/** 发行版标签只认数字版本前缀，V/v 前缀均可且缺位补 0（V1.0.0 与 1.0 等价），杂字符（v3.9.2last 之类）按可比部分处理 */
-function parseVersion(tag) {
-  const m = /^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(tag == null ? '' : tag).trim());
-  return m ? [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0)] : null;
-}
-
-function isNewerVersion(a, b) {
-  for (let i = 0; i < 3; i += 1) {
-    if (a[i] !== b[i]) return a[i] > b[i];
-  }
-  return false;
-}
-
-/** 资产列表统一成 { name, url, size }：Gitee 的资产没有 size，构造地址时用 tag 拼直链 */
-function releaseAssets(list, tag, base) {
-  return (Array.isArray(list) ? list : [])
-    .filter((a) => a && a.name && (a.browser_download_url || base))
-    .map((a) => ({
-      name: String(a.name),
-      url: String(a.browser_download_url || `${base}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(a.name)}`),
-      size: Number(a.size) || 0,
-    }));
-}
-
-/** 一页发行版里挑版本号最高的正式版；排除 draft 与 prerelease */
-function newestRelease(items, isSkipped) {
-  let hit = null;
-  let version = null;
-  for (const r of items) {
-    if (!r || r.prerelease || (isSkipped && isSkipped(r))) continue;
-    const v = parseVersion(r.tag_name);
-    if (v && (!version || isNewerVersion(v, version))) {
-      hit = r;
-      version = v;
-    }
-  }
-  return hit ? { hit, version } : null;
-}
-
-async function fetchGithubRelease() {
-  const res = await net.fetch(RELEASES_API, {
-    headers: { Accept: 'application/json', 'User-Agent': pkg.name },
-    signal: AbortSignal.timeout(RELEASES_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    throw new Error('GitHub releases HTTP ' + res.status);
-  }
-  const picked = newestRelease(await res.json(), (r) => r.draft);
-  if (!picked) return null;
-  const { hit, version } = picked;
-  return {
-    source: 'github',
-    tag: String(hit.tag_name).trim(),
-    version,
-    notes: String(hit.body || ''),
-    url: hit.html_url || RELEASES_PAGE,
-    assets: releaseAssets(hit.assets),
-  };
-}
-
-/** Gitee 镜像：国内直连更快，检查与下载都优先走它；未配置时返回 null */
-async function fetchGiteeRelease() {
-  if (!GITEE_API) return null;
-  const res = await net.fetch(GITEE_API, {
-    headers: { Accept: 'application/json', 'User-Agent': pkg.name },
-    signal: AbortSignal.timeout(GITEE_TIMEOUT_MS),
-  });
-  if (!res.ok) {
-    throw new Error('Gitee releases HTTP ' + res.status);
-  }
-  const picked = newestRelease(await res.json());
-  if (!picked) return null;
-  const { hit, version } = picked;
-  const tag = String(hit.tag_name).trim();
-  return {
-    source: 'gitee',
-    tag,
-    version,
-    notes: String(hit.body || ''),
-    url: `${GITEE_BASE}/releases/tag/${encodeURIComponent(tag)}`,
-    assets: releaseAssets(hit.assets, tag, GITEE_BASE),
-  };
-}
-
-/**
- * 双源取最新版：Gitee 先行，它给出更高版本就直接用（国内用户省一次 GitHub 往返）；
- * Gitee 不可达或还没同步时再问 GitHub。两源都没有更高版本时返回其中一个作参照。
- */
-async function resolveLatestRelease() {
-  const cur = parseVersion(app.getVersion());
-  let gitee = null;
-  try {
-    gitee = await fetchGiteeRelease();
-  } catch (e) {
-    logger.warn('update', 'gitee probe failed', { message: e && e.message ? e.message : String(e) });
-  }
-  if (gitee && cur && isNewerVersion(gitee.version, cur)) return gitee;
-  try {
-    const github = await fetchGithubRelease();
-    if (github && (!cur || isNewerVersion(github.version, cur))) return github;
-    return github || gitee;
-  } catch (e) {
-    // Gitee 能通就还能给出「已是最新」的结论，不因 GitHub 不可达而整次检查失败
-    if (gitee) {
-      logger.warn('update', 'github probe failed', { message: e && e.message ? e.message : String(e) });
-      return gitee;
-    }
-    throw e;
-  }
-}
-
-/** 探测收敛成 failure：两个源都拿不到才算检查失败，任一可用就能继续 */
-async function probeReleases() {
-  const startedAt = Date.now();
-  try {
-    const hit = await resolveLatestRelease();
-    return { best: hit, failure: '', timing: (Date.now() - startedAt) + 'ms' };
-  } catch (e) {
-    return { best: null, failure: (e && e.message ? e.message : String(e)), timing: (Date.now() - startedAt) + 'ms' };
-  }
-}
-
 /**
  * 切换「存储位置」：数据文件由 AssetStore 落位，附带数据（AI 会话记录、日志）随之搬走。
  * 目标目录原本就有数据文件时属于「切到另一个库」，此时不搬附带数据，免得把两套数据混在一起。
@@ -477,10 +251,10 @@ const liveState = {
     return appQuitting;
   },
   get trayDestroying() {
-    return trayDestroying;
+    return trayController.destroying;
   },
   get dockRaise() {
-    return dockRaise;
+    return docking.activeDrag;
   },
 };
 
@@ -517,175 +291,18 @@ function trackSshOwner(sender) {
   });
 }
 
-function sshRequestContext(sender, log = logger) {
-  return {
-    ownerId: sender.id,
-    verifyHostKey: createHostKeyVerifier({
-      log,
-      confirm: async ({ host, port, fingerprint, keyType, signal }) => {
-        if (sender.isDestroyed() || signal?.aborted) return false;
-        const parent = BrowserWindow.fromWebContents(sender);
-        if (!parent || parent.isDestroyed()) return false;
-        const en = store.getSettings().lang === 'en';
-        const response = await dialog.showMessageBox(parent, {
-          type: 'warning', title: en ? 'SSH host identity' : 'SSH 主机身份确认',
-          message: en ? 'Trust this new SSH host key?' : '是否信任此 SSH 主机的新密钥？',
-          detail: `${host}:${port}\n${keyType}\nSHA256:${fingerprint}\n\n` + (en ? 'Verify this fingerprint with the server administrator before accepting.' : '请先与服务器管理员核对指纹，再接受并保存。'),
-          buttons: en ? ['Cancel', 'Accept and save'] : ['取消', '接受并保存'],
-          defaultId: 0, cancelId: 0, noLink: true, signal,
-        });
-        return !sender.isDestroyed() && !signal?.aborted && response.response === 1;
-      },
-    }),
-    promptKeyboard: (details) => sshPrompts.request(sender, {
-      ...details, origin: log === externalSshLog ? 'external-ssh' : undefined,
-    }),
-    onConnection: (connection) => {
-      if (!sshTests.has(sender.id)) sshTests.set(sender.id, new Set());
-      sshTests.get(sender.id).add(connection);
-      connection.once('closed', () => {
-        const tests = sshTests.get(sender.id);
-        if (tests) {
-          tests.delete(connection);
-          if (!tests.size) sshTests.delete(sender.id);
-        }
-      });
-    },
-  };
-}
-
-/** 认证被拒后最多再问几次凭证（每次都是真实发往服务器的认证请求，防撞账号锁定策略） */
-const SSH_AUTH_RETRY = 3;
-
-function authHint(kind, en) {
-  if (kind === 'rejected') {
-    return en ? 'Authentication was rejected. Enter the credential again.' : '认证未通过，请重新输入凭证。';
-  }
-  return en ? 'No credential is configured for this access method.' : '该访问方式未配置凭证，请输入登录信息。';
-}
-
-/** 把弹窗的一次回答换成连接用的凭证；被引用凭证的秘密只在这里从库里取 */
-function authFromAnswer(answer) {
-  if (answer.mode === 'credential') {
-    const credential = store.requireCredential(answer.credentialId);
-    const key = credential.kind === 'key';
-    return {
-      username: credential.user || '',
-      password: key ? '' : credential.pass || '',
-      privateKey: key ? credential.privateKey || '' : '',
-      passphrase: key ? credential.passphrase || '' : '',
-      kind: key ? 'key' : 'password',
-      source: 'credential',
-      needsPrompt: key ? !credential.privateKey : !credential.pass,
-    };
-  }
-  return {
-    username: answer.user,
-    password: answer.pass,
-    privateKey: '',
-    passphrase: '',
-    kind: 'password',
-    source: 'custom',
-    needsPrompt: !answer.pass.trim(),
-  };
-}
-
-/**
- * 连接前的最后一道凭证解析：主凭证与方式配置都拿不到口令时，向发起连接的那个窗口要一次
- * （选已有凭证或手填，与资产表单同一套口径）。只有勾了「记住」才写回该访问方式的凭证设置，
- * 其余情况答案只用于本次连接。取消、超时或窗口销毁都回 null，由调用方中止连接。
- */
-async function resolveAuthForWindow(sender, asset, methodId, port, reask, signal) {
-  if (asset.temporary) {
-    const en = store.getSettings().lang === 'en';
-    return externalSsh.resolveAuth(asset.id, { sender, authRequests, sshPrompts, en, signal, reask, hint: authHint('missing', en) });
-  }
-  const library = store.library;
-  const en = store.getSettings().lang === 'en';
-  const title = `${String(methodId || '').toUpperCase()} · ${asset.name || asset.host || ''}`;
-  const askAgain = async (hintKind) => {
-    const answer = await authRequests.request(sender, {
-      title,
-      hint: authHint(hintKind, en),
-      kinds: authKindsFor(methodId),
-      signal,
-    });
-    if (!answer || signal?.aborted) return null;
-    if (answer.remember) {
-      await store.rememberMethodAuth(asset.id, methodId, answer, { asset, library, signal });
-      send('store:changed', { reason: 'asset' });
-    }
-    const picked = authFromAnswer(answer);
-    // 类型也要在主进程兜一层：渲染端的下拉过滤不是保证，选了私钥凭证去连只吃口令的方式
-    // 等于拿空口令握手，宁可当场报「需要口令」
-    if (!authKindsFor(methodId).includes(picked.kind)) picked.needsPrompt = true;
-    return picked;
-  };
-  const auth = store.resolveAssetAuth(asset, methodId);
-  if (!reask && !auth.needsPrompt) return { auth, askAgain };
-  const asked = await askAgain(reask ? 'rejected' : 'missing');
-  // 取消、超时与窗口销毁都是 null，不能跟「填了但口令为空」混成同一句报错
-  if (!asked) {
-    throw Object.assign(new Error(en ? 'Credential entry canceled' : '已取消输入凭证'), { code: 'AUTH_CANCELED' });
-  }
-  if (asked.needsPrompt) {
-    throw Object.assign(new Error(en ? 'Password is required' : '需要口令'), { code: 'AUTH_REQUIRED' });
-  }
-  return { auth: asked, askAgain };
-}
-
-const isDev = !!process.env.VITE_DEV_SERVER_URL;
-
-/** 页面只能留在自己的应用内：dev 走 Vite 源，prod 走 file://，其余导航一律拦下。 */
-function isInternalUrl(url) {
-  if (isDev) {
-    try {
-      return new URL(url).origin === new URL(process.env.VITE_DEV_SERVER_URL).origin;
-    } catch (_) {
-      return false;
-    }
-  }
-  return typeof url === 'string' && url.startsWith('file:');
-}
-
-/**
- * 每个窗口的 webContents 都带同一份 preload，所以导航与开窗守卫必须按内容统一挂：
- * 页面里的 window.open 或链接跳转不能生出一个没人管理的窗口，也不能把宿主页面换成外部地址。
- */
-app.on('web-contents-created', (_event, contents) => {
-  contents.on('will-navigate', (e, url) => {
-    if (!isInternalUrl(url)) {
-      logger && logger.warn('app', 'blocked navigation to external url', { url: String(url).slice(0, 200) });
-      e.preventDefault();
-    }
-  });
-  contents.setWindowOpenHandler(({ url }) => {
-    logger && logger.warn('app', 'blocked window.open', { url: String(url).slice(0, 200) });
-    return { action: 'deny' };
-  });
-});
-
-/** 生产模式：Chromium 通过 file:// 读 asar FUSE 偶尔会遇到 "还没 ready" 的瞬态，
- *  等一下重试通常就能过。dev 模式走 HTTP server 不需要这套。 */
-const INDEX_HTML_PATH = path.join(__dirname, '..', 'dist', 'index.html');
-const LOAD_MAX_RETRY = 3;
-const LOAD_RETRY_MS = 80;
-const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-
-async function loadIndexWithRetry(target, hash) {
-  for (let attempt = 1; attempt <= LOAD_MAX_RETRY; attempt += 1) {
-    try {
-      await target.loadFile(INDEX_HTML_PATH, {
-        query: { t: String(Date.now() + attempt) },
-        hash: hash || undefined,
-      });
-      return;
-    } catch (err) {
-      if (attempt >= LOAD_MAX_RETRY) throw err;
-      await sleep(LOAD_RETRY_MS);
-    }
-  }
-}
+const getStore = () => store;
+const { isDev, isInternalUrl, INDEX_HTML_PATH, loadIndexWithRetry, sleep } = configureNavigation(logger);
+const docking = createDocking({ getMainWindow, detachedGroups, tabGroup, detachedTabs, tabbarRects });
+const {
+  groupOf, sessionHostWindow, tabbarScreenRect, pollDockTarget, canQueryGlobalCursor,
+  raiseDockTargets, scheduleDockAbort, raiseWindow, restoreDockTargets, overBar, hostWindows,
+  sendToHost, groupSnapshot, sendGroup, sendHostTabState,
+} = docking;
+const trayController = createTrayController({ getMainWindow, getStore });
+const { showMainWindow, doMinimizeToTray, doQuit, handleCloseIntent, createTray, rebuildTrayMenu, destroyTray } = trayController;
+const { applyZoom, resolveInitialTheme, publishTheme, applyNativeTheme, appearanceOf } = createAppearance({ getStore, send });
+const applyAutoLaunch = (enabled) => setAutoLaunch(enabled, logger);
 
 // ---------- Single instance lock ----------
 const gotLock = app.requestSingleInstanceLock();
@@ -728,315 +345,6 @@ function sendToOwner(channel, payload, ownerId) {
   try {
     owner.webContents.send(channel, payload);
   } catch (_) {}
-}
-
-/** The detached group hosting a session tab, or null while it lives in the main window. */
-function groupOf(tabId) {
-  const group = detachedGroups.get(tabGroup.get(tabId));
-  return group && !group.window.isDestroyed() ? group : null;
-}
-
-/** Which window hosts a session tab's view: its detached group window, else the main window. */
-function sessionHostWindow(tabId) {
-  const group = groupOf(tabId);
-  return group ? group.window : win;
-}
-
-/**
- * A drag-detach resolves the release point from the live OS cursor here: Chromium delivers no
- * usable coordinates once the pointer has left the window, but dragend still reaches the renderer.
- * A release over the bar of the window the drag started from is a reorder/cancel, never a detach,
- * and every host window has a bar now — so each window publishes its own rect and hit tests use it.
- */
-function tabbarScreenRect(wcId) {
-  const held = tabbarRects.get(wcId);
-  if (!held) return null;
-  const w = held.window;
-  if (!w || w.isDestroyed() || w.isMinimized() || !w.isVisible()) return null;
-  const content = w.getContentBounds();
-  const zoom = w.webContents.isDestroyed() ? 1 : w.webContents.getZoomFactor();
-  const rect = held.rect;
-  return {
-    x: content.x + Math.round(rect.x * zoom),
-    y: content.y + Math.round(rect.y * zoom),
-    width: Math.round(rect.width * zoom),
-    height: Math.round(rect.height * zoom),
-  };
-}
-
-/**
- * Chromium hands a drag to whichever window is on top under the cursor, so a bar can only accept a
- * tab from another window while that window sits forward. Bringing *every* other host window forward
- * at dragstart made in-window reordering drop onto whoever happened to cover the bar, so the drag
- * instead polls the OS cursor and moves forward only the window whose bar the cursor is over — the
- * bar it started from counts too, so pulling back re-localises the reorder. Only moveTop is used:
- * toggling always-on-top would leave the window below the rest of the OS after the drag.
- */
-const DOCK_POLL_MS = 90;
-const DOCK_ABORT_GRACE_MS = 180;
-let dockRaise = null;
-
-const hostWindows = () =>
-  [win, ...Array.from(detachedGroups.values()).map((group) => group.window)].filter((w) => w && !w.isDestroyed());
-
-const overBar = (w, point) => {
-  if (!w || w.isDestroyed() || w.webContents.isDestroyed()) return false;
-  const rect = tabbarScreenRect(w.webContents.id);
-  return !!rect && point.x >= rect.x && point.x <= rect.x + rect.width && point.y >= rect.y && point.y <= rect.y + rect.height;
-};
-
-function canQueryGlobalCursor() {
-  if (process.platform !== 'linux') return true;
-  const platform = app.commandLine.getSwitchValue('ozone-platform');
-  if (platform === 'x11') return true;
-  return platform !== 'wayland' && process.env.XDG_SESSION_TYPE !== 'wayland'
-    && (process.env.XDG_SESSION_TYPE === 'x11' || !process.env.WAYLAND_DISPLAY);
-}
-
-function pollDockTarget() {
-  if (!dockRaise) return;
-  const source = dockRaise.source;
-  if (source.isDestroyed() || source.webContents.isDestroyed()) {
-    restoreDockTargets();
-    return;
-  }
-  const point = screen.getCursorScreenPoint();
-  const hit = overBar(source, point)
-    ? source
-    : hostWindows().find((w) => w !== source && overBar(w, point));
-  if (!hit || hit === dockRaise.forward) return;
-  hit.moveTop();
-  dockRaise.forward = hit;
-}
-
-function raiseDockTargets(source) {
-  if (!source) return;
-  if (dockRaise) {
-    clearInterval(dockRaise.timer);
-    clearTimeout(dockRaise.abortTimer);
-  }
-  const useCursor = canQueryGlobalCursor();
-  dockRaise = {
-    source, forward: null, focusBack: BrowserWindow.getFocusedWindow(),
-    timer: useCursor ? setInterval(pollDockTarget, DOCK_POLL_MS) : null, abortTimer: null,
-  };
-  for (const w of hostWindows()) {
-    if (!w.webContents.isDestroyed()) w.webContents.send('session:dock-start');
-  }
-  if (useCursor) pollDockTarget();
-}
-
-function scheduleDockAbort(source) {
-  const held = dockRaise;
-  if (!held || held.source !== source || held.abortTimer) return;
-  // 源窗口的 dragend 可能先到，应当给目标窗口的 drop 留出提交时间。
-  held.abortTimer = setTimeout(() => {
-    if (dockRaise === held) restoreDockTargets();
-  }, DOCK_ABORT_GRACE_MS);
-}
-
-/** 把窗口提到最前并交给它焦点——投放成功后用户要看的正是接收方。 */
-function raiseWindow(w) {
-  if (!w || w.isDestroyed()) return;
-  if (w.isMinimized()) w.restore();
-  if (!w.isVisible()) w.show();
-  w.moveTop();
-  w.focus();
-}
-
-/** 拖放结束时所有宿主窗口都可能还留着落点提示，统一收回（源窗口没了就不会发 dragleave）。 */
-function clearDockGhosts() {
-  for (const w of hostWindows()) {
-    if (!w.webContents.isDestroyed()) w.webContents.send('session:dock-clear', {});
-  }
-}
-
-function restoreDockTargets(keepTop) {
-  const held = dockRaise;
-  dockRaise = null;
-  if (held) {
-    clearInterval(held.timer);
-    clearTimeout(held.abortTimer);
-    clearDockGhosts();
-  }
-  if (keepTop && !keepTop.isDestroyed()) {
-    raiseWindow(keepTop);
-    return;
-  }
-  if (!held) return;
-  if (held.timer && !held.source.isDestroyed()) held.source.moveTop();
-  // 抬层不能把键盘从正在拖的窗口抢走。
-  const back = held.focusBack;
-  if (back && !back.isDestroyed() && !back.isFocused()) back.focus();
-}
-
-/** 主窗口可能正在关闭，回灌与广播都要先确认它还在。 */
-function sendToHost(channel, payload) {
-  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
-  win.webContents.send(channel, payload);
-}
-
-/** Snapshot of one group's tabs, in bar order, for the window that hosts them. */
-function groupSnapshot(group) {
-  const tabs = group.tabIds.map((tabId) => detachedTabs.get(tabId)).filter(Boolean);
-  return { groupId: group.id, tabs: tabs.map((tab) => ({ ...tab })) };
-}
-
-function sendGroup(group) {
-  if (!group || group.window.isDestroyed()) return;
-  if (group.tabIds.length) group.temporary = group.tabIds.every((id) => detachedTabs.get(id)?.temporary === true);
-  group.window.webContents.send('session:group', groupSnapshot(group));
-}
-
-function sendHostTabState(tab) {
-  sendToHost('session:tab-state', {
-    tabId: tab.id,
-    connState: tab.connState,
-    liveSessionId: tab.liveSessionId,
-  });
-}
-
-function showMainWindow() {
-  if (!win || win.isDestroyed()) return;
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.setSkipTaskbar(false);
-  win.focus();
-}
-
-function doMinimizeToTray() {
-  if (win && !win.isDestroyed()) {
-    win.setSkipTaskbar(true);
-    win.hide();
-  }
-}
-
-function doQuit() {
-  trayDestroying = true;
-  app.quit();
-}
-
-function handleCloseIntent() {
-  const settings = store && store.getSettings ? store.getSettings() : {};
-  const useTray = !!tray;
-  const prefs = settings.closeAction || 'ask'; // 'ask' | 'minimize' | 'quit'
-
-  // 明确偏好：直接走
-  if (prefs === 'minimize' && useTray) {
-    doMinimizeToTray();
-    return;
-  }
-  if (prefs === 'quit' || !useTray) {
-    doQuit();
-    return;
-  }
-
-  // ask（默认）：通知渲染进程弹自定义对话框
-  if (win && !win.isDestroyed()) {
-    win.webContents.send('app:close-prompt');
-  } else {
-    doMinimizeToTray();
-  }
-}
-
-function createTray() {
-  const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon-32.png';
-  const iconPath = path.join(__dirname, 'assets', iconFile);
-  let trayIcon;
-  try {
-    trayIcon = nativeImage.createFromPath(iconPath);
-    if (!trayIcon || trayIcon.isEmpty()) {
-      trayIcon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png'));
-    }
-  } catch (_) {
-    trayIcon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png'));
-  }
-  if (!trayIcon || trayIcon.isEmpty()) {
-    trayIcon = nativeImage.createFromDataURL(
-      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAFklEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
-    );
-  }
-
-  try {
-    tray = new Tray(trayIcon);
-    tray.setToolTip('NovoTerminal');
-    rebuildTrayMenu();
-    tray.on('click', () => showMainWindow());
-    tray.on('double-click', () => showMainWindow());
-  } catch (e) {
-    console.error('[tray] failed to create tray icon:', e.message);
-    tray = null;
-  }
-}
-
-function rebuildTrayMenu() {
-  if (!tray) return;
-  const en = store.getSettings().lang === 'en';
-  const menu = Menu.buildFromTemplate([
-    { label: en ? 'Open Main Window' : '打开主窗口', click: () => showMainWindow() },
-    { type: 'separator' },
-    { label: en ? 'Quit NovoTerminal' : '退出 NovoTerminal', click: () => { trayDestroying = true; app.quit(); } },
-  ]);
-  tray.setContextMenu(menu);
-}
-
-function destroyTray() {
-  if (tray) {
-    try { tray.destroy(); } catch (_) {}
-    tray = null;
-  }
-}
-
-/** Settings zoom (percent) is applied to every window's webContents, incl. detached/sftp ones */
-function applyZoom() {
-  const z = Number(store.getSettings().zoom) || 100;
-  const factor = Math.min(2, Math.max(0.5, z / 100));
-  for (const w of BrowserWindow.getAllWindows()) {
-    if (!w.isDestroyed()) w.webContents.setZoomFactor(factor);
-  }
-}
-
-/**
- * 窗口默认尺寸统一挂主窗口的基准尺寸上：主窗口取工作区比例，子窗口再取这个基准的比例。
- * 基准来自工作区而非主窗口当前 bounds，所以用户拉伸主窗口时子窗口不会跟着变，但三档比例同一基准换算，
- * 换机器或换分辨率后彼此的相对大小保持一致。floor 只在小屏兜底，不会超出基准区域。
- * workAreaSize 是 DIP，已含系统缩放。
- */
-const MAIN_WIN = { rw: 0.875, rh: 0.897, floorW: 1375, floorH: 805 };
-// 拆分会话多为放大看单条终端/桌面，需接近主窗口但露出主窗口边缘以便拖回；SFTP 本地+远端双栏加传输队列最吃宽度
-const SESSION_WIN = { rw: 0.76, rh: 0.84, floorW: 900, floorH: 560 };
-const SFTP_WIN = { rw: 0.82, rh: 0.88, floorW: 1000, floorH: 640 };
-
-function sizedTo(base, { rw, rh, floorW, floorH }) {
-  return {
-    width: Math.min(base.width, Math.max(floorW, Math.round(base.width * rw))),
-    height: Math.min(base.height, Math.max(floorH, Math.round(base.height * rh))),
-  };
-}
-
-/** 主窗口在指定工作区上的尺寸；子窗口都以此为基准 */
-function mainWinSize(area) {
-  return sizedTo(area || screen.getPrimaryDisplay().workAreaSize, MAIN_WIN);
-}
-
-const windowChrome = process.platform === 'darwin'
-  ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 12 } }
-  : { titleBarStyle: 'hidden' };
-// Windows 任务栏与 Alt+Tab 的小图标按多尺寸帧取用；传单张 512 PNG 时系统只能自行缩放，小尺寸会出锯齿
-const windowIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
-
-function bindWindowChrome(window) {
-  const pushWindowState = () => {
-    if (window.isDestroyed() || window.webContents.isDestroyed()) return;
-    window.webContents.send('app:window-state', {
-      maximized: window.isMaximized(),
-      fullscreen: window.isFullScreen(),
-      focused: window.isFocused(),
-    });
-  };
-  for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'focus', 'blur']) {
-    window.on(event, pushWindowState);
-  }
 }
 
 function createWindow() {
@@ -1088,7 +396,7 @@ function createWindow() {
   // Close → delegate to handleCloseIntent (prefs or renderer custom prompt)
   win.on('close', (e) => {
     // 退出流程里会话已经回收完，此时弹关闭询问会让应用卡在"窗口还在、会话全死"的状态。
-    if (trayDestroying || appQuitting) return;
+    if (trayController.destroying || appQuitting) return;
     e.preventDefault();
     handleCloseIntent();
   });
@@ -1225,107 +533,6 @@ function isMainWindow(sender) {
   return !!win && !win.isDestroyed() && BrowserWindow.fromWebContents(sender) === win;
 }
 
-/** 首帧主题：窗口底色与启动画面都要用同一个值，避免「先深后浅」闪一下。 */
-function resolveInitialTheme() {
-  const theme = (store && store.getSettings && store.getSettings().theme) || 'system';
-  const light = theme === 'light' || (theme === 'system' && !nativeTheme.shouldUseDarkColors);
-  return light ? 'light' : 'dark';
-}
-
-/**
- * 系统标题栏跟随应用主题：Windows 的标题栏/窗口边框、macOS 的工具条与红绿灯底衬、Linux 的 GTK
- * 标题栏都由 Chromium 按 themeSource 决定明暗，不写这个值就只有「跟随系统」一种行为，应用切深色
- * 时顶上会压着一条浅色栏。必须写设置值（system/light/dark）而不是解析后的 light/dark，写成解析值
- * 会让 system 主题失去跟随系统的能力（shouldUseDarkColors 被自己写死）。
- * theme 传空时取已落盘的设置；返回真正写进去的值。
- */
-function applyNativeTheme(theme) {
-  const wanted = theme || (store && store.getSettings && store.getSettings().theme) || 'system';
-  const source = SETTING_THEMES.includes(wanted) ? wanted : 'system';
-  if (nativeTheme.themeSource !== source) nativeTheme.themeSource = source;
-  return source;
-}
-
-/**
- * 主题变更要落到每个已开窗口：子窗口的 store 不会自己重新读设置，只靠发起方 refresh() 只能刷新
- * 自己那一份。这里只广播主题，不落盘——设置页的预览和保存都走这条，取消时把已保存的值再发一次
- * 就退回去了。
- * preview 是设置页的临时预览：接收方只重贴样式，不能把它当已保存值写进本地快照。
- */
-function publishTheme(theme, appearance, preview) {
-  const source = applyNativeTheme(theme);
-  const settings = store && store.getSettings ? store.getSettings() : {};
-  send('theme:changed', {
-    theme: source,
-    preview: !!preview,
-    // 预览时外观字段来自设置页表单，保存时直接读已落盘的设置
-    appearance: appearance || { ...appearanceOf(settings), theme: source },
-  });
-  return source;
-}
-
-/**
- * Exec 值里的空格、引号、反斜杠与 $ 都要按 Desktop Entry 规则转义，
- * 否则安装到带空格目录时登录项只会启动到路径的一半。
- */
-function desktopExecValue(value) {
-  const s = String(value);
-  if (/^[\w@%+=:,.\/-]+$/.test(s)) return s;
-  return '"' + s.replace(/([\\"$`])/g, '\\$1') + '"';
-}
-
-function linuxAutostartFile() {
-  const configHome = process.env.XDG_CONFIG_HOME || path.join(app.getPath('home'), '.config');
-  const name = app.getName().replace(/[^\w.-]/g, '') || 'NovoTerminal';
-  return path.join(configHome, 'autostart', `${name}.desktop`);
-}
-
-function applyLinuxAutoLaunch(enabled) {
-  const file = linuxAutostartFile();
-  if (!enabled) {
-    try {
-      fs.unlinkSync(file);
-      logger.info('settings', 'auto launch disabled', { platform: 'linux' });
-    } catch (e) {
-      if (e.code !== 'ENOENT') logger.warn('settings', 'auto launch update failed', { platform: 'linux', message: e.message });
-    }
-    return;
-  }
-  const content = [
-    '[Desktop Entry]',
-    'Type=Application',
-    `Name=${app.getName()}`,
-    `Exec=${desktopExecValue(process.env.APPIMAGE || process.execPath)}`,
-    'X-GNOME-Autostart-enabled=true',
-    'NoDisplay=false',
-    '',
-  ].join('\n');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, content, { mode: 0o644 });
-  logger.info('settings', 'auto launch enabled', { platform: 'linux' });
-}
-
-/**
- * 开机自启写进系统登录项：macOS/Windows 用 Electron 登录项，Linux 写 XDG autostart。
- * 启动与设置保存各同步一次，保证登录项与设置值不会长期分叉。
- */
-function applyAutoLaunch(enabled) {
-  // 开发态注册登录项会指向 electron.exe，只有在打包产物里才有意义
-  if (!app.isPackaged) return;
-  try {
-    const openAtLogin = !!enabled;
-    if (process.platform === 'linux') {
-      applyLinuxAutoLaunch(openAtLogin);
-      return;
-    }
-    if (app.getLoginItemSettings().openAtLogin !== openAtLogin) {
-      app.setLoginItemSettings({ openAtLogin });
-    }
-  } catch (e) {
-    logger.warn('settings', 'auto launch update failed', { platform: process.platform, message: e.message });
-  }
-}
-
 /** 系统身份验证的原生对话框要挂在主窗口上；非 Windows 直接给 0，由调用方忽略 */
 function mainWindowHwnd() {
   if (process.platform !== 'win32') return 0;
@@ -1362,6 +569,9 @@ async function recordRecent(asset, id, port) {
 }
 
 function registerIpc() {
+  const { sshRequestContext, authHint, authFromAnswer, resolveAuthForWindow, SSH_AUTH_RETRY } = createWindowAuth({
+    logger, store, sshPrompts, externalSshLog, sshTests, externalSsh, authRequests, send,
+  });
   const ctx = {
     handle,
     unwrap,
@@ -1468,14 +678,6 @@ function registerIpc() {
     sleep,
     untrustedSenderError,
     protocolKey,
-    // 更新检查（启动自检与 update:* 通道共用）
-    probeReleases,
-    resolveLatestRelease,
-    fetchGithubRelease,
-    fetchGiteeRelease,
-    parseVersion,
-    isNewerVersion,
-    RELEASES_PAGE,
   };
   registerAppIpc(ctx);
   registerStoreIpc(ctx);
@@ -1652,12 +854,12 @@ app.on('before-quit', (e) => {
 });
 
 app.on('window-all-closed', () => {
-  if (trayDestroying) {
+  if (trayController.destroying) {
     // tray-initiated quit → definitely quit
     if (process.platform !== 'darwin') app.quit();
     return;
   }
-  const useTray = !!tray;
+  const useTray = trayController.available;
   if (!useTray || process.platform === 'darwin') {
     if (process.platform !== 'darwin') app.quit();
   }

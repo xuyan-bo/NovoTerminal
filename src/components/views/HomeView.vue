@@ -114,7 +114,7 @@
 
 <script>
 import { defineAsyncComponent, markRaw } from 'vue';
-import { Check, Plus, Setting, Close, Rank, BottomRight } from '@element-plus/icons-vue';
+import { Check, Plus, Close } from '@element-plus/icons-vue';
 import { api, dashboard, monitoredAssets, saveDashboard } from '@/src/store';
 import HomeAssetPickerDialog from '@/src/components/home/HomeAssetPickerDialog.vue';
 import { DASH_WIDGETS, DASH_GROUP_ORDER } from '@/src/lib/dashWidgets.js';

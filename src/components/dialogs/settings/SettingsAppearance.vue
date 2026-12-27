@@ -438,6 +438,7 @@ export default {
 };
 </script>
 
+<style scoped src="@/src/components/dialogs/settings/themePicks.css"></style>
 <style scoped>
 /* .el-form-item__content 在 Element Plus 是 flex，自定义行必须显式占满，否则按内容收缩 */
 .zoom-row {

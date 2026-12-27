@@ -17,7 +17,7 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-sftp-'));
   localPath = path.join(root, 'source.txt');
   fs.writeFileSync(localPath, 'new content');
-  manager = new SftpManager({});
+  manager = new SftpManager({ log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } });
   conn = {
     connId: 'sftp-1', dirs: new Set(), xferQueue: new Set(), running: new Set(),
     tune: { activeLimit: 1, chunkBytes: 32 },
@@ -40,12 +40,12 @@ afterEach(() => {
 it('补充传输请求让出事件循环，同一任务只安排一次，取消会撤销安排', async () => {
   const task = manager._startTask({ connId: conn.connId, name: 'file', direction: 'download' });
   const pump = vi.fn();
-  manager._schedulePump(task, pump);
-  manager._schedulePump(task, pump);
+  manager.scheduler.schedulePump(task, pump);
+  manager.scheduler.schedulePump(task, pump);
   expect(pump).not.toHaveBeenCalled();
   await new Promise((resolve) => setImmediate(resolve));
   expect(pump).toHaveBeenCalledOnce();
-  manager._schedulePump(task, pump);
+  manager.scheduler.schedulePump(task, pump);
   await manager.markCanceled(task.taskId);
   await new Promise((resolve) => setImmediate(resolve));
   expect(pump).toHaveBeenCalledOnce();
@@ -54,9 +54,9 @@ it('补充传输请求让出事件循环，同一任务只安排一次，取消�
 it('多个任务共用网络窗口，释放请求只唤醒等待任务一次', async () => {
   const pump = vi.fn();
   const tasks = Array.from({ length: 5 }, (_, i) => manager._startTask({ connId: conn.connId, name: `file-${i}`, direction: 'upload' }));
-  const requests = tasks.slice(0, 4).map((task) => manager._takeTransferRequest(conn, task, pump));
+  const requests = tasks.slice(0, 4).map((task) => manager.scheduler.takeTransferRequest(conn, task, pump));
   expect(requests.every(Boolean)).toBe(true);
-  expect(manager._takeTransferRequest(conn, tasks[4], pump)).toBeNull();
+  expect(manager.scheduler.takeTransferRequest(conn, tasks[4], pump)).toBeNull();
   expect(conn.flow.active).toBe(4);
   requests[0].finish(false);
   requests[0].finish(false);
@@ -69,9 +69,9 @@ it('多个任务共用网络窗口，释放请求只唤醒等待任务一次', a
 
 it('小文件按实际字节共享窗口，窗口收缩后仍保持多文件并发', () => {
   const tasks = Array.from({ length: 16 }, (_, i) => manager._startTask({ connId: conn.connId, name: `small-${i}`, direction: 'upload' }));
-  const first = manager._takeTransferRequest(conn, tasks[0], () => {}, 1024);
+  const first = manager.scheduler.takeTransferRequest(conn, tasks[0], () => {}, 1024);
   conn.flow.limit = 1;
-  const requests = [first, ...tasks.slice(1).map((task) => manager._takeTransferRequest(conn, task, () => {}, 1024))];
+  const requests = [first, ...tasks.slice(1).map((task) => manager.scheduler.takeTransferRequest(conn, task, () => {}, 1024))];
   expect(requests.every(Boolean)).toBe(true);
   expect(conn.flow.active).toBe(16);
   expect(conn.flow.activeBytes).toBe(16 * 1024);
@@ -83,15 +83,15 @@ it('小文件不能持续插队饿住等待完整数据块的大文件', () => {
   const small = manager._startTask({ connId: conn.connId, name: 'small', direction: 'upload' });
   const large = manager._startTask({ connId: conn.connId, name: 'large', direction: 'upload' });
   const another = manager._startTask({ connId: conn.connId, name: 'another', direction: 'upload' });
-  const request = manager._takeTransferRequest(conn, small, () => {}, 1024);
+  const request = manager.scheduler.takeTransferRequest(conn, small, () => {}, 1024);
   conn.flow.limit = 1;
-  expect(manager._takeTransferRequest(conn, large, () => {}, 32 * 1024)).toBeNull();
-  expect(manager._takeTransferRequest(conn, another, () => {}, 1024)).toBeNull();
+  expect(manager.scheduler.takeTransferRequest(conn, large, () => {}, 32 * 1024)).toBeNull();
+  expect(manager.scheduler.takeTransferRequest(conn, another, () => {}, 1024)).toBeNull();
   request.finish(false);
-  const next = manager._takeTransferRequest(conn, large, () => {}, 32 * 1024);
+  const next = manager.scheduler.takeTransferRequest(conn, large, () => {}, 32 * 1024);
   expect(next).toBeTruthy();
   next.finish(false);
-  const last = manager._takeTransferRequest(conn, another, () => {}, 1024);
+  const last = manager.scheduler.takeTransferRequest(conn, another, () => {}, 1024);
   expect(last).toBeTruthy();
   last.finish(false);
 });
@@ -103,7 +103,7 @@ it('低延迟链路增长窗口，排队延迟上升时收缩窗口', () => {
   const pump = vi.fn();
   const round = (rtt) => {
     const limit = conn.flow?.limit || 4;
-    const requests = Array.from({ length: limit }, () => manager._takeTransferRequest(conn, task, pump));
+    const requests = Array.from({ length: limit }, () => manager.scheduler.takeTransferRequest(conn, task, pump));
     requests.forEach((request) => request.start());
     vi.advanceTimersByTime(rtt);
     requests.forEach((request) => request.finish(true));
@@ -121,8 +121,8 @@ it('取消等待网络窗口的任务不会因其他任务完成而重新启动'
   const task = manager._startTask({ connId: conn.connId, name: 'waiting', direction: 'upload' });
   const other = manager._startTask({ connId: conn.connId, name: 'running', direction: 'upload' });
   const pump = vi.fn();
-  const requests = Array.from({ length: 4 }, () => manager._takeTransferRequest(conn, other, () => {}));
-  expect(manager._takeTransferRequest(conn, task, pump)).toBeNull();
+  const requests = Array.from({ length: 4 }, () => manager.scheduler.takeTransferRequest(conn, other, () => {}));
+  expect(manager.scheduler.takeTransferRequest(conn, task, pump)).toBeNull();
   await manager.markCanceled(task.taskId);
   for (const request of requests) request.finish(false);
   await new Promise((resolve) => setImmediate(resolve));
@@ -191,7 +191,7 @@ it.each([false, true])('新建远端文件等关闭成功才返回成功，关�
   conn.sftp.stat = (_, cb) => cb(Object.assign(new Error('missing'), { code: 2 }));
   conn.sftp.open.mockImplementation((name, flags, cb) => cb(null, Buffer.from('handle')));
   conn.sftp.close.mockImplementation((handle, cb) => cb(closeFailed ? new Error('close failed') : null));
-  manager.log = { info: vi.fn(), error: vi.fn() };
+  manager.log.info.mockClear();
   const creating = manager.createFile(conn.connId, '/new.txt');
   if (closeFailed) {
     await expect(creating).rejects.toMatchObject({ code: 'SFTP_CREATE' });
@@ -725,8 +725,8 @@ it.each([true, false])('上传遇到本地短读时继续填满同一块，真�
     received.push({ position, data: buffer.subarray(offset, offset + length) });
     cb();
   });
-  vi.spyOn(manager, '_preserveRemotePermissions').mockImplementation((_c, _t, _h, cb) => cb());
-  vi.spyOn(manager, '_placeRemotePart').mockImplementation((_c, _t, cb) => cb());
+  vi.spyOn(manager.transfer.placement, 'preserveRemotePermissions').mockImplementation((_c, _t, _h, cb) => cb());
+  vi.spyOn(manager.transfer.placement, 'placeRemotePart').mockImplementation((_c, _t, cb) => cb());
   try {
     const { taskId } = await manager.upload({ connId: conn.connId, localPath, remotePath: '/source.txt' });
     await vi.waitFor(() => expect(manager.tasks.get(taskId).status).toBe(progress ? 'done' : 'error'));
@@ -782,7 +782,7 @@ it('下载异步落位时取消会等待改名结果，并保留已提交文件'
     return rename(...args);
   });
   try {
-    const placing = manager._placeLocalPart(task, () => { task.status = 'done'; }, (error) => { throw error; });
+    const placing = manager.transfer.placement.placeLocalPart(task, () => { task.status = 'done'; }, (error) => { throw error; });
     const canceled = manager.markCanceled(task.taskId);
     expect(task.status).toBe('running');
     gate.resolve();
@@ -836,12 +836,12 @@ it('禁止覆盖的下载遇到后来创建的目标时不会替换它', async (
   fs.writeFileSync(part, 'download');
   const ok = vi.fn();
   const error = vi.fn();
-  await manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
+  await manager.transfer.placement.placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
   expect(ok).not.toHaveBeenCalled();
   expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'LOCAL_EXISTS' }));
   expect(fs.readFileSync(target, 'utf8')).toBe('created during transfer');
   fs.unlinkSync(target);
-  await manager._placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
+  await manager.transfer.placement.placeLocalPart({ targetPath: target, partPath: part, overwrite: false }, ok, error);
   expect(ok).toHaveBeenCalledOnce();
   expect(fs.readFileSync(target, 'utf8')).toBe('download');
   expect(fs.existsSync(part)).toBe(false);
@@ -851,7 +851,7 @@ it('禁止覆盖的上传使用标准 SFTP 改名', () => {
   conn.sftp.rename = vi.fn((_from, _to, callback) => callback(new Error('target exists')));
   conn.sftp.ext_openssh_rename = vi.fn();
   const fail = vi.fn();
-  manager._placeRemotePart(conn, { partPath: '/file.part', targetPath: '/file', overwrite: false }, vi.fn(), fail);
+  manager.transfer.placement.placeRemotePart(conn, { partPath: '/file.part', targetPath: '/file', overwrite: false }, vi.fn(), fail);
   expect(conn.sftp.rename).toHaveBeenCalledOnce();
   expect(conn.sftp.ext_openssh_rename).not.toHaveBeenCalled();
   expect(fail).toHaveBeenCalledOnce();

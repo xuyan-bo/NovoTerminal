@@ -42,7 +42,7 @@ function configError(field) {
 
 /**
  * 建连时的严格版本：编码、终端类型只认白名单，数字项格式不对直接抛 TELNET_CONFIG。
- * 与 electron/main.js、src/constants.js 的宽松版本（脏值静默回落）不同，原因同 SSH：
+ * 与 electron/session/advanced.js、src/constants.js 的宽松版本（脏值静默回落）不同，原因同 SSH：
  * 打开会话时宁可按配置错误失败，也不要按用户没选过的编码去解释字节流。
  */
 function resolveAdvanced(saved) {

@@ -24,7 +24,8 @@
 | --- | --- |
 | `src/main.js` | Vue 3 `createApp`、Element Plus、Element 图标与自有 `SvgIcon` 全局注册、全局 `$t`；组件不重复定义同名翻译方法 |
 | `src/App.vue` | 页面/页签编排、关闭确认、应用布局；不堆放协议实现 |
-| `src/store.js` | 共享界面状态、资产操作、连接入口、页签管理；不直接访问文件系统或网络套接字 |
+| `src/store.js` | 渲染端公共入口、连接编排与启动布局，业务组件通过此入口调用状态操作 |
+| `src/store/` | state 持有共享响应式状态，sync 管理快照刷新，assets 管理资产与凭证，tabs 管理页签生命周期、分屏与跨窗交接，sessions 管理工作区目标。内部模块按依赖方向直接引用，不反向导入 src/store.js |
 | `src/api.js` | 使用 preload 桥接 API；无 Electron 时仅提供有限预览，不伪造真实连接成功 |
 | `src/protocols.js` | 协议标签、默认端口、样式标识、可选异步会话组件 |
 | `src/constants.js` | OS 访问方式目录、表单默认值与高级参数 schema；不承载连接执行逻辑 |
@@ -32,18 +33,30 @@
 | `src/components/views/` | 页面级/根容器视图（首页、资产详情、协议视图、SFTP 页、独立会话窗口）；协议视图负责各自的输入、显示、尺寸和连接状态协调 |
 | `src/components/home/` | 首页仪表盘卡片与资产选择弹窗；只由 `HomeView.vue` 按需加载，样式一律 scoped，不得写进全局 `main.css` |
 | `src/components/dialogs/` | 模态弹窗（设置、资产/分组、方法高级参数、SSH 主题与认证、日志、关闭确认、更新提示）；`SettingsDialog.vue` 只做容器与保存/预览编排，左侧菜单各分节拆到 `settings/` 子目录 |
+| `src/components/dialogs/assets/`、`credentials/` | 资产草稿与探测、凭证编辑与排序，弹窗负责草稿状态和表单校验生命周期 |
 | `src/components/panels/` | 应用外壳与停靠面板（侧边栏、页签栏、AI 助手、SSH 监控） |
+| `src/components/panels/ai/` | AiAssistantPanel 持有会话状态和 IPC 订阅。messages 处理回合事件、消息和审批展示，composer 负责输入与发送队列，history 管理历史会话，targets 管理主机选择。子组件通过事件通知面板 |
+| `src/lib/ai/` | AI 会话、工具展示和模型的纯数据处理，不依赖面板实例 |
 | `src/components/common/` | 通用小组件（右键菜单、SVG 图标、方法配置、Markdown 展示） |
 | `src/components/session/fullscreen.js` | 共用全屏生命周期；协议组件只提供样式类和尺寸回调 |
-| `src/components/sftp/` | 文件面板、传输队列、任务/传输/拖放方法及纯路径工具 |
+| `src/components/session/terminal/`、`rdp/` | 终端管理 xterm、输入输出、连接交接、活动状态与尺寸同步。内置 RDP 分离握手、输入和剪贴板。资源由视图创建并在卸载时统一清理 |
+| `src/components/sftp/` | sessions 管理会话和页签，browser 管理本地与远程列表、选择和菜单，transfer 管理队列、目录任务、传输和拖放。SftpPage 持有窗口级状态 |
 | `src/i18n.js`、`src/locales/`、`src/styles/main.css` | 双语文案（`src/locales/` 按语言各一文件，新增语言按此模式加文件）、主题/语言切换与文案查表入口、全局样式变量和公共样式 |
+| `src/styles/` | main.css 为样式入口，theme.css 提供双主题变量，element.css 处理 Element Plus 公共覆盖，shell.css 和 tabs.css 承载跨组件共享的外壳与页签布局。业务私有样式放在所属组件 |
 | `electron/preload.js` | 通过 `contextBridge` 暴露具名、受限 API 和事件订阅 |
 | `electron/main.js` | 窗口、应用生命周期和 IPC 编排；具体协议逻辑交给对应模块，通道实现交给 `electron/ipc/` |
-| `electron/ipc/` | IPC 通道实现，按职责分文件：`app.js`（外观/剪贴板/更新/窗口控制/日志）、`store.js`（资产/凭证/设置/备份）、`session.js`（SSH·Telnet·VNC·RDP 会话、监控、拆分窗与页签搬运）、`sftp.js`（文件面板与传输）、`ai.js`（AI 助手）、`home.js`（首页仪表盘）。每个文件导出 `registerXxxIpc(ctx)`，只通过 `ctx` 取主进程状态与编排函数，不得直接访问 `main.js` 的模块级变量 |
+| `electron/windows/`、`electron/system/` | windows 负责导航守卫、窗口几何和拖放轮询，system 管理托盘、自启动与系统外观。窗口归属表仍由 main.js 持有，变化中的主窗口与资产库通过 getter 获取 |
+| `electron/ipc/` | IPC 通道实现，按职责分文件：`app.js`（外观/剪贴板/更新/窗口控制/日志）、`store.js`（资产/凭证/设置/备份）、`session.js`（SSH、Telnet、监控与会话通道注册）、`display.js`（VNC、RDP）、`sessionWindows.js`（拆分窗与页签搬运）、`sftp.js`（文件面板与传输）、`ai.js`（AI 助手）、`home.js`（首页仪表盘）。每个文件导出 `registerXxxIpc(ctx)`，只通过 `ctx` 取主进程状态与编排函数，不得直接访问 `main.js` 的模块级变量 |
 | `electron/session/` | 外部会话适配及连接探测；RDP 分内置（IronRDP-WASM，由渲染端连接）与外部客户端（mstsc/xfreerdp/wfreerdp，由本目录适配器启动）两条路径 |
 | `electron/ssh/`、`electron/telnet/`、`electron/vnc/`、`electron/rdp/`、`electron/sftp/` | 各自的连接、代理、资源和传输管理；`telnet/` 为基于 `net.Socket` 的字符终端，与 SSH 共用 `ssh:*` 数据通道并复用 `TerminalView`；`vnc/`、`rdp/` 只管本地代理的生命周期与按窗口归属回收，代理协议本身在 `electron/session/` |
 | `electron/ai/` | AI 助手的 Pi 回合调度、OpenAI/Anthropic 流式客户端、Pi 消息窗口与压缩及会话恢复、产品工具与权限、聊天记录；API Key 只走 AssetStore 密文与宿主窗口，不下发拆分窗/SFTP 面板 |
+| `electron/ai/turn/` | aiManager 持有会话运行状态，turn 负责目标解析、上下文、模型请求与重试、工具批次执行和子代理回合 |
+| `electron/ai/tools/` | 工具目录与实现、命令和权限策略、文件传输及搜索 |
+| `electron/ai/sessions/` | 会话快照、记录存储、附件和导出 |
+| `electron/sftp/transfer/` | SftpManager 持有连接与任务，transfer 负责调度、上传、下载和临时文件落位 |
+| `electron/sftp/files/` | 本地和远程文件操作。workerMethods.js 声明允许跨线程调用的方法，sessionConfig.js 统一解析端口与传输参数 |
 | `electron/store/`、`electron/auth/` | 持久化与系统身份验证；UI 不绕过这些边界自行实现 |
+| `electron/store/persistence/` | 位置指针、库格式和导入解析。records.js、groupTree.js、credentialRefs.js 管理记录归一化、分组树和凭证引用。AssetStore 统一协调加密、写入和恢复 |
 | `electron/logs/` | `logStore.js`：日志落盘、查询与脱敏；各 manager 通过注入的 `logger` 写入，渲染端经 preload 的 `logWrite` 写入 |
 | `electron/proxy.js` | 应用级网络代理的唯一出口：`applyProxy` 把设置写进 `defaultSession`；主进程的全局 `fetch` 是 Node 内置 undici，**不认** Chromium 代理，自带 fetch 的库（openai SDK 等）必须注入本模块的 `appFetch`，不得各自实现代理 |
 | `scripts/` | 构建钩子与工具（`build-mac-auth.cjs`、`afterPack.cjs`、`gen-os-icons.js`）及本地调试用 mock 服务（`mock-telnet-server.js`）；不参与运行时，新增文件须同步 `.gitignore` 的 `/scripts/*` 例外 |
@@ -74,7 +87,7 @@
   - 连接成功：`this.log.info('ssh', 'ssh connected', { sessionId, host, port })`
   - 连接失败：`this.log.error('rdp', 'session connect failed', { host, port, code: e.code, message: e.message })`
   - meta 一律禁止 password、私钥、vnc pass 等敏感字段，脱敏交给 `logStore` 兜底仍不应依赖。
-- **滚动条样式**：所有可滚动区域统一使用 Element 的细滚动条（约 6px、圆角，滑块用 `--border`，hover 变 `--text-3`，轨道透明），不出现粗的原生滚动条。SSH 的 `.xterm-viewport`、VNC 及会话视图 `.view` 超出宽高时的右侧/底部滚动条已在此约定内；新增可滚动容器应复用 `::-webkit-scrollbar` 收敛宽度，避免另起更粗样式。唯一的例外是 xterm 6 的终端滚动条：它已换成 xterm 自绘的覆盖式元素（`.xterm-scrollable-element > .scrollbar`），不再是原生滚动条，由 `TerminalView.vue` 按 6px 常显覆盖。
+- **滚动条样式**：所有可滚动区域统一使用 Element 的细滚动条（约 6px、圆角，滑块用 `--border`，hover 变 `--text-3`，轨道透明），不出现粗的原生滚动条。SSH 的 `.xterm-viewport`、VNC 及会话视图 `.view` 超出宽高时的右侧/底部滚动条已在此约定内；新增可滚动容器应复用 `::-webkit-scrollbar` 收敛宽度，避免另起更粗样式。唯一的例外是 xterm 6 的终端滚动条：它已换成 xterm 自绘的覆盖式元素（`.xterm-scrollable-element > .scrollbar`），不再是原生滚动条，由 `TerminalView.vue` 引入的 `session/terminal/terminal.css` 按 6px 常显覆盖。
 - **图标规范**：通用 UI 图标（箭头、刷新、关闭等）统一使用 `@element-plus/icons-vue`——`main.js` 已按组件名全局注册，模板写 `<el-icon><Close /></el-icon>`，数据里的图标字段存 Element Plus 组件名（如 `HomeFilled`、`Files`），需要判别时用 `src/lib/icons.js` 的 `isElementIcon(name)`。`@element-plus/icons-vue` 中没有合适图标时，告知用户并由用户提供 SVG，图标文件（单色、白色填充/描边）放入 `public/icons/`，页面统一通过全局 `<svg-icon name="…" :size="…">` 组件引用（亮度遮罩 + `currentColor` 跟随主题），组件模板内禁止硬编码内联 `<svg>`；不允许自行用 `‹ › ✕ ＋` 之类的文本字符充当图标，也不引入外部图标库；操作系统等品牌图标作为数据集中在 `src/constants.js` 内渲染，是唯一例外。SFTP 文件类型图标是彩色资源（Remix Icon，Apache-2.0，iconfont 库 20073 与官方 npm 包同源），按扩展名由 `src/components/sftp/utils.js` 的 `fileIcon(name)` 映射到 `public/icons/file-*.svg`，以 `<img class="f-ico">` 引入、不参与遮罩也不跟随主题变色，与文件夹图标同一类例外；新增类型必须同时补图标文件与 `fileIcon` 的映射分支。图标符号不得写进 i18n 文案，菜单图标用菜单项的 `icon` 类名字段承载。
 - **按钮间距**：按钮间距要合适，统一走 Element Plus 标准间距——相邻 `el-button` 之间已有 `.el-button + .el-button { margin-left: 12px }`，flex 容器不要再叠加 `gap`，两者会累加把间距撑大（8px gap + 12px margin = 20px）。需要更宽或更窄时显式覆盖 `margin-left`，不要用容器 `gap` 叠加；按钮高度用默认尺寸，不刻意加 `size="small"` 压小。
 
@@ -122,7 +135,7 @@
 
 - 未知协议明确报告不支持，不默认当作 SSH、VNC 或 RDP；查注册表时仅接受自有属性。
 - 渲染进程默认端口复用协议注册表；主进程具有独立运行边界，新增参数要核对所有实际消费者的默认值，不强行 import Vue 模块共享常量。
-- 当前高级默认值分散于 `src/constants.js`、`electron/main.js` 和对应协议管理器；不能只改表单就宣称参数生效。
+- 当前高级默认值分散于 `src/constants.js`、`electron/session/advanced.js` 和对应协议管理器；不能只改表单就宣称参数生效。
 - 保存高级设置不能无意丢弃同一方法下的其他合法字段，例如 SSH 配色；数据格式变更应兼容已有持久化记录，不做无需求的兼容层。
 - RDP 有两条实现路径：内置 IronRDP-WASM（渲染端 SessionBuilder + 主进程 RDCleanPath 代理）与外部客户端命令行（mstsc/xfreerdp/wfreerdp）；有配置项不代表对应引擎支持该参数，不得以成功启动代替验证高级能力。
 
@@ -199,7 +212,7 @@
 | `npm run pack:mac` | 在 macOS 构建并打包：按 `package.json` 的 `mac.target` 出 dmg 与 zip，各含 arm64 / x64 两份；beforePack 自动编译认证组件（已是 arm64+x86_64 通用二进制，两架构各编译一次）并随包复制、纳入签名；用户无需编译工具 |
 | `npm run pack:win` | 按 `package.json` 的 `win.target` 构建并打包 Windows x64 与 arm64 的 nsis 安装程序；非普通修改的默认检查步骤 |
 | `npm run pack:linux` | 按 `package.json` 的 `linux.target` 在 Linux 构建并打包 AppImage / tar.xz（x64 与 arm64）；须在 Linux 物理机或虚拟机执行，产物落 `release/`（已 gitignore）；CI 只跑 lint 与单测、不打包，三平台安装包一律手工构建后人工验证 |
-| `npm run lint` | `eslint .`（flat config `eslint.config.mjs`）：`no-unused-vars` / `no-empty` / `no-multi-spaces` 三条为 warn，另对 `electron/ipc/**` 单开 `no-undef` 为 error（漏写 `ctx` 解构会在这里暴露）；忽略 `.vue`、`references/` 等目录，模板问题仍需 `vue/compiler-sfc` 检查 |
+| `npm run lint` | `eslint .`（flat config `eslint.config.mjs`）：`no-unused-vars` / `no-empty` / `no-multi-spaces` 三条为 warn，对 `electron/**` 与 `src/**/*.js` 开启 `no-undef` 为 error，检查遗漏的导入与上下文解构；忽略 `.vue`、`references/` 等目录，模板问题仍需 `vue/compiler-sfc` 检查 |
 | `npm test` | `vitest run --no-file-parallelism`；node 环境，测试文件集中在 `tests/`（镜像 `src/`、`electron/` 的目录层级），扫描范围由 `vite.config.mjs` 的 `test.include` 限定在 `tests/`，防止把 gitignore 的 `references/` 卷进来；不启动 Electron，不验证 IPC、UI 或真实连接 |
 
 - 打包体积依赖 `package.json` 两处约定，改动协议或新组件时必须同步：`dependencies` 只放主进程加载的模块（Pi 的 `pi-agent-core`、`pi-ai`、`pi-coding-agent`，以及 `iconv-lite`、`ssh2`、`ws`），渲染端依赖一律放 `devDependencies`，否则 electron-builder 会把 Vite 已打进 `dist/` 的包再复制进 `app.asar`；`scripts/afterPack.cjs` 在 Windows 与 Linux 打包后只保留 `locales/` 里的 `en-US.pak`、`zh-CN.pak`（实测约省 48 MB），macOS 走 `.lproj` 且涉及签名，钩子对 darwin 直接返回不裁剪。

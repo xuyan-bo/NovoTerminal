@@ -1,0 +1,412 @@
+.ssh-term-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: transparent;
+}
+/* 全屏底层：背景图 + 应用底色（见模板里的 .fs-bg）。
+   应用底色必须和窗口内一样带透明度并压在背景图之上：窗口内终端区域是
+   「背景图 → --bg-app 半透明 → 终端底色」两层叠加，全屏若只铺不透明底色，
+   就少了一层半透明，看起来比窗口内更透。 */
+.fs-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: var(--bg-app-solid, #0f1419);
+  background-image:
+    linear-gradient(var(--bg-app, transparent), var(--bg-app, transparent)),
+    var(--app-bg-image, none);
+  background-size: 100% 100%, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat;
+}
+/* 终端底色层：带设置里的透明度，压在背景图之上、内容之下 */
+.fs-tint {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--ssh-bg, #000000);
+}
+.ssh-toolbar,
+.ssh-body {
+  position: relative;
+  z-index: 1;
+}
+/* Fallback fullscreen when the Fullscreen API is unavailable:
+   cover the whole app root and hide sidebar/statusbar chrome. */
+.ssh-term-wrap.is-terminal-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+}
+.fs-hint {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-elevated-solid, var(--bg-elevated)) 92%, transparent);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-size: calc(12px * var(--fs-scale));
+  pointer-events: none;
+  box-shadow: var(--shadow-2);
+}
+.fs-hint kbd {
+  padding: 1px 7px;
+  border-radius: var(--r-ctl);
+  background: var(--bg-hover);
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--fs-scale));
+}
+.fs-hint-enter-active,
+.fs-hint-leave-active {
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.fs-hint-enter,
+.fs-hint-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-6px);
+}
+.ssh-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 7.5px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: var(--bg-panel, #151b24);
+  flex: 0 0 auto;
+  overflow: hidden;
+}
+/* Element Plus adds margin-left between sibling buttons; keep only flex gap */
+.ssh-toolbar .el-button + .el-button {
+  margin-left: 0;
+}
+.gear-icon-btn.is-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+.gear-icon-btn.is-danger:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.ssh-meta {
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--fs-scale));
+  color: var(--text-2, #9aa7b8);
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ssh-status {
+  font-size: calc(11px * var(--fs-scale));
+  color: var(--text-3, #6b7789);
+  white-space: nowrap;
+}
+.ssh-status.ready {
+  color: var(--success);
+}
+.ssh-status.connecting {
+  color: var(--warning);
+}
+.ssh-status.error,
+.ssh-status.ended {
+  color: var(--danger);
+}
+.ssh-term {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  /* 终端网格贴底对齐：fit 取整的余量移到顶部黑区，底部空隙恒为 .xterm 的 6px 下内边距 */
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  /* 底色由 .fs-tint 统一画一层，这里透明才不会叠出深浅不一致的色块 */
+  background: transparent;
+}
+.ssh-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.ssh-term-main {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.ssh-monitor-host {
+  flex: 0 0 0%;
+  width: 0;
+  display: flex;
+  overflow: hidden;
+}
+/* 展开后按比例可能窄到装不下 AI 输入条，兜最小宽度让终端侧让步而不是裁掉按钮 */
+.ssh-monitor-host.open {
+  min-width: 322px;
+}
+.monitor-splitter {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: var(--bg-panel, #151b23);
+  border-right: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.monitor-splitter:hover .grip,
+.ssh-monitor-host.dragging .grip {
+  background: var(--accent, #409eff);
+}
+.monitor-splitter .grip {
+  width: 2px;
+  height: 26px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: background var(--dur-1) var(--ease);
+}
+/* Semicircular monitor toggle: flat edge flush with the terminal's right side, bulges left */
+.monitor-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 10;
+  width: 27px;
+  height: 44px;
+  /* 左侧圆弧吃掉视觉空间，图标略向右偏才在 D 形里显居中 */
+  padding: 0 0 0 5px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-right: none;
+  border-radius: 22px 0 0 22px;
+  background: color-mix(in srgb, var(--bg-elevated) 85%, transparent);
+  backdrop-filter: blur(2px);
+  color: var(--accent, #409eff);
+  font-size: calc(15px * var(--fs-scale));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity var(--dur-2) var(--ease), background var(--dur-2) var(--ease);
+}
+.monitor-toggle:focus {
+  outline: none;
+}
+.monitor-toggle:hover {
+  opacity: 1;
+  background: var(--bg-elevated-solid, var(--bg-elevated));
+}
+.monitor-toggle.active {
+  opacity: 1;
+  background: var(--bg-elevated-solid, var(--bg-elevated));
+  color: var(--text, #e6edf3);
+}
+/* AI 半圆沿用监控半圆的尺寸与悬停语义，只是贴在它下面 */
+.ai-toggle {
+  top: 52px;
+}
+.ai-toggle.busy::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--warning, #e6a23c);
+  border: 1px solid var(--bg-app, #0f1419);
+  animation: ai-dot-pulse 1s ease-in-out infinite;
+}
+@keyframes ai-dot-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+/* 未读角标收在按钮左下角内部，避开右上角进行中的提示点，也不会被侧栏裁掉 */
+.ai-unread {
+  position: absolute;
+  bottom: 2px;
+  left: 2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: var(--r-pill);
+  background: var(--danger, #f56c6c);
+  color: var(--on-solid);
+  font-size: calc(9px * var(--fs-scale));
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+.ssh-side-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ssh-side-pane {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  /* 子树异常丢失时露出的是终端黑底；面板底色兜底，避免整块「黑屏」 */
+  background: var(--bg-panel);
+}
+.side-hsplit {
+  flex: 0 0 5px;
+  cursor: row-resize;
+  background: var(--bg-panel, #151b23);
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.side-hsplit i {
+  width: 26px;
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: background var(--dur-1) var(--ease);
+}
+.side-hsplit:hover i {
+  background: var(--accent, #409eff);
+}
+.ssh-term :deep(.xterm) {
+  /* 高度交给内容（rows*行高 + 内边距），再由 .ssh-term 的 flex-end 贴底；
+     以前是 height:100% + JS 写行内高度，xterm 视口高度和画布高度对不上，滚动条会错位 */
+  height: auto;
+  width: 100%;
+  box-sizing: border-box;
+  /* FitAddon 只从父元素尺寸里扣 .xterm 自身的 padding，父级带 padding 会被算进可用高度导致多排一行、贴底裁切，故内边距放这里 */
+  padding: 4px 6px 6px;
+  background: transparent;
+}
+.ssh-term :deep(.xterm .xterm-viewport) {
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  /* xterm 自带一条 .xterm .xterm-viewport 的黑底，权重与本组件同级时会被它压回去，
+     这里抬高选择器权重并加 !important，保证终端半透明底色不被黑底盖掉 */
+  background-color: transparent !important;
+}
+/* xterm 6 把滚动条换成 VS Code 风格的覆盖式元素（不再是原生滚动条）：
+   宽度按仓库统一的细滚动条约定收敛，并强制常显——原来的原生滚动条一直是可见的，
+   默认的「悬停才出现 + pointer-events:none」会让用户以为滚动条丢了、也拖不动 */
+.ssh-term :deep(.xterm-scrollable-element > .scrollbar) {
+  width: 6px !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+.ssh-term :deep(.xterm-scrollable-element > .scrollbar > .slider) {
+  width: 6px !important;
+  border-radius: 3px;
+}
+/* 全屏时 xterm 铺满整个终端区域：底色由 xterm 的 viewport 按主题画一层，
+   fit 取整的余量与网格区同属这一层，不会再出现"终端上面空一块"的色差 */
+.ssh-term.fs-fill :deep(.xterm) {
+  height: 100%;
+}
+/* 全屏时 .fs-tint 已隐藏，xterm 只给自身内容盒铺底色，.xterm 的 4/6px 内边距
+   （padding: 4px 6px 6px）会透出下层 .fs-bg 的窗口底色，浅色主题下就是一圈白边。
+   给终端容器补上同一份终端底色，让内边距环与终端网格同色。 */
+.ssh-term.fs-fill {
+  background: var(--ssh-bg, #000000);
+}
+.ssh-term :deep(.xterm-screen) {
+  background: transparent;
+}
+.ssh-term :deep(.xterm-screen canvas) {
+  background: transparent;
+}
+/* 查找条：悬浮在终端右上角，right 让开右侧半圆监控/AI 按钮（27px 宽贴右缘） */
+.find-bar {
+  position: absolute;
+  top: 8px;
+  right: 34px;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 6px;
+  background: var(--bg-elevated-solid, var(--bg-elevated));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-2);
+}
+.find-input {
+  box-sizing: border-box;
+  width: 180px;
+  height: 22px;
+  padding: 0 6px;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
+  color: var(--text, #e6edf3);
+  font-size: calc(12px * var(--fs-scale));
+  outline: none;
+}
+.find-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.find-input.no-match {
+  border-color: color-mix(in srgb, var(--danger) 65%, var(--border));
+}
+.find-count {
+  min-width: 52px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--fs-scale));
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3, #5c6b80);
+  user-select: none;
+}
+.find-count.no-match {
+  color: var(--danger, #f56c6c);
+}
+.find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-ctl);
+  color: var(--text-2, #8b9bb0);
+  font-size: calc(12px * var(--fs-scale));
+  cursor: pointer;
+  user-select: none;
+}
+.find-btn:hover {
+  background: var(--bg-hover, #243041);
+  color: var(--text, #e6edf3);
+}
+.find-btn.active {
+  color: var(--accent, #409eff);
+  background: var(--accent-soft, rgba(64, 158, 255, 0.15));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.find-sep {
+  width: 1px;
+  height: 16px;
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  margin: 0 2px;
+}

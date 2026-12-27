@@ -1,0 +1,78 @@
+.ws-side {
+  flex: none;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 8px 8px;
+  background: color-mix(in srgb, var(--bg-panel) 80%, var(--bg-elevated));
+  border-right: 1px solid var(--border);
+}
+/* 会话右键菜单：与行内卡片同语言的小浮层，主题变量全套跟随 */
+.sess-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 150px;
+  padding: 5px;
+  background: var(--bg-elevated-solid, var(--bg-elevated));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-3);
+  display: flex;
+  flex-direction: column;
+}
+.sess-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 11px;
+  border: none;
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--text);
+  font-size: calc(13px * var(--fs-scale));
+  cursor: pointer;
+  text-align: left;
+}
+.sess-menu-item .el-icon { font-size: calc(13px * var(--fs-scale)); color: var(--text-2); }
+.sess-menu-item:hover { background: var(--bg-hover); }
+.sess-menu-item.is-danger { color: var(--danger); }
+.sess-menu-item.is-danger .el-icon { color: var(--danger); }
+.sess-menu-item.is-danger:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.sess-menu-sep { height: 1px; margin: 4px 6px; background: color-mix(in srgb, var(--border) 85%, transparent); }
+
+.ws-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ws-search { flex: 1; min-width: 0; --el-input-height: 28px; }
+.ws-search :deep(.el-input__wrapper) {
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.ws-search :deep(.el-input__wrapper.is-focus) { box-shadow: inset 0 0 0 1px var(--accent); }
+.ws-add {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--bg-sunken);
+  color: var(--accent);
+  cursor: pointer;
+  font-size: calc(14px * var(--fs-scale));
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
+}
+.ws-add:hover {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.ws-add:disabled { opacity: 0.6; cursor: default; }
+.ws-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 2px 6px; }

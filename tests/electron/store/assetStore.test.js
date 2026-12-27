@@ -73,7 +73,7 @@ it('迟到的凭证答复不能重新启用已删除的访问方式', async () =
 
 describe('设置写入边界', () => {
   it('外部设置里的脏值按设置页同一套边界收敛', async () => {
-    const { cleanSettings } = await loadStore();
+    const { cleanSettings } = await import('@/electron/store/settings');
     const out = cleanSettings({
       theme: 'neon',
       lang: 'fr',
@@ -117,7 +117,8 @@ describe('凭证加密落盘', () => {
   });
 
   it('连续缩放请求在串行写入时逐次累加缩放比例', async () => {
-    const { AssetStore, clampedZoom } = await loadStore();
+    const { AssetStore } = await loadStore();
+    const { clampedZoom } = await import('@/electron/store/settings');
     const store = new AssetStore();
     await store.init();
     const registerAppIpc = Module.createRequire(import.meta.url)('@/electron/ipc/app');

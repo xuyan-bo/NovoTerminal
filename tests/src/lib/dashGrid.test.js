@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DASH_COLS, boardHeight, compact, metrics, normalizeLayout, placeItem, rectOf, appendItem,
+  normalizeDashboard, DASH_COLS, boardHeight, compact, metrics, normalizeLayout, placeItem, rectOf, appendItem,
 } from '@/src/lib/dashGrid';
 import { DASH_DEFAULT_LAYOUT } from '@/src/lib/dashWidgets';
 
@@ -202,4 +202,12 @@ describe('dashGrid 落盘归一化', () => {
     const added = out.find((it) => it.id === 'assets');
     expect(added).toMatchObject({ x: 0, y: 7, w: 4, h: 7 });
   });
+});
+
+it('normalizes dashboard limits and keeps independent copies of defaults', () => {
+  const first = normalizeDashboard({ cfg: { monitor: ['a', '', 'a', 3, 'b'] }, monitorIntervalSec: -1, carouselSec: 500 });
+  expect(first.cfg.monitor).toEqual(['a', 'b']);
+  expect(first.monitorIntervalSec).toBe(4);
+  expect(first.carouselSec).toBe(20);
+  expect(first.layout[0]).not.toBe(DASH_DEFAULT_LAYOUT[0]);
 });

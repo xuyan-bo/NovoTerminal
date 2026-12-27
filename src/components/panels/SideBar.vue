@@ -272,7 +272,7 @@ export default {
     },
 
     // ---------- drag & drop ----------
-    allowDrag(node) {
+    allowDrag() {
       return this.canDrag;
     },
     allowDrop(dragNode, dropNode, type) {
@@ -489,6 +489,176 @@ export default {
 </script>
 
 <style scoped>
+.sidebar {
+  width: 268px;
+  flex: 0 0 268px;
+  background: color-mix(in srgb, var(--bg-panel) 80%, var(--bg-elevated));
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 与页签栏行同高（3 + 28 + 3 + 1 = 35px），两条分隔线连成一条 */
+.side-search {
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+}
+/* 输入框默认 32px 会把这一行撑到 39px，比页签栏高 4px；收回 28px 保持 3 + 28 + 3 + 1 = 35px */
+.side-search :deep(.el-input) {
+  --el-input-height: 28px;
+}
+
+/* 用内描边区分搜索框，避免聚焦时改变行高。 */
+.side-search :deep(.el-input__wrapper) {
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.side-search :deep(.el-input__wrapper.is-focus) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.tree-scroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.tree-scroll :deep(.el-scrollbar__wrap) {
+  overflow-x: hidden;
+}
+
+.tree {
+  padding: 4px 6px;
+}
+
+/* ===== 资产树（el-tree）===== */
+.tree :deep(.el-tree-node__content) {
+  height: auto;
+  min-height: 34px;
+  border-radius: var(--r-ctl);
+  padding-right: 8px;
+}
+
+.tree :deep(.el-tree-node:focus > .el-tree-node__content) {
+  background: var(--bg-hover);
+}
+
+.tree :deep(.el-tree-node:focus-visible > .el-tree-node__content) {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.tree :deep(.el-tree--highlight-current .el-tree-node.is-current > .el-tree-node__content) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-hover));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.tree :deep(.el-tree-node__expand-icon) {
+  color: var(--text-3);
+}
+
+.tree :deep(.el-tree-node__expand-icon.is-leaf) {
+  color: transparent;
+}
+
+/* 拖放反馈：Element 的内联高亮是给浅色主题写的，暗色下几乎看不见 */
+.tree :deep(.el-tree-node.is-drop-inner > .el-tree-node__content) {
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+  background: var(--accent-soft) !important;
+  border-radius: var(--r-ctl);
+}
+
+.tree :deep(.el-tree__drop-indicator) {
+  background-color: var(--accent);
+}
+
+.tn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+
+.tn-folder {
+  color: var(--text-2);
+  font-weight: 600;
+  font-size: calc(13px * var(--fs-scale));
+}
+
+.tn-folder .tn-label {
+  color: var(--text);
+}
+
+.tn-asset {
+  font-size: calc(13px * var(--fs-scale));
+}
+
+.cdot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+}
+
+.tn-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tn-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tn-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tn-host {
+  font-size: calc(11px * var(--fs-scale));
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 名称、标签、主机各占一行；只有窄到装不下一排标签时标签才自己换行 */
+.tn-pills {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.tn-pills .pill {
+  flex: 0 0 auto;
+  font-size: calc(11px * var(--fs-scale));
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  line-height: 15px;
+}
+
+.tree-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: calc(12px * var(--fs-scale));
+  line-height: 1.7;
+}
+
 /* 双击资产仍然打开详情页，单击只负责选中 */
 .tn-asset {
   cursor: pointer;

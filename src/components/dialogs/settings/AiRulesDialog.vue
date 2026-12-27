@@ -161,7 +161,7 @@ import {
   AI_RULE_MAX,
 } from '@/src/constants';
 
-/** 与 electron/ai/aiPermission.js 的 RESOURCE_MAX 一致，主进程保存时同样按此截断。 */
+/** 与 electron/ai/tools/aiPermission.js 的 RESOURCE_MAX 一致，主进程保存时同样按此截断。 */
 const RESOURCE_MAX = 300;
 
 const cloneRules = (list) => (Array.isArray(list) ? list : []).map((rule) => ({ ...rule }));

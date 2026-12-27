@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { api, onStoreChanged, refresh, store, layoutSetSplitRatio, connectAsset, tabPayload } from '@/src/store';
+import { collectRegionTabs, findRegion, layoutLeaves, pruneLayout, regionOfTab } from '@/src/lib/tabLayout';
 
 vi.mock('@/src/api', async (load) => ({
   ...await load(),
@@ -58,4 +59,20 @@ it('最近连接推送只更新记录，旧快照迟到时不会回退记录', a
   await refreshing;
   expect(store.snapshot.recent).toEqual(recent);
   expect(store.snapshot.groups).toBe(existingGroups);
+});
+
+it('collapses empty split panes without replacing live groups or changing tab order', () => {
+  const group = (id, ...tabs) => ({ type: 'group', id, tabs, active: tabs[0] });
+  const left = group('main', 'home', 'ssh');
+  const right = group('other', 'rdp');
+  const root = { type: 'split', a: left, b: { type: 'split', a: group('empty'), b: right } };
+  expect(pruneLayout(root)).toBe(root);
+  expect(layoutLeaves(root)).toEqual([left, right]);
+  expect(findRegion(root, 'other')).toBe(right);
+  expect(regionOfTab(root, 'ssh')).toBe(left);
+  expect([...collectRegionTabs(root)]).toEqual(['home', 'ssh', 'rdp']);
+  right.tabs.length = 0;
+  expect(pruneLayout(root)).toBe(left);
+  left.tabs.length = 0;
+  expect(pruneLayout(left)).toBeNull();
 });

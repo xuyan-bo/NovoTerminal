@@ -109,8 +109,6 @@ export const SHORTCUT_ITEMS = SHORTCUT_GROUPS.reduce((acc, group) => {
   return acc;
 }, []);
 
-const ITEM_INDEX = new Map(SHORTCUT_ITEMS.map((item) => [item.id, item]));
-
 function resolveMod(combo) {
   return String(combo || '').replace(/\bMod\b/g, MOD);
 }
@@ -590,9 +588,4 @@ export function countConflicts(bindings) {
 /** 供设置页展示动作名称；定义与文案分离，文案由 i18n 提供。 */
 export function shortcutItems() {
   return SHORTCUT_ITEMS;
-}
-
-export function shortcutItemScope(id) {
-  const item = ITEM_INDEX.get(id);
-  return item ? item.scope : '';
 }

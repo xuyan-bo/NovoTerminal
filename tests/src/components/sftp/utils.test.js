@@ -14,7 +14,7 @@ import {
   fileIcon,
 } from '@/src/components/sftp/utils';
 import { t } from '@/src/i18n';
-import taskMethods from '@/src/components/sftp/taskMethods';
+import taskMethods from '@/src/components/sftp/transfer/taskMethods';
 
 it.each(['constructor', '__proto__', 'file.constructor', 'file.__proto__'])('文件名 %s 不会命中图标映射的继承属性', (name) => {
   expect(fileIcon(name)).toBe('file');

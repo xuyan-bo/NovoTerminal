@@ -128,7 +128,7 @@
 </template>
 
 <script>
-import { Plus, Rank, Close } from '@element-plus/icons-vue';
+import { Plus } from '@element-plus/icons-vue';
 import { store, findAsset } from '@/src/store';
 import { assetIcon, assetIconGlyph } from '@/src/constants';
 

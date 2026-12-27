@@ -274,6 +274,7 @@ export default {
 };
 </script>
 
+<style scoped src="@/src/components/dialogs/settings/themePicks.css"></style>
 <style scoped>
 /* Element Plus 的 radio-group 是 inline-flex，竖排要在容器上改方向；radio 自带 32px 行高 */
 .el-radio-group { display: inline-flex; flex-direction: column; align-items: flex-start; }

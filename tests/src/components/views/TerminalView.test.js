@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { searchQuery } from '@/src/components/session/terminal/searchQuery';
 import { api } from '@/src/store';
 import TerminalView from '@/src/components/views/TerminalView.vue';
 
@@ -116,4 +117,15 @@ it.each([false, true])('剪贴板回包只允许写入原会话（重建终端 %
   await pending;
   expect(term.paste).not.toHaveBeenCalled();
   expect(view.term.paste).not.toHaveBeenCalled();
+});
+
+it('keeps literal terminal searches distinct from regex and whole-word searches', () => {
+  const literal = searchQuery('a.b', { findRegex: false, findWord: false }, '#fff');
+  expect(literal.pattern).toBe('a.b');
+  expect(literal.opts.regex).toBe(false);
+  const word = searchQuery('a.b', { findWord: true, findCase: true }, '#000');
+  expect(word.opts.caseSensitive).toBe(true);
+  expect(word.opts.decorations.matchBackground).not.toBe(literal.opts.decorations.matchBackground);
+  expect('a.b axb za.b a.b'.match(new RegExp(word.pattern, 'g'))).toEqual(['a.b', 'a.b']);
+  expect(searchQuery('a.b', { findRegex: true }).pattern).toBe('a.b');
 });

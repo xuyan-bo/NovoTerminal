@@ -1,0 +1,21 @@
+.theme-picks {
+  display: flex;
+  gap: 8px;
+}
+
+.theme-pick {
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-ctl);
+  background: var(--bg-app);
+  padding: 6px 12px;
+  font-size: calc(12px * var(--fs-scale));
+  color: var(--text-2);
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
+}
+
+.theme-pick.on {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent);
+  background: var(--accent-soft);
+}

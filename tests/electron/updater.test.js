@@ -200,14 +200,14 @@ it('更新 IPC 只下载界面选定的版本，跨源回退也要求版本相�
     selectVersion: vi.fn(),
     pickInstallerAsset: (assets) => assets[0],
     downloadInstaller: vi.fn(),
+    resolveLatestRelease: async () => best, fetchGithubRelease: other,
+    probeReleases,
+    parseVersion: () => [1, 0, 0], isNewerVersion: (latest, current) => latest[0] > current[0],
     install: vi.fn(),
   };
   registerAppIpc({
     updater, handle: (name, fn) => handlers.set(name, fn), logger: { info() {} },
-    resolveLatestRelease: async () => best, fetchGithubRelease: other,
-    probeReleases,
     store: { getSettings: () => ({}) },
-    parseVersion: () => [1, 0, 0], isNewerVersion: (latest, current) => latest[0] > current[0],
   });
   const download = (version) => handlers.get('update:download')({}, version);
   await expect(download('1.9.0')).rejects.toMatchObject({ code: 'UPDATE_VERSION_CHANGED' });
@@ -248,4 +248,18 @@ it('同一版本的并发下载共享一个请求和安装包', async () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it('falls back to GitHub and selects the newest stable release', async () => {
+  const fetch = vi.fn(async (url) => {
+    if (url.includes('gitee.com')) throw new Error('offline');
+    return new Response(JSON.stringify([
+      { tag_name: 'v5', draft: true }, { tag_name: 'v4', prerelease: true },
+      { tag_name: 'V2.1' }, { tag_name: '1.8.0' },
+    ]));
+  });
+  const updater = loadUpdater(os.tmpdir(), { app: { getVersion: () => '1.0' }, net: { fetch } });
+  const result = await updater.probeReleases();
+  expect(result.best).toMatchObject({ source: 'github', version: [2, 1, 0] });
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

@@ -8,7 +8,8 @@ const { app, BrowserWindow, dialog } = require('electron');
 const { packBackupInWorker, unpackBackupInWorker, restoreBackup, MIN_PASSWORD, MAX_PASSWORD } = require('@/electron/store/backup');
 const { isPrivateKeyUsable } = require('@/electron/ssh/connection');
 const { verifySystemAuth } = require('@/electron/auth/systemAuth');
-const { CREDENTIAL_SECRET_MAX, cleanSettings } = require('@/electron/store/assetStore');
+const { CREDENTIAL_SECRET_MAX } = require('@/electron/store/assetStore');
+const { cleanSettings } = require('@/electron/store/settings');
 const { applyProxy, systemProxyText, testProxy } = require('@/electron/proxy');
 
 module.exports = function registerStoreIpc(ctx) {

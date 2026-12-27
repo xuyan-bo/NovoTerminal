@@ -12,10 +12,11 @@ const mockToolDefinitions = (...names) => names.map((name) => ({
   type: 'function',
   function: { name, description: name, parameters: { type: 'object', additionalProperties: true } },
 }));
+const { accumulateLive } = require('@/electron/ai/sessions/aiLiveState');
 const { AiManager } = require('@/electron/ai/aiManager');
-const { AiSessionStore } = require('@/electron/ai/sessionStore');
-const { stageImages, stagePaths, stageTexts } = require('@/electron/ai/aiAttachments');
-const { AiContext, compactionSettings } = require('@/electron/ai/aiContext');
+const { AiSessionStore } = require('@/electron/ai/sessions/sessionStore');
+const { stageImages, stagePaths, stageTexts } = require('@/electron/ai/sessions/aiAttachments');
+const { AiContext, compactionSettings } = require('@/electron/ai/turn/aiContext');
 const { normalize } = require('@/electron/ai/aiSettings');
 
 it.each([['large.txt', 2], ['large.png', 5]])('附件 %s 超过大小上限时不读取文件内容', (name, maxMb) => {
@@ -181,7 +182,7 @@ it('系统打开附件失败时将错误返回界面', async () => {
   const openPath = vi.fn(() => opening.promise);
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
     if (id === 'electron') return { shell: { openPath } };
-    if (id === '@/electron/ai/aiAttachments') return { fileOf: () => filename };
+    if (id === '@/electron/ai/sessions/aiAttachments') return { fileOf: () => filename };
     return localRequire(id);
   }, mod);
   const handlers = new Map();
@@ -209,7 +210,7 @@ it('同一回合回传完整文件调用，归档只保留操作结果', async (
     .mockResolvedValueOnce({ text: 'Done', toolCalls: [], finishReason: 'stop' });
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
     if (id === '@/electron/ai/aiClient') return { streamChat };
-    if (id === '@/electron/ai/aiTools') return {
+    if (id === '@/electron/ai/tools/aiTools') return {
       ...localRequire(id),
       createTools: () => ({ definitions: mockToolDefinitions('write_file'), invoke: async () => ({ text: 'written', exitCode: 0 }) }),
     };
@@ -252,7 +253,7 @@ it.each([false, true])('文件校验拒绝后按目标依赖决定是否执行�
     : { text: 'written', exitCode: 0 });
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })((id) => {
     if (id === '@/electron/ai/aiClient') return { streamChat };
-    if (id === '@/electron/ai/aiTools') return { ...localRequire(id), createTools: () => ({ definitions: mockToolDefinitions('write_file'), invoke }) };
+    if (id === '@/electron/ai/tools/aiTools') return { ...localRequire(id), createTools: () => ({ definitions: mockToolDefinitions('write_file'), invoke }) };
     return localRequire(id);
   }, mod);
   const write = vi.fn(() => ({ id: 'fixture', title: 'test' }));
@@ -532,7 +533,7 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
     requests.push(piMessages);
     return requests.length === 1 ? { text: '', toolCalls: calls } : { text: 'Uploaded.', toolCalls: [] };
   } };
-  const tools = { ...require('@/electron/ai/aiTools'), createTools: (ctx) => ({
+  const tools = { ...require('@/electron/ai/tools/aiTools'), createTools: (ctx) => ({
     definitions: mockToolDefinitions('upload_file'),
     async invoke(call, start) {
       start();
@@ -542,7 +543,7 @@ it('并行上传逐个结束，切回会话能看到最新状态，模型回包�
     },
   }) };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === '@/electron/ai/aiClient' ? client : id === '@/electron/ai/aiTools' ? tools : localRequire(id), moduleUnderTest,
+    (id) => id === '@/electron/ai/aiClient' ? client : id === '@/electron/ai/tools/aiTools' ? tools : localRequire(id), moduleUnderTest,
   );
   const sessionId = 'ai-workspace';
   const manager = new moduleUnderTest.exports.AiManager({
@@ -585,7 +586,7 @@ it.each(['success', 'failed', 'denied', 'stopped', 'steer'])('混合批次等待
   const streamChat = vi.fn()
     .mockResolvedValueOnce({ text: '', toolCalls: calls })
     .mockResolvedValueOnce({ text: 'Done.', toolCalls: [] });
-  const toolModule = { ...require('@/electron/ai/aiTools'), createTools: () => ({
+  const toolModule = { ...require('@/electron/ai/tools/aiTools'), createTools: () => ({
     definitions: mockToolDefinitions('upload_file', 'run_command'),
     async invoke(call) {
       order.push(call.id);
@@ -601,7 +602,7 @@ it.each(['success', 'failed', 'denied', 'stopped', 'steer'])('混合批次等待
     },
   }) };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/aiTools' ? toolModule : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/tools/aiTools' ? toolModule : localRequire(id), mod,
   );
   const manager = new mod.exports.AiManager({
     ssh: { execTarget: () => null },
@@ -687,7 +688,7 @@ it('切换完全访问时放行默认规则等待中的文件读取', async () =
   const manager = new AiManager({ ssh: { execTarget: () => ({ ownerId: 1 }) }, send: (_, event) => events.push(event) });
   const conv = manager._conversation(sessionId);
   const ctx = { action: 'read', resource: '/opt/app/.env', readOnly: true };
-  const { evaluate } = require('@/electron/ai/aiPermission');
+  const { evaluate } = require('@/electron/ai/tools/aiPermission');
   conv.running = true;
   conv.turnSettings = { permission: 'auto' };
   const asked = manager._requestApproval(conv, {
@@ -765,7 +766,7 @@ it('断开时仍在收尾的会话，不能提前打开同一条记录覆盖迟�
   const client = { streamChat: async () => ({
     text: '', toolCalls: [{ id: 'read', name: 'list_assets', args: {} }], finishReason: 'tool_calls',
   }) };
-  const tools = { ...localRequire('@/electron/ai/aiTools'), createTools: () => ({
+  const tools = { ...localRequire('@/electron/ai/tools/aiTools'), createTools: () => ({
     definitions: mockToolDefinitions('list_assets'),
     async invoke() {
       entered.resolve();
@@ -774,7 +775,7 @@ it('断开时仍在收尾的会话，不能提前打开同一条记录覆盖迟�
     },
   }) };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === '@/electron/ai/aiClient' ? client : id === '@/electron/ai/aiTools' ? tools : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? client : id === '@/electron/ai/tools/aiTools' ? tools : localRequire(id), mod,
   );
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-ai-retiring-'));
   const store = { dataDir: () => dir, getSettings: () => ({ ai: {
@@ -810,7 +811,7 @@ it('连续工具回合复用服务端 ID 时仍有独立的进度和展示节点
     .mockResolvedValueOnce({ text: '', toolCalls: [{ id: 'call-0', name: 'list_assets', args: { label: 'one' } }] })
     .mockResolvedValueOnce({ text: '', toolCalls: [{ id: 'call-0', name: 'list_assets', args: { label: 'two' } }] })
     .mockResolvedValue({ text: 'Done', toolCalls: [], finishReason: 'stop' });
-  const tools = { ...localRequire('@/electron/ai/aiTools'), createTools: (ctx) => ({
+  const tools = { ...localRequire('@/electron/ai/tools/aiTools'), createTools: (ctx) => ({
     definitions: mockToolDefinitions('list_assets'),
     async invoke(call, start) {
       start();
@@ -819,7 +820,7 @@ it('连续工具回合复用服务端 ID 时仍有独立的进度和展示节点
     },
   }) };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/aiTools' ? tools : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/tools/aiTools' ? tools : localRequire(id), mod,
   );
   const store = { dataDir: () => process.cwd(), getSettings: () => ({ ai: {
     services: [{ id: 'svc', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture', models: [{ id: 'm' }] }],
@@ -905,14 +906,14 @@ it('工作台会话每轮重新合并全局审批规则，并保留会话内「�
   const seen = [];
   const streamChat = vi.fn(async () => ({ text: 'Done', toolCalls: [], finishReason: 'stop' }));
   const tools = {
-    ...require('@/electron/ai/aiTools'),
+    ...require('@/electron/ai/tools/aiTools'),
     createTools: (ctx) => {
       seen.push(ctx.settings.permissionRules.map((r) => ({ action: r.action, resource: r.resource, effect: r.effect })));
       return { definitions: [], invoke: vi.fn() };
     },
   };
   compileFunction(fs.readFileSync(filename, 'utf8'), ['require', 'module'], { filename })(
-    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/aiTools' ? tools : localRequire(id), mod,
+    (id) => id === '@/electron/ai/aiClient' ? { streamChat } : id === '@/electron/ai/tools/aiTools' ? tools : localRequire(id), mod,
   );
   let ai = {
     enabled: true,
@@ -1017,11 +1018,11 @@ describe('进行中轮次的现场快照（切回会话不重播/不空白）', 
   }
 
   it('think/delta 累积成全文节点，正文与思考分节点', () => {
-    const { mgr, conv } = mgrWithConv();
-    mgr._accumulateLive(conv, { type: 'think', state: 'delta', text: '正在检查' });
-    mgr._accumulateLive(conv, { type: 'think', state: 'delta', text: '磁盘' });
-    mgr._accumulateLive(conv, { type: 'delta', text: '结果：' });
-    mgr._accumulateLive(conv, { type: 'delta', text: '正常' });
+    const { conv } = mgrWithConv();
+    accumulateLive(conv, { type: 'think', state: 'delta', text: '正在检查' });
+    accumulateLive(conv, { type: 'think', state: 'delta', text: '磁盘' });
+    accumulateLive(conv, { type: 'delta', text: '结果：' });
+    accumulateLive(conv, { type: 'delta', text: '正常' });
     expect(conv.liveNodes).toEqual([
       { nk: 'think', text: '正在检查磁盘', running: true },
       { nk: 'say', text: '结果：正常', closed: false },
@@ -1029,10 +1030,10 @@ describe('进行中轮次的现场快照（切回会话不重播/不空白）', 
   });
 
   it('tool 事件收口正文，后续正文另起一段', () => {
-    const { mgr, conv } = mgrWithConv();
-    mgr._accumulateLive(conv, { type: 'delta', text: '先看一眼' });
-    mgr._accumulateLive(conv, { type: 'tool', name: 'run_command', state: 'done', output: 'ok' });
-    mgr._accumulateLive(conv, { type: 'delta', text: '结论' });
+    const { conv } = mgrWithConv();
+    accumulateLive(conv, { type: 'delta', text: '先看一眼' });
+    accumulateLive(conv, { type: 'tool', name: 'run_command', state: 'done', output: 'ok' });
+    accumulateLive(conv, { type: 'delta', text: '结论' });
     expect(conv.liveNodes.filter((n) => n.nk === 'say').length).toBe(2);
     expect(conv.liveNodes.find((n) => n.nk === 'cmd').output).toBe('ok');
   });
@@ -1040,7 +1041,7 @@ describe('进行中轮次的现场快照（切回会话不重播/不空白）', 
   it('history 带出 liveNodes 与 turnId，供切回还原', () => {
     const { mgr, conv } = mgrWithConv();
     conv.turnId = 't7';
-    mgr._accumulateLive(conv, { type: 'delta', text: '进行中正文' });
+    accumulateLive(conv, { type: 'delta', text: '进行中正文' });
     const h = mgr.history({ sessionId: 'ai-workspace', convId: 'ws-live:test' });
     expect(h.turnId).toBe('t7');
     expect(h.liveNodes).toEqual([{ nk: 'say', text: '进行中正文', closed: false }]);

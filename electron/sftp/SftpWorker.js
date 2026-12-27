@@ -8,7 +8,7 @@ Module._resolveFilename = function (request, ...args) {
   return resolveFilename.call(this, request, ...args);
 };
 const { SftpManager } = require('@/electron/sftp/SftpManager');
-const { SFTP_WORKER_METHODS } = require('@/electron/sftp/SftpWorkerClient');
+const { SFTP_WORKER_METHODS } = require('@/electron/sftp/workerMethods');
 const methods = new Set([...SFTP_WORKER_METHODS, 'openSession', 'upload', 'closeSession', 'closeOwner', 'destroyAll']);
 const challenges = new Map();
 let challengeSeq = 0;

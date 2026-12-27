@@ -11,7 +11,7 @@ export default [
       'dist/**',
       'tmp/**',
       'release/**',
-      'website/dist/**',
+      'website/frontend/dist/**',
       'build/**',
       'screenshots/**',
       // 本地克隆的第三方参考仓库（已 gitignore），它自带 ESLint 配置与未安装的插件
@@ -36,13 +36,11 @@ export default [
   },
   {
     // 主进程与脚本是 CommonJS；tests/ 下的 vitest 测试文件是 ESM，不在这条覆盖范围内
-    files: ['electron/**/*.js', 'scripts/**/*.cjs'],
+    files: ['scripts/**/*.cjs'],
     languageOptions: { sourceType: 'commonjs' },
   },
   {
-    // electron/ipc/ 的模块只通过 ctx 拿主进程状态：漏写一项就是运行期的 ReferenceError，
-    // 这里用 no-undef 兜住（其它老文件暂不开启，避免一次性刷出大量历史遗留）
-    files: ['electron/ipc/**/*.js'],
+    files: ['electron/**/*.js'],
     languageOptions: {
       sourceType: 'commonjs',
       globals: {
@@ -55,6 +53,18 @@ export default [
         __dirname: 'readonly',
         __filename: 'readonly',
         URL: 'readonly',
+        AbortController: 'readonly',
+        AbortSignal: 'readonly',
+        fetch: 'readonly',
+        Headers: 'readonly',
+        Request: 'readonly',
+        Response: 'readonly',
+        queueMicrotask: 'readonly',
+        structuredClone: 'readonly',
+        TextDecoder: 'readonly',
+        TextDecoderStream: 'readonly',
+        TextEncoder: 'readonly',
+        TransformStream: 'readonly',
         setTimeout: 'readonly',
         clearTimeout: 'readonly',
         setInterval: 'readonly',
@@ -66,7 +76,20 @@ export default [
     rules: { 'no-undef': 'error' },
   },
   {
-    // 只开了 3 条规则，存量代码里针对其它规则的 eslint-disable 注释不应变成噪声
+    files: ['src/**/*.js'],
+    languageOptions: {
+      globals: {
+        window: 'readonly', document: 'readonly', self: 'readonly', navigator: 'readonly',
+        location: 'readonly', localStorage: 'readonly', console: 'readonly', crypto: 'readonly',
+        performance: 'readonly', getComputedStyle: 'readonly', ResizeObserver: 'readonly',
+        setTimeout: 'readonly', clearTimeout: 'readonly', setInterval: 'readonly', clearInterval: 'readonly',
+        requestAnimationFrame: 'readonly', cancelAnimationFrame: 'readonly',
+        TextDecoder: 'readonly', FileReader: 'readonly', AbortController: 'readonly', URL: 'readonly',
+      },
+    },
+    rules: { 'no-undef': 'error' },
+  },
+  {
     linterOptions: { reportUnusedDisableDirectives: 'off' },
   },
 ];

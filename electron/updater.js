@@ -1,7 +1,6 @@
 /**
  * 应用更新：两个源（Gitee 优先、GitHub 兜底）走同一条下载与安装路径。
  *
- * 版本比较与源选择由 main.js 负责，本模块只做三件事：
  *   - pickInstallerAsset：从发行版资产里挑出当前平台/架构能用的安装包
  *   - downloadInstaller：流式下载到临时目录（mac 直接打开 dmg 交给用户）
  *   - install：Windows 拉起 NSIS 安装器；Linux 用新 AppImage 覆盖自身并重启
@@ -17,6 +16,20 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { pipeline } = require('node:stream/promises');
+
+const pkg = require('@/package.json');
+
+const repoUrl = new URL(pkg.homepage);
+const repoPath = repoUrl.pathname.replace(/\/+$/, '');
+const RELEASES_PAGE = repoUrl.origin + repoPath + '/releases';
+const RELEASES_API = 'https://api.github.com/repos' + repoPath + '/releases?per_page=10';
+// 弱网余量即可，避免一次检查长时间挂起
+const RELEASES_TIMEOUT_MS = 6000;
+// Gitee 镜像作为首选源：国内直连比 GitHub API 稳，未配置 gitee 字段时整条链路跳过
+const giteeUrl = pkg.gitee ? new URL(pkg.gitee) : null;
+const GITEE_BASE = giteeUrl ? giteeUrl.origin + giteeUrl.pathname.replace(/\/+$/, '') : '';
+const GITEE_API = giteeUrl ? 'https://gitee.com/api/v5/repos' + giteeUrl.pathname.replace(/\/+$/, '') + '/releases?page=1&per_page=10' : '';
+const GITEE_TIMEOUT_MS = 5000;
 
 const PROGRESS_INTERVAL_MS = 250;
 const UPDATE_DIR = path.join(os.tmpdir(), 'novoterminal-update');
@@ -248,7 +261,131 @@ async function cleanStaleInstaller() {
   }
 }
 
+/** 发行版标签只认数字版本前缀，V/v 前缀均可且缺位补 0（V1.0.0 与 1.0 等价），杂字符（v3.9.2last 之类）按可比部分处理 */
+function parseVersion(tag) {
+  const m = /^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(tag == null ? '' : tag).trim());
+  return m ? [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0)] : null;
+}
+
+function isNewerVersion(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+/** 资产列表统一成 { name, url, size }：Gitee 的资产没有 size，构造地址时用 tag 拼直链 */
+function releaseAssets(list, tag, base) {
+  return (Array.isArray(list) ? list : [])
+    .filter((a) => a && a.name && (a.browser_download_url || base))
+    .map((a) => ({
+      name: String(a.name),
+      url: String(a.browser_download_url || `${base}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(a.name)}`),
+      size: Number(a.size) || 0,
+    }));
+}
+
+/** 一页发行版里挑版本号最高的正式版；排除 draft 与 prerelease */
+function newestRelease(items, isSkipped) {
+  let hit = null;
+  let version = null;
+  for (const r of items) {
+    if (!r || r.prerelease || (isSkipped && isSkipped(r))) continue;
+    const v = parseVersion(r.tag_name);
+    if (v && (!version || isNewerVersion(v, version))) {
+      hit = r;
+      version = v;
+    }
+  }
+  return hit ? { hit, version } : null;
+}
+
+async function fetchGithubRelease() {
+  const res = await net.fetch(RELEASES_API, {
+    headers: { Accept: 'application/json', 'User-Agent': pkg.name },
+    signal: AbortSignal.timeout(RELEASES_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error('GitHub releases HTTP ' + res.status);
+  }
+  const picked = newestRelease(await res.json(), (r) => r.draft);
+  if (!picked) return null;
+  const { hit, version } = picked;
+  return {
+    source: 'github',
+    tag: String(hit.tag_name).trim(),
+    version,
+    notes: String(hit.body || ''),
+    url: hit.html_url || RELEASES_PAGE,
+    assets: releaseAssets(hit.assets),
+  };
+}
+
+/** Gitee 镜像：国内直连更快，检查与下载都优先走它；未配置时返回 null */
+async function fetchGiteeRelease() {
+  if (!GITEE_API) return null;
+  const res = await net.fetch(GITEE_API, {
+    headers: { Accept: 'application/json', 'User-Agent': pkg.name },
+    signal: AbortSignal.timeout(GITEE_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error('Gitee releases HTTP ' + res.status);
+  }
+  const picked = newestRelease(await res.json());
+  if (!picked) return null;
+  const { hit, version } = picked;
+  const tag = String(hit.tag_name).trim();
+  return {
+    source: 'gitee',
+    tag,
+    version,
+    notes: String(hit.body || ''),
+    url: `${GITEE_BASE}/releases/tag/${encodeURIComponent(tag)}`,
+    assets: releaseAssets(hit.assets, tag, GITEE_BASE),
+  };
+}
+
+/**
+ * 双源取最新版：Gitee 先行，它给出更高版本就直接用（国内用户省一次 GitHub 往返）；
+ * Gitee 不可达或还没同步时再问 GitHub。两源都没有更高版本时返回其中一个作参照。
+ */
+async function resolveLatestRelease() {
+  const cur = parseVersion(app.getVersion());
+  let gitee = null;
+  try {
+    gitee = await fetchGiteeRelease();
+  } catch (e) {
+    logger?.warn('update', 'gitee probe failed', { message: e && e.message ? e.message : String(e) });
+  }
+  if (gitee && cur && isNewerVersion(gitee.version, cur)) return gitee;
+  try {
+    const github = await fetchGithubRelease();
+    if (github && (!cur || isNewerVersion(github.version, cur))) return github;
+    return github || gitee;
+  } catch (e) {
+    // Gitee 能通就还能给出「已是最新」的结论，不因 GitHub 不可达而整次检查失败
+    if (gitee) {
+      logger?.warn('update', 'github probe failed', { message: e && e.message ? e.message : String(e) });
+      return gitee;
+    }
+    throw e;
+  }
+}
+
+/** 探测收敛成 failure：两个源都拿不到才算检查失败，任一可用就能继续 */
+async function probeReleases() {
+  const startedAt = Date.now();
+  try {
+    const hit = await resolveLatestRelease();
+    return { best: hit, failure: '', timing: (Date.now() - startedAt) + 'ms' };
+  } catch (e) {
+    return { best: null, failure: (e && e.message ? e.message : String(e)), timing: (Date.now() - startedAt) + 'ms' };
+  }
+}
+
 module.exports = {
+  probeReleases, resolveLatestRelease, fetchGithubRelease, fetchGiteeRelease,
+  parseVersion, isNewerVersion, RELEASES_PAGE,
   mode,
   configure,
   selectVersion,

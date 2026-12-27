@@ -1,0 +1,204 @@
+/* NovoTerminal base tokens */
+:root {
+  /* 层次色阶：四档明度差拉够，层次由底色承担；边框只保留发丝级。
+     --bg-app 是画布（内容区）、--bg-panel 是外框（侧栏/页签栏/卡片）、
+     --bg-elevated 是浮层与悬浮卡片、--bg-hover 是悬停底，--bg-sunken 是输入框等凹陷区 */
+  --bg-app: #0a0b0d;
+  --bg-sunken: #111214;
+  --bg-panel: #131619;
+  --bg-elevated: #1a1e23;
+  /* 浮层专用：始终不透明。这里要给出默认值，否则脚本还没跑或变量缺失时
+     弹窗会回落到带透明度的 --bg-panel，看起来像被全局不透明度控制了 */
+  --bg-app-solid: #0a0b0d;
+  --bg-panel-solid: #131619;
+  --bg-elevated-solid: #1a1e23;
+  --bg-hover: #22272e;
+  --border: #23282f;
+  /* 强描边：只给需要「硬边界」的地方（表格头、浮层外框、聚焦环底），不用在行分隔上 */
+  --border-strong: #333a43;
+  --text: #eceef1;
+  --text-2: #9aa3ae;
+  --text-3: #666f7b;
+  --accent: #5b8cff;
+  --accent-soft: rgba(91, 140, 255, 0.15);
+  --success: #35d0a5;
+  --warning: #e9a83c;
+  --danger: #f2686f;
+  --win: #3b82f6;
+  --mac: #909399;
+  --linux: #34d399;
+  --think: #a78bfa;
+  --think-soft: rgba(167, 139, 250, 0.12);
+  /* 实心色块（主色/语义色按钮、徽标、角标）上的文字：两套主题都用白字。
+     这里不能取 --text —— 浅色主题下正文色是深色，压在饱和底上读不清 */
+  --on-solid: #ffffff;
+
+  /* 圆角刻度：控件 6、消息块 8、面板/卡片 10、输入卡 12、弹窗/浮层 14、胶囊 999 */
+  --r-ctl: 6px;
+  --r-sm: 8px;
+  --r-panel: 10px;
+  --r-card: 12px;
+  --r-dialog: 14px;
+  --r-pill: 999px;
+
+  /* 阴影刻度：层级靠长柔影表达，卡片不再用外描边；只有浮层才真正投影 */
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-2: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --shadow-3: 0 32px 80px rgba(0, 0, 0, 0.62);
+  /* 面板顶部高光：暗色下用一条 1px 亮线表达层次，替代四周亮描边 */
+  --panel-highlight: rgba(255, 255, 255, 0.05);
+
+  /* 字体族：界面走系统 UI 字，主机/日志/数据走等宽 */
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+
+  /* 动效：只做 120/180ms 的位移与透明度，不做长时间循环 */
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* 原生控件（滚动条槽、日期选择、系统菜单）跟随明暗，避免深色页面里冒出浅色系统件 */
+  color-scheme: dark;
+
+  /* 界面字体缩放：所有 font-size 都乘这个系数，布局与图标尺寸不变 */
+  --fs-scale: 1;
+  /* 正文字重：默认 400，「加粗」档由脚本改成 600 */
+  --fs-weight: 400;
+  --el-font-size-extra-large: calc(20px * var(--fs-scale));
+  --el-font-size-large: calc(18px * var(--fs-scale));
+  --el-font-size-medium: calc(16px * var(--fs-scale));
+  --el-font-size-base: calc(14px * var(--fs-scale));
+  --el-font-size-small: calc(13px * var(--fs-scale));
+  --el-font-size-extra-small: calc(12px * var(--fs-scale));
+}
+
+/* 浅色 token 只挂在 html 上：若同时声明在 body/.app-root 上，
+   会盖掉 applyAppearance 写在 html 内联样式里的半透明背景色，导致不透明度失效 */
+html.theme-light {
+  --bg-app: #f4f5f7;
+  --bg-sunken: #ebecee;
+  --bg-panel: #ffffff;
+  --bg-elevated: #f7f8fa;
+  --bg-app-solid: #f4f5f7;
+  --bg-panel-solid: #ffffff;
+  --bg-elevated-solid: #f7f8fa;
+  --bg-hover: #eceff3;
+  --border: #e3e7ed;
+  --border-strong: #cfd6e0;
+  --text: #171a1f;
+  --text-2: #5a6472;
+  --text-3: #8b94a1;
+  --accent: #3b6fe0;
+  --accent-soft: rgba(59, 111, 224, 0.12);
+  --think: #6d4bc4;
+  --think-soft: rgba(109, 75, 196, 0.1);
+  /* 浅色下靠「近白卡片 + 极浅投影」分层，不再依赖深色描边 */
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-2: 0 10px 24px rgba(16, 24, 40, 0.1);
+  --shadow-3: 0 28px 64px rgba(16, 24, 40, 0.18);
+  --panel-highlight: rgba(255, 255, 255, 0.9);
+  color-scheme: light;
+}
+
+/* Element Plus 变量映射：默认深色主题下让组件取项目 token，
+   浅色主题重算一遍，否则 --el-* 会在 :root 上先按深色 token 求值再继承下去。 */
+:root {
+  --el-bg-color: var(--bg-panel);
+  --el-bg-color-page: var(--bg-app);
+  --el-bg-color-overlay: var(--bg-elevated);
+  --el-text-color-primary: var(--text);
+  --el-text-color-regular: var(--text-2);
+  --el-text-color-secondary: var(--text-3);
+  --el-text-color-placeholder: var(--text-3);
+  --el-text-color-disabled: var(--text-3);
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+  --el-border-color-extra-light: var(--border);
+  --el-border-color-dark: var(--border);
+  --el-border-color-darker: var(--border);
+  --el-border-color-hover: var(--text-3);
+  --el-fill-color: var(--bg-elevated);
+  --el-fill-color-light: var(--bg-elevated);
+  --el-fill-color-lighter: var(--bg-panel);
+  --el-fill-color-extra-light: var(--bg-panel);
+  --el-fill-color-dark: var(--bg-hover);
+  --el-fill-color-darker: var(--bg-hover);
+  --el-fill-color-blank: var(--bg-panel);
+  --el-disabled-bg-color: var(--bg-elevated);
+  --el-disabled-text-color: var(--text-3);
+  --el-disabled-border-color: var(--border);
+  /* 语义色：Element 自带一套绿/黄/红，与项目 token 不同色相，必须逐个接管，
+     否则同名表示「成功」的标签会同时出现两种绿。light-N 档按底色混出来。 */
+  --el-color-primary: var(--accent);
+  --el-color-success: var(--success);
+  --el-color-warning: var(--warning);
+  --el-color-danger: var(--danger);
+  --el-color-error: var(--danger);
+  --el-color-info: var(--text-2);
+  --el-color-success-light-3: color-mix(in srgb, var(--success) 70%, var(--bg-panel));
+  --el-color-success-light-5: color-mix(in srgb, var(--success) 50%, var(--bg-panel));
+  --el-color-success-light-7: color-mix(in srgb, var(--success) 30%, var(--bg-panel));
+  --el-color-success-light-8: color-mix(in srgb, var(--success) 20%, var(--bg-panel));
+  --el-color-success-light-9: color-mix(in srgb, var(--success) 12%, var(--bg-panel));
+  --el-color-warning-light-3: color-mix(in srgb, var(--warning) 70%, var(--bg-panel));
+  --el-color-warning-light-5: color-mix(in srgb, var(--warning) 50%, var(--bg-panel));
+  --el-color-warning-light-7: color-mix(in srgb, var(--warning) 30%, var(--bg-panel));
+  --el-color-warning-light-8: color-mix(in srgb, var(--warning) 20%, var(--bg-panel));
+  --el-color-warning-light-9: color-mix(in srgb, var(--warning) 12%, var(--bg-panel));
+  --el-color-danger-light-3: color-mix(in srgb, var(--danger) 70%, var(--bg-panel));
+  --el-color-danger-light-5: color-mix(in srgb, var(--danger) 50%, var(--bg-panel));
+  --el-color-danger-light-7: color-mix(in srgb, var(--danger) 30%, var(--bg-panel));
+  --el-color-danger-light-8: color-mix(in srgb, var(--danger) 20%, var(--bg-panel));
+  --el-color-danger-light-9: color-mix(in srgb, var(--danger) 12%, var(--bg-panel));
+  --el-color-error-light-9: var(--el-color-danger-light-9);
+  --el-color-info-light-9: color-mix(in srgb, var(--text) 8%, var(--bg-panel));
+  /* 圆角与阴影：与项目的 6/10/14 刻度对齐，组件不再各自为政 */
+  --el-border-radius-base: var(--r-ctl);
+  --el-border-radius-small: 4px;
+  --el-border-radius-round: var(--r-pill);
+  --el-box-shadow-light: var(--shadow-2);
+  --el-box-shadow: var(--shadow-2);
+  --el-box-shadow-lighter: var(--shadow-1);
+  --el-box-shadow-dark: var(--shadow-3);
+}
+
+html.theme-light {
+  --el-bg-color: var(--bg-panel);
+  --el-bg-color-page: var(--bg-app);
+  --el-bg-color-overlay: var(--bg-elevated);
+  --el-text-color-primary: var(--text);
+  --el-text-color-regular: var(--text-2);
+  --el-text-color-secondary: var(--text-3);
+  --el-text-color-placeholder: var(--text-3);
+  --el-text-color-disabled: var(--text-3);
+  --el-border-color: var(--border);
+  --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
+  --el-border-color-extra-light: var(--border);
+  --el-border-color-dark: var(--border);
+  --el-border-color-darker: var(--border);
+  --el-border-color-hover: var(--text-3);
+  --el-fill-color: var(--bg-elevated);
+  --el-fill-color-light: var(--bg-elevated);
+  --el-fill-color-lighter: var(--bg-panel);
+  --el-fill-color-extra-light: var(--bg-panel);
+  --el-fill-color-dark: var(--bg-hover);
+  --el-fill-color-darker: var(--bg-hover);
+  --el-fill-color-blank: var(--bg-panel);
+  --el-disabled-bg-color: var(--bg-elevated);
+  --el-disabled-text-color: var(--text-3);
+  --el-disabled-border-color: var(--border);
+  --el-color-danger: var(--danger);
+}
+
+html.theme-light,
+html.theme-light body {  background: var(--bg-app);
+  color: var(--text);
+}
+
+html.theme-light .el-dialog,
+html.theme-light .el-message-box {
+  /* 用不透明版本：弹窗不跟全局不透明度走 */
+  background: var(--bg-panel-solid) !important;
+}

@@ -59,8 +59,6 @@ module.exports = function registerAppIpc(ctx) {
   const {
     handle, logger, store, logStore, updater, publishTheme, resolveInitialTheme, isMainWindow,
     untrustedSenderError, mainWindowHwnd, doMinimizeToTray, doQuit, applyZoom, clampedZoom,
-    probeReleases, resolveLatestRelease, fetchGithubRelease, fetchGiteeRelease, parseVersion,
-    isNewerVersion, RELEASES_PAGE,
   } = ctx;
   let uploadingBackground = false;
   let updateCheckSequence = 0;
@@ -204,8 +202,8 @@ module.exports = function registerAppIpc(ctx) {
   handle('update:check', async () => {
     const sequence = ++updateCheckSequence;
     const current = app.getVersion();
-    const cur = parseVersion(current);
-    const probed = await probeReleases();
+    const cur = updater.parseVersion(current);
+    const probed = await updater.probeReleases();
     if (probed.failure) {
       logger.warn('update', 'update check failed', {
         current,
@@ -217,10 +215,10 @@ module.exports = function registerAppIpc(ctx) {
     const best = probed.best;
     // 被忽略的版本按数值比较，避免标签大小写/前缀差异（V1.0.0 与 1.0.0 视为同一版本）
     const skipped = String((store.getSettings() || {}).skippedUpdateVersion || '').trim();
-    const skippedVer = parseVersion(skipped);
+    const skippedVer = updater.parseVersion(skipped);
     const ignored = !!(best && skippedVer && skippedVer.every((n, i) => n === best.version[i]));
     // hasUpdate 只看版本是否更新；是否因忽略而不打扰用户交给渲染端按启动/手动区分
-    const hasUpdate = !!(cur && best && isNewerVersion(best.version, cur));
+    const hasUpdate = !!(cur && best && updater.isNewerVersion(best.version, cur));
     const version = hasUpdate ? best.version.join('.') : '';
     if (sequence === updateCheckSequence) updater.selectVersion(version);
     logger.info('update', 'update checked', {
@@ -239,7 +237,7 @@ module.exports = function registerAppIpc(ctx) {
       latest: hasUpdate ? best.tag : '',
       version,
       notes: hasUpdate ? best.notes : '',
-      url: best ? best.url : RELEASES_PAGE,
+      url: best ? best.url : updater.RELEASES_PAGE,
       // 「还没有发行版」和「已是最新」两种情况给不同反馈；ignored 由渲染端决定是否打扰
       reason: hasUpdate ? '' : best ? 'up_to_date' : 'no_release',
       // 更新形态决定渲染端给什么按钮：auto 可直接下载并重启安装，dmg 只下载安装器，manual 只能去发布页
@@ -249,7 +247,7 @@ module.exports = function registerAppIpc(ctx) {
     };
   });
   /**
-   * 下载更新：两个源同一条路径。先由 resolveLatestRelease 选定源（Gitee 优先），
+   * 下载更新：两个源同一条路径。先由 updater.resolveLatestRelease 选定源（Gitee 优先），
    * 再从该源的发行版资产里挑出当前平台的安装包直接下载。
    * 进度经 update:event 广播，渲染端的弹窗据此画进度条。
    */
@@ -257,9 +255,9 @@ module.exports = function registerAppIpc(ctx) {
     if (updater.mode() === 'manual') {
       throw Object.assign(new Error('this build has no in-app update'), { code: 'UPDATE_UNAVAILABLE' });
     }
-    const best = await resolveLatestRelease();
-    const current = parseVersion(app.getVersion());
-    if (!best || !current || !isNewerVersion(best.version, current)) {
+    const best = await updater.resolveLatestRelease();
+    const current = updater.parseVersion(app.getVersion());
+    if (!best || !current || !updater.isNewerVersion(best.version, current)) {
       updater.selectVersion('');
       throw Object.assign(new Error('no newer release found'), { code: 'UPDATE_UNAVAILABLE' });
     }
@@ -272,8 +270,8 @@ module.exports = function registerAppIpc(ctx) {
     // 命中的源缺当前平台资产（例如镜像还没同步全）时，换另一个源再试一次
     if (!asset) {
       const other = best.source === 'gitee'
-        ? await fetchGithubRelease().catch(() => null)
-        : await fetchGiteeRelease().catch(() => null);
+        ? await updater.fetchGithubRelease().catch(() => null)
+        : await updater.fetchGiteeRelease().catch(() => null);
       asset = other?.version.join('.') === version ? updater.pickInstallerAsset(other.assets) : null;
       if (asset) logger.info('update', 'installer taken from the other source', { source: other.source });
     }

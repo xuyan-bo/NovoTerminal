@@ -136,9 +136,21 @@ export default {
   border-radius: var(--r-panel);
   padding: 12px;
 }
-/* 全局 .method-row 的首列是勾选框留下的 auto，这里名称列要吃满剩余宽度 */
 .method-row {
+  display: grid;
   grid-template-columns: 1fr auto auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-panel);
+  background: var(--bg-app);
+  margin-bottom: 8px;
+}
+
+.method-row.on {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 .method-id {
   min-width: 0;

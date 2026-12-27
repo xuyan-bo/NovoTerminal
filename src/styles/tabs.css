@@ -1,0 +1,267 @@
+/* main */
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.tabbar-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.tab-arrow {
+  flex: 0 0 auto;
+  width: 22px;
+  padding: 0;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--text-3);
+  font-size: calc(14px * var(--fs-scale));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tab-arrow:not(:disabled):hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.tab-arrow:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tab-arrow:disabled {
+  color: var(--text-3);
+  opacity: 0.35;
+  cursor: default;
+}
+
+.tab-toggle {
+  width: 32px;
+  font-size: calc(16px * var(--fs-scale));
+}
+
+.tabbar-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tabbar-wrap::-webkit-scrollbar {
+  display: none;
+}
+
+.tabbar {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  width: max-content;
+  min-width: 100%;
+}
+
+/* 底色和描边随页签状态变化，始终保留相同的外框尺寸。 */
+.tab {
+  position: relative;
+  flex: 0 0 auto;
+  user-select: none;
+  height: 28px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(12px * var(--fs-scale));
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
+}
+
+.tab-glyph {
+  opacity: 0.7;
+  line-height: 1;
+}
+
+/* 连接状态点：主窗口会话页签与 SFTP 面板页签共用，未连接保持灰色 */
+.conn-dot {
+  width: 7px;
+  height: 7px;
+  /* 方形指示灯：与资产树里的 .cdot 用同一个「灯」的形状语言 */
+  border-radius: 2px;
+  background: var(--text-3);
+  flex: 0 0 auto;
+}
+.conn-dot.ready {
+  background: var(--success);
+}
+.conn-dot.connecting {
+  background: var(--warning);
+}
+.conn-dot.error {
+  background: var(--danger);
+}
+/* 没在看的页签收到了新输出：点由绿转蓝，切回来即复位 */
+.conn-dot.ready.activity {
+  background: var(--accent);
+}
+
+.tab:hover {
+  background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.tab.active {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-hover));
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.tab.active .tab-glyph {
+  color: color-mix(in srgb, var(--accent) 65%, var(--text));
+  opacity: 1;
+}
+
+.tab[draggable='true'] {
+  cursor: grab;
+}
+
+.tab.dragging {
+  opacity: 0.5;
+  cursor: grabbing;
+}
+
+.tab.drop-before::before,
+.tab.drop-after::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.tab.drop-before::before {
+  left: 0;
+}
+
+.tab.drop-after::after {
+  right: 0;
+}
+
+/* Dragging a session tab outside the bar previews the window that will open at the drop point. */
+.tab-ghost-window {
+  position: fixed;
+  z-index: 3000;
+  width: 320px;
+  height: 190px;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px dashed var(--accent);
+  border-radius: var(--r-panel);
+  background: var(--accent-soft);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+
+.tab-ghost-window .ghost-bar {
+  flex: 0 0 auto;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: calc(12px * var(--fs-scale));
+  color: var(--text-2);
+  border-bottom: 1px dashed var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-ghost-window .ghost-body {
+  flex: 1;
+}
+
+/* Landing slot while a detached window is dragged back over the bar. */
+.tab.tab-dock-ghost {
+  width: 96px;
+  border-style: dashed;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  pointer-events: none;
+  cursor: default;
+}
+
+/* SFTP 页签沿用悬停显示关闭按钮。 */
+.tab .x {
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+
+.tab:hover .x,
+.tab.active .x {
+  opacity: 0.55;
+}
+
+.tabbar-row .tab .x {
+  opacity: 1;
+  color: var(--text-2);
+}
+
+.tab .x:hover {
+  background: var(--danger);
+  color: var(--on-solid);
+  opacity: 1;
+}
+
+.views {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.view {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.view.show {
+  display: flex;
+}
+
+/* SSH terminal: never auto-scroll the host view — xterm manages its own scroll */
+.view.ssh-view {
+  overflow: hidden !important;
+}
+.view.ssh-view.show {
+  overflow: hidden !important;
+}

@@ -37,7 +37,7 @@ function configError(field) {
 
 /**
  * 建连时的严格版本：类型不符直接抛 SSH_CONFIG，不回落到默认值再偷偷连上去。
- * electron/main.js 与 src/constants.js 各有一份宽松版本，只用于读设置/渲染表单（脏值静默回落），
+ * electron/session/advanced.js 与 src/constants.js 各有一份宽松版本，只用于读设置/渲染表单（脏值静默回落），
  * 三处的差异是故意的：宁可连不上并报配置错误，也不要用用户没设过的参数建连。
  */
 function resolveAdvanced(saved) {

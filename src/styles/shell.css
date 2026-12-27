@@ -1,0 +1,324 @@
+.app-root {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+}
+
+.app-root.is-sftp,
+.app-root.is-window {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* ---- 自绘标题栏 ----
+   整条是窗口拖拽区，所以内部任何可点元素都要 no-drag，否则 Windows/Linux 下点不动。
+   高度写死 36px：macOS 的主进程红绿灯定位（trafficLightPosition.y = 12 + 12px 按钮高）按它居中，
+   Windows/Linux 的三个按钮也按它撑满，改高度时两边要一起改。
+   底色跟侧栏一样用 --bg-panel：全局不透明度与背景图都会透过来，不会在顶上压一块死色。 */
+.titlebar {
+  --titlebar-inset: 12px;
+  --window-motion: 200ms var(--ease);
+  position: relative;
+  flex: 0 0 36px;
+  height: 36px;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  background: color-mix(in srgb, var(--bg-panel) 80%, var(--bg-elevated));
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-app-region: drag;
+}
+
+.titlebar-leading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  position: relative;
+  z-index: 1;
+  width: calc(var(--titlebar-inset) + 72px);
+  border-right: 1px solid transparent;
+  transition: width var(--window-motion), border-color var(--window-motion);
+}
+
+.titlebar-leading.is-aligned {
+  width: var(--asset-tree-width);
+  border-right-color: var(--border);
+}
+
+.titlebar.is-resizing-sidebar .titlebar-leading { transition: none; }
+.titlebar.is-darwin:not(.is-fullscreen) { --titlebar-inset: 84px; }
+.titlebar.is-secondary { padding-left: var(--titlebar-inset); }
+
+.titlebar-mode {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: none;
+  margin: 0 7px 0 var(--titlebar-inset);
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--bg-app);
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-mode::before {
+  content: '';
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: 29px;
+  z-index: -1;
+  border-radius: var(--r-ctl);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated));
+  transition: transform 220ms var(--ease);
+}
+
+.titlebar-mode.is-ai::before {
+  transform: translateX(29px);
+}
+
+.titlebar-mode button {
+  width: 29px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  border-radius: var(--r-ctl);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 14px;
+  cursor: pointer;
+  transition: color var(--dur-1) var(--ease);
+}
+
+.titlebar-mode button:is(:hover, [aria-pressed="true"]) { color: var(--text); }
+.titlebar-mode button[aria-pressed="true"] { color: color-mix(in srgb, var(--accent) 65%, var(--text)); }
+.titlebar-mode button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.titlebar.is-blurred .titlebar-mode { opacity: 0.72; }
+
+.titlebar-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+}
+
+/* 分屏后各区域页签条按内容区实测列位绝对定位在标题栏同一行：左边落在左格上方，右边落在右格上方 */
+.titlebar-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.titlebar-tabs .tabbar-row {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.titlebar-tabs :is(.tabbar-wrap, .tab-arrow, .ctx-menu) { -webkit-app-region: no-drag; }
+.titlebar-tabs .tabbar-wrap { flex: 0 1 auto; }
+.titlebar-tabs .tabbar {
+  height: 100%;
+  /* 将标题栏底部分隔线的 1px 也计入上下留白。 */
+  padding-top: 1px;
+}
+.tabbar-tail { flex: 1 0 56px; -webkit-app-region: drag; }
+.tabbar-row.is-docking .tabbar-tail { -webkit-app-region: no-drag; }
+.titlebar:has(.tabbar-row.is-docking) { -webkit-app-region: no-drag; }
+.titlebar-tabs:has(.is-titlebar):not([inert]) ~ .titlebar-drag { display: none; }
+
+.titlebar-tabs-enter-active,
+.titlebar-tabs-leave-active { transition: opacity var(--window-motion); }
+.titlebar-tabs-enter-active :is(.tab-arrow, .tabbar-wrap),
+.titlebar-tabs-leave-active :is(.tab-arrow, .tabbar-wrap) { transition: transform var(--window-motion); }
+.titlebar-tabs-enter-from,
+.titlebar-tabs-leave-to { opacity: 0; }
+.titlebar-tabs-enter-from :is(.tab-arrow, .tabbar-wrap),
+.titlebar-tabs-leave-to :is(.tab-arrow, .tabbar-wrap) { transform: translateX(-12px); }
+
+.titlebar-context {
+  position: absolute;
+  inset: 0 max(162px, 21%) 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.titlebar-drag {
+  flex: 1 0 56px;
+  -webkit-app-region: drag;
+}
+
+/* 窗口按钮组：贴齐右上角、无圆角；命中区 46px 宽、撑满栏内高度（整条 36px，含 1px 底边） */
+.titlebar-controls {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-btn {
+  width: 46px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-2);
+  font-size: calc(13px * var(--fs-scale));
+  -webkit-app-region: no-drag;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+
+.titlebar-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.titlebar-btn:active {
+  background: var(--border);
+}
+
+.titlebar-btn:focus {
+  outline: none;
+}
+
+.titlebar-btn:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* 关闭键用危险色打底：文字取当前主题的正文色，深色下是红底浅字、浅色下是红底深字，两套都够对比 */
+.titlebar-btn.is-close:hover {
+  background: var(--danger);
+  color: var(--text);
+}
+
+.titlebar-btn.is-close:active {
+  background: color-mix(in srgb, var(--danger) 84%, #000000);
+  color: var(--text);
+}
+
+.titlebar-icon {
+  pointer-events: none;
+  transition: transform var(--dur-1) var(--ease);
+}
+
+.titlebar-btn:active > .titlebar-icon,
+.titlebar-btn:active > .titlebar-size-icon { transform: scale(0.86); }
+.titlebar-size-icon { display: grid; transition: transform var(--dur-1) var(--ease); }
+.titlebar-size-icon > .titlebar-icon {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transform: scale(0.74);
+  transition: opacity var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+}
+.titlebar-size-icon > .titlebar-icon.is-current { opacity: 1; transform: scale(1); }
+
+/* gear — matches sidebar theme */
+.gear-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-ctl);
+  display: grid;
+  place-items: center;
+  background: var(--bg-elevated);
+  border: 1px solid transparent;
+  color: var(--text-2);
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
+  padding: 0;
+}
+.gear-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+.gear-btn:focus {
+  outline: none;
+}
+
+.body-row {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  position: relative;
+}
+
+.asset-tree-slot {
+  display: flex;
+  flex: none;
+  width: var(--asset-tree-width);
+  min-width: 0;
+  overflow: hidden;
+  transition: width 200ms var(--ease);
+}
+.asset-tree-slot > .sidebar { transition: transform 200ms var(--ease); }
+.asset-tree-slot.is-collapsed { width: 0; }
+.asset-tree-slot.is-collapsed > .sidebar { transform: translateX(-100%); }
+.asset-tree-slot.is-resizing { transition: none; }
+.sidebar-resizer { transition: opacity 200ms var(--ease); }
+.asset-tree-slot.is-collapsed + .sidebar-resizer {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mode-stage { position: relative; flex: 1; min-height: 0; }
+.mode-surface { position: absolute; inset: 0; }
+.mode-view-enter-active,
+.mode-view-leave-active { transition: opacity 180ms var(--ease), transform 220ms var(--ease); }
+.mode-view-enter-active { z-index: 1; }
+.mode-view-leave-active { pointer-events: none; }
+.mode-view-enter-from,
+.mode-view-leave-to { opacity: 0; transform: translateX(-10px); }
+.ai-workspace-view.mode-view-enter-from,
+.ai-workspace-view.mode-view-leave-to { transform: translateX(10px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-view-enter-active, .mode-view-leave-active,
+  .titlebar-tabs-enter-active, .titlebar-tabs-leave-active,
+  .titlebar-tabs-enter-active :is(.tab-arrow, .tabbar-wrap),
+  .titlebar-tabs-leave-active :is(.tab-arrow, .tabbar-wrap),
+  .asset-tree-slot, .asset-tree-slot > .sidebar, .sidebar-resizer, .titlebar-leading,
+  .titlebar-mode::before, .titlebar-btn, .titlebar-icon, .titlebar-size-icon,
+  .titlebar-size-icon > .titlebar-icon { transition: none; }
+}
+
+.workspace-resizer {
+  position: relative;
+  flex: none;
+  width: 8px;
+  margin: 0 -4px;
+  cursor: col-resize;
+  z-index: 20;
+  background: transparent;
+}
+
+.workspace-resizer::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--border) 85%, transparent);
+  transition: background var(--dur-1) var(--ease);
+}
+
+.workspace-resizer:hover::after,
+.sidebar-resizer.active::after,
+body.ws-col-resizing .ws-resizer::after {
+  background: var(--accent);
+}

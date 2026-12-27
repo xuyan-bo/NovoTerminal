@@ -1,0 +1,94 @@
+@keyframes ai-blink { 50% { opacity: 0; } }
+/* 折叠体：grid-template-rows 0fr→1fr 走高度过渡，内容高度未知也能平滑收放。
+   收起动画结束后才 visibility:hidden，动画期间仍可见，收起后内部按钮不进 Tab 键顺序。 */
+.fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows 0.22s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.18s ease,
+    visibility 0s linear 0.22s;
+}
+.fold.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition: grid-template-rows 0.22s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.22s ease,
+    visibility 0s linear 0s;
+}
+.fold-inner { min-height: 0; overflow: hidden; }
+.act { animation: ai-act-in 0.2s ease-out both; }
+@keyframes ai-act-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+.act-head {
+  display: flex; align-items: center; gap: 7px; width: 100%; height: 26px; padding: 0 4px; border-radius: var(--r-ctl);
+  border: none; background: none; color: var(--text-2); font-size: calc(12px * var(--fs-scale)); cursor: pointer; text-align: left;
+}
+.act-head:hover { color: var(--text); }
+.a-ico { font-size: calc(12px * var(--fs-scale)); color: var(--text-3); flex: none; }
+.act.is-live .a-ico { color: var(--accent); }
+.act.is-ok .a-ico { color: var(--success); }
+.act.is-think .a-ico { color: var(--think); }
+.act.is-ask .a-ico { color: var(--warning); }
+.act.is-deny .a-ico { color: var(--danger); }
+.a-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.a-title.mono { font-size: calc(11px * var(--fs-scale)); }
+.a-title .a-obj { font-size: calc(11px * var(--fs-scale)); margin-left: 8px; }
+.a-stat { margin-left: auto; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); white-space: nowrap; flex: none; }
+.a-caret { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); flex: none; }
+.act-detail { margin: 2px 0 4px 18px; font-size: calc(12px * var(--fs-scale)); line-height: 1.7; color: var(--text-2); }
+.think-text {
+  white-space: pre-wrap; word-break: break-word;
+  border-left: 2px solid var(--think); background: var(--think-soft);
+  border-radius: 0 var(--r-ctl) var(--r-ctl) 0; padding: 6px 9px; overflow-y: auto;
+}
+.cmd-line {
+  padding: 5px 9px; margin-bottom: 5px; background: var(--bg-elevated);
+  border: none; border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--fs-scale)); color: var(--text); white-space: pre-wrap; word-break: break-all;
+}
+/* 正在执行的那条命令：高光扫过它的标题，扫读时先被眼睛抓住。
+   标题用 background-clip:text 上色，渐变两端与基色同色且必须平铺——一旦背景滚出盒子，
+   就没有像素可裁，color:transparent 会让那段标题直接消失（no-repeat + 位移过大时会踩到）。
+   色标只用主题变量：Electron 的 Chromium 108 不支持 color-mix()，整条 background-image
+   会判为无效，标题随之在执行期间整段消失。 */
+.act.is-live .a-title.mono,
+.act.is-live .a-obj {
+  background-image: linear-gradient(100deg,
+    var(--text) 40%,
+    var(--accent) 50%,
+    var(--text) 60%);
+  background-repeat: repeat;
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ai-title-sheen 2s linear infinite;
+}
+@keyframes ai-title-sheen {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold,
+  .fold.is-open { transition: none; }
+  .act { animation: none; }
+  /* 动画一停 background-position 会钉在某一处，标题就一段蓝一段白，这里退回纯色 */
+  .act.is-live .a-title.mono,
+  .act.is-live .a-obj { background: none; color: var(--text); animation: none; }
+}
+.cmd-out {
+  padding: 6px 9px; background: var(--bg-panel);
+  border: none; border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--fs-scale)); color: var(--text-2); white-space: pre-wrap; overflow-y: auto;
+}
+.typing::after {
+  content: ''; display: inline-block; width: 5px; height: 11px; margin-left: 2px;
+  background: var(--think); vertical-align: -1px; animation: ai-blink 1s steps(1) infinite;
+}
+.step-note { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); line-height: 1.6; }
+.step-note.is-center { text-align: center; }

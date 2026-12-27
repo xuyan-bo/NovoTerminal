@@ -1,0 +1,111 @@
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
+import { t } from '@/src/i18n';
+import { PARENT_ROW, joinRemote, localPathOf, panelListingItems, parentLocal, parentRemote, sortItems } from '@/src/components/sftp/utils';
+
+export default {
+  async goLocal(p) {
+    // On Windows, '/' in the local panel means "all drives", not a filesystem root.
+    if (p === '/' && api.platform === 'win32') return this.loadDrives();
+    if (this._destroyed || this.localLoading) return;
+    this.localLoading = true;
+    try {
+      const r = unwrap(await api.sftpLocalList(p, true));
+      if (this._destroyed) return;
+      this.localComputer = false;
+      this.localPath = r.path;
+      this.localPathInput = r.path;
+      this.localHome = r.home || this.localHome || r.path;
+      this.localItems = panelListingItems(r, this.localSort);
+      this.localSel = [];
+      this.localAnchor = '';
+    } catch (e) {
+      if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
+    } finally {
+      this.localLoading = false;
+    }
+  },
+  async loadDrives() {
+    if (this._destroyed || this.localLoading) return;
+    this.localLoading = true;
+    try {
+      const drives = unwrap(await api.sftpDrives()) || [];
+      if (this._destroyed) return;
+      this.localComputer = true;
+      this.localPath = '/';
+      this.localPathInput = '/';
+      this.localItems = sortItems([PARENT_ROW, ...drives.map((d) => ({ ...d, name: `${t('sftp.disk')} (${String(d.name || '').slice(0, 1)}:)` }))], this.localSort);
+      this.localSel = [];
+      this.localAnchor = '';
+    } catch (e) {
+      if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
+    } finally {
+      this.localLoading = false;
+    }
+  },
+  /** fallback 只用于首个目录（来自 SSH 终端的 cwd）：进不去时静默回家目录，不弹错误。 */
+  async goRemote(s, p, fallback) {
+    const connId = s?.connId;
+    if (!s?.alive || !connId || s.remoteListConnId === connId) return;
+    const target = p || '/';
+    s.remoteListConnId = connId;
+    s.remoteLoading = true;
+    let failed = null;
+    try {
+      const r = unwrap(await api.sftpList(connId, target, true));
+      if (!s.alive || s.connId !== connId) return;
+      s.remotePath = r.path || target;
+      s.remotePathInput = s.remotePath;
+      s.directoryReady = true;
+      s.remoteItems = panelListingItems(r, s.remoteSort);
+      s.remoteSel = [];
+      s.remoteAnchor = '';
+    } catch (e) {
+      failed = e;
+    } finally {
+      if (s.remoteListConnId === connId) {
+        s.remoteListConnId = null;
+        s.remoteLoading = false;
+      }
+    }
+    if (!s.alive || s.connId !== connId) return;
+    if (!failed) return true;
+    if (fallback) return this.goRemote(s, fallback);
+    this.$message.error(connectionErrorMessage(failed));
+  },
+  localUp() {
+    if (this.localComputer) return;
+    // From a drive root (C:\) up once -> show all drives (This PC).
+    if (/^[A-Za-z]:[\\/]?$/.test(this.localPath)) return this.loadDrives();
+    this.goLocal(parentLocal(this.localPath) || this.localHome);
+  },
+  remoteUp(s) {
+    this.goRemote(s, parentRemote(s.remotePath));
+  },
+  onSortChange(side, key) {
+    const cur = side === 'local' ? this.localSort : this.remoteSort;
+    const next =
+      cur.key === key
+        ? { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: key === 'name' ? 'asc' : 'desc' };
+    if (side === 'local') {
+      this.localSort = next;
+      this.localItems = sortItems(this.localItems, next);
+    } else {
+      this.remoteSort = next;
+      this.remoteItems = sortItems(this.remoteItems, next);
+    }
+  },
+  onLocalDbl(f) {
+    if (f.isParent) return this.localUp();
+    if (f.isDrive) return this.goLocal(f.path);
+    if (f.isDir) return this.goLocal(localPathOf(this.localPath, f));
+    const s = this.needRemote();
+    if (s) this.uploadPaths(s, [localPathOf(this.localPath, f)], s.remotePath);
+  },
+  onRemoteDbl(s, f) {
+    if (f.isParent) return this.remoteUp(s);
+    const remotePath = joinRemote(s.remotePath, f.name, s.windowsPaths);
+    if (f.isDir) return this.goRemote(s, remotePath);
+    this.downloadPaths(s, [remotePath], this.localDropDir());
+  },
+};

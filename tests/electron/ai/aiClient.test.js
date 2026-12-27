@@ -4,8 +4,8 @@ import http from 'node:http';
 
 const require = createRequire(import.meta.url);
 const { streamChat, completeOnce, listModels, testConnection } = require('@/electron/ai/aiClient');
-const { AiContext } = require('@/electron/ai/aiContext');
-const { runAgentTurns } = require('@/electron/ai/aiRuntime');
+const { AiContext } = require('@/electron/ai/turn/aiContext');
+const { runAgentTurns } = require('@/electron/ai/turn/aiRuntime');
 
 let server;
 let port;

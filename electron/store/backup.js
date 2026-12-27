@@ -469,7 +469,7 @@ async function restoreIntoLibrary(store, entries, expectedDir, beforeAiRestore) 
   let settings;
   const settingsEntry = byName.get(SETTINGS_ENTRY);
   if (settingsEntry) {
-    const { cleanSettings } = require('@/electron/store/assetStore');
+    const { cleanSettings } = require('@/electron/store/settings');
     let incoming;
     try {
       incoming = JSON.parse(settingsEntry.data.toString('utf8'));

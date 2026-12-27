@@ -1,0 +1,357 @@
+/* 下拉/气泡等浮层同样用不透明底色；弹窗本身在 .el-dialog 规则里已经处理。
+   浮出的菜单按「面板」档走 8px 圆角，只有弹窗才是 12px。
+   底色/描边/投影只画在 popper 外层：内层再画一遍时，内层投影会从两层圆角之间的
+   缝隙里透出来，表现为菜单底部两个角各挂一块灰影。 */
+.el-popover.el-popper,
+.el-popper.is-light {
+  background-color: var(--bg-elevated-solid, var(--bg-elevated)) !important;
+  border: 1px solid var(--border);
+  border-radius: var(--r-dialog);
+  box-shadow: var(--shadow-2);
+}
+
+/* 内层容器只负责排布，底色/描边/投影全部交给外层 popper。
+   悬停/选中的整行底色会铺满菜单宽度，必须按外层圆角裁一刀（圆角减掉 popper 的 1px 描边，
+   让内圈弧线和外圈对齐），否则第一/最后一项的底色会从菜单圆角处冒出去。 */
+.el-select-dropdown,
+.el-dropdown-menu,
+.el-picker-panel {
+  background-color: transparent !important;
+  border: none;
+  box-shadow: none;
+  border-radius: calc(var(--r-dialog) - 1px);
+  overflow: hidden;
+}
+
+/* 箭头默认取跟随全局透明度的 --bg-elevated，调过透明度后箭头会比浮层本体深一截 */
+.el-popper.is-light > .el-popper__arrow::before {
+  background: var(--bg-elevated-solid, var(--bg-elevated)) !important;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* Element dark-ish overrides */
+.el-button--primary {
+  --el-button-bg-color: var(--accent);
+  --el-button-border-color: var(--accent);
+  --el-button-hover-bg-color: color-mix(in srgb, var(--accent) 86%, var(--text));
+  --el-button-hover-border-color: color-mix(in srgb, var(--accent) 86%, var(--text));
+  --el-button-active-bg-color: color-mix(in srgb, var(--accent) 78%, #000000);
+  --el-button-active-border-color: color-mix(in srgb, var(--accent) 78%, #000000);
+}
+
+/* Keep scroll inside the dialog — overlay-dialog must not scroll the whole window */
+.el-overlay-dialog {
+  overflow: hidden !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.el-dialog {
+  /* 不透明底色：否则全局不透明度会把弹窗一起调透 */
+  background: var(--bg-elevated-solid) !important;
+  border: 1px solid var(--border);
+  border-radius: var(--r-dialog);
+  box-shadow: var(--shadow-3);
+  margin: 0 !important;
+  max-height: calc(100vh - 40px);
+  max-width: calc(100vw - 40px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.el-dialog__header,
+.el-dialog__footer {
+  flex: 0 0 auto;
+}
+
+.el-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 弹窗正文统一留 20px，与面板内边距刻度一致 */
+  padding: 20px;
+}
+
+.el-dialog__body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.el-dialog__body::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+.el-dialog__body::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
+}
+
+.el-dialog__body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Element 的表格 gutter 与 el-scrollbar 的负边距，都是运行时拿一个 body 下的临时 div 实测滚动条宽度，
+   所以细滚动条必须写成不带类名的全局规则：测量 div 一起命中，量出来即 6px，表头空列与滚动条同宽。
+   逐容器限定（如 .log-table）时 Element 仍按原生 17px 预留 gutter，空列就会宽出一截。 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ===== el-table（日志弹窗与 SFTP 传输队列共用）=====
+   Element Plus 已把表格底色与边框改成 --el-table-* 变量（由上面的 --el-* 映射接管），
+   这里的覆盖只为保留项目自己的斑马纹与悬停色；选择器须与官方规则同权重且排在其后。 */
+.el-table,
+.el-table tr,
+.el-table th.el-table__cell,
+.el-table td.el-table__cell {
+  background-color: var(--bg-panel);
+}
+
+.el-table {
+  color: var(--text-2);
+}
+
+.el-table thead {
+  color: var(--text-3);
+}
+
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background-color: var(--bg-elevated);
+}
+
+/* hover-row 是 Element 用 JS 补的类，斑马行的那条权重更高，只能靠 !important 一并压住 */
+.el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell,
+.el-table__body tr.hover-row > td.el-table__cell {
+  background-color: var(--bg-hover) !important;
+}
+
+.el-table th.el-table__cell,
+.el-table th.el-table__cell.is-leaf,
+.el-table td.el-table__cell,
+.el-table--border th.el-table__cell.gutter:last-of-type {
+  border-color: var(--border);
+}
+
+.el-table--border,
+.el-table--group {
+  border-color: var(--border);
+}
+
+/* 外框线是四条伪元素画的，不吃 border-color；2.14 分别挂在 --border 与 __inner-wrapper 上 */
+.el-table--border::after,
+.el-table--border::before,
+.el-table--border .el-table__inner-wrapper::after,
+.el-table__inner-wrapper::before {
+  background-color: var(--border);
+}
+
+.el-table__expand-icon {
+  color: var(--text-3);
+}
+
+/* ===== el-pagination（运行日志弹窗的分页条）=====
+   页码 li 与左右翻页按钮的底色写死 #FFF、数字写死 #303133：深色下是一条白带，
+   而只把白带去掉又会让数字看不见，所以底色与文字必须同一条规则里一起收。
+   激活/悬停的 #409EFF 与 --accent 同值，不动。 */
+.el-pagination,
+.el-pagination .btn-next,
+.el-pagination .btn-prev,
+.el-pager li.btn-quicknext,
+.el-pager li.btn-quickprev {
+  color: var(--text);
+}
+
+.el-pagination .btn-next,
+.el-pagination .btn-prev,
+.el-pager li {
+  background-color: transparent;
+}
+
+.el-pagination__total,
+.el-pagination__sizes,
+.el-pagination__jump {
+  color: var(--text-2);
+}
+
+/* disabled 的 #C0C4CC 在暗底上反而比正文更亮，换成 --text-3 才读得出「不可点」；
+   2.14 的禁用态是 :disabled 与 .is-disabled，不再是 .disabled */
+.el-pagination button:disabled,
+.el-pagination button.is-disabled,
+.el-pagination .el-pager li:disabled,
+.el-pagination .el-pager li.is-disabled {
+  color: var(--text-3);
+  background-color: transparent;
+}
+
+/* Element 的加载遮罩默认底色是不透明的浅色（rgba(255,255,255,.9)），淡入时整块列表被刷白、
+   框线对比减半（实测淡入峰值 0.74）。日志表翻页、凭证表「查看/编辑」的认证等待、AI 历史列表共用这条。 */
+.el-loading-mask {
+  background-color: transparent;
+}
+
+.el-dialog__title,
+.el-dialog__body {
+  color: var(--text);
+}
+
+/* 没走 #header 插槽的弹窗（如 SFTP 命名框）与 .dlg-head 保持同一标题刻度 */
+.el-dialog__title {
+  font-size: calc(16px * var(--fs-scale));
+  font-weight: 600;
+  line-height: 22px;
+}
+
+/* 弹框标题：图标取「打开它的入口按钮」那一个，上色与 AI/监控面板头部同为 --accent。
+   #header 插槽会整颗替换掉 .el-dialog__title，所以标题样式统一挂在 .dlg-head 上。 */
+.dlg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 32px;
+  font-size: calc(16px * var(--fs-scale));
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--text);
+}
+
+.dlg-icon {
+  color: var(--accent);
+  font-size: calc(16px * var(--fs-scale));
+}
+
+/* 弹窗骨架：头 52px、脚 56px，中间正文滚动；三者之间用发丝线分隔 */
+.el-dialog__header {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding: 0 20px;
+  margin-right: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.el-dialog__headerbtn {
+  top: 0;
+  right: 0;
+  width: 52px;
+  height: 52px;
+}
+
+.el-dialog__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 56px;
+  padding: 0 20px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.el-dialog__footer .el-button + .el-button {
+  margin-left: 8px;
+}
+
+.el-form-item__label {
+  color: var(--text-2) !important;
+}
+
+/* label 在 Element Plus 是 inline-flex + align-items:flex-start，#label 插槽里的提示图标会贴顶；
+   flex 容器会吞掉模板里的空白，图标所以要自己留一点间距 */
+.el-form-item__label .el-tooltip__trigger {
+  align-self: center;
+  margin-left: 4px;
+}
+
+.el-form-item.is-required:not(.is-no-asterisk).asterisk-left > .el-form-item__label::before {
+  content: '*';
+  color: var(--danger);
+  font-family: inherit;
+  margin-right: 4px;
+  font-weight: 600;
+}
+
+.el-form-item__error {
+  color: var(--danger) !important;
+}
+
+/* 边框由 .el-input__wrapper 的 box-shadow 绘制、底色由 --el-* 映射接管，错误态官方已覆盖
+   wrapper / textarea / select；裸 input 上只保留输入值的颜色 */
+.el-input__inner,
+.el-textarea__inner {
+  color: var(--text) !important;
+}
+
+/* append/prepend 的边框同样是 box-shadow，这里只跟随主题改底色与文字 */
+.el-input-group__append,
+.el-input-group__prepend {
+  background: var(--bg-elevated);
+  color: var(--text-2);
+}
+
+/* 进行中的旋转图标（身份验证、保存）：<svg-icon> 把 icons/spinner.svg 遮成 currentColor，这里只负责转 */
+.spin-icon {
+  animation: spin-icon 0.8s linear infinite;
+}
+
+@keyframes spin-icon {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.el-tree {
+  background: transparent;
+  color: var(--text);
+}
+
+.el-tree-node__content:hover {
+  background: var(--bg-hover);
+}
+
+.el-tabs__item {
+  color: var(--text-2);
+}
+
+.el-tabs__item.is-active {
+  color: var(--accent);
+}
+
+.el-menu {
+  background: var(--bg-panel);
+}
+
+.el-tabs__nav-wrap::after {
+  background-color: var(--border);
+}
+
+.el-message-box {
+  /* 与弹窗同一套浮层底色/圆角/阴影；这里原来用的是跟随透明度那档，和弹窗不一致 */
+  background: var(--bg-elevated-solid) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--r-dialog) !important;
+  box-shadow: var(--shadow-3) !important;
+}
+
+.el-message-box__title {
+  color: var(--text);
+}
+
+.el-message-box__content {
+  color: var(--text-2);
+}

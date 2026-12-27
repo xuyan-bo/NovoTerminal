@@ -294,6 +294,8 @@ export default {
   display: flex;
   align-items: baseline;
   gap: 8px;
+  margin-bottom: 12px;
+  flex: 0 0 auto;
 }
 
 .stat-big .num {
@@ -302,11 +304,13 @@ export default {
   color: var(--text);
   font-family: var(--font-mono);
   line-height: 1.1;
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-big .unit {
   font-size: calc(12px * var(--fs-scale));
   color: var(--text-3);
+  padding-bottom: 4px;
 }
 
 .stat-chips {
@@ -314,6 +318,8 @@ export default {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 10px;
+  flex: 0 0 auto;
+  margin-bottom: 10px;
 }
 
 .stat-chips-measure {
@@ -322,6 +328,7 @@ export default {
   pointer-events: none;
   height: 0;
   overflow: hidden;
+  margin-bottom: 0;
 }
 
 .chip {
@@ -337,9 +344,11 @@ export default {
   white-space: nowrap;
 }
 
+.chip-more-row b,
 .chip b {
   color: var(--text);
   font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
 }
 
 .chip-more {
@@ -352,6 +361,8 @@ export default {
   gap: 6px;
   font-size: calc(11px * var(--fs-scale));
   padding: 2px 0;
+  color: var(--text-2);
+  white-space: nowrap;
 }
 
 .type-dot {
@@ -382,10 +393,15 @@ export default {
   align-items: center;
   justify-content: center;
   margin-top: 6px;
+  width: 100%;
+  overflow: hidden;
+  padding: 4px 0 2px;
 }
 
 .os-pie-chart {
   width: 168px;
   height: 168px;
+  max-width: 100%;
+  flex: 0 0 auto;
 }
 </style>

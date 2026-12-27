@@ -11,26 +11,29 @@
 
 const crypto = require('crypto');
 const path = require('path');
+const { aiError, archiveToolMessages, attachmentMeta, userContent } = require('@/electron/ai/turn/messages');
+const { resolveTargets } = require('@/electron/ai/turn/targets');
+const { requestRound } = require('@/electron/ai/turn/requestRound');
+const { runExplore } = require('@/electron/ai/turn/explore');
+const { exportMarkdown } = require('@/electron/ai/sessions/aiExport');
+const { accumulateLive } = require('@/electron/ai/sessions/aiLiveState');
 const { streamChat, completeOnce } = require('@/electron/ai/aiClient');
-const { runAgentTurns } = require('@/electron/ai/aiRuntime');
-const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('@/electron/ai/aiAttachments');
+const { runAgentTurns } = require('@/electron/ai/turn/aiRuntime');
+const { readMany: readAttachments, attachmentIds, draftAttachments, retainDraftAttachment } = require('@/electron/ai/sessions/aiAttachments');
 const { normalize, resolveModel, PERMISSIONS } = require('@/electron/ai/aiSettings');
-const { createTools, cancelSessionJobs, commandBrief } = require('@/electron/ai/aiTools');
+const { createTools, cancelSessionJobs, commandBrief } = require('@/electron/ai/tools/aiTools');
 const { redactToolOutput } = require('@/electron/logs/logStore');
-const { normalizeWorkflow, normalizeJob } = require('@/electron/ai/aiOps');
+const { normalizeWorkflow, normalizeJob } = require('@/electron/ai/tools/aiOps');
 const { channelDegraded } = require('@/electron/ssh/exec');
 const { discover: discoverSkills, load: loadSkill } = require('@/electron/ai/aiSkills');
-const { appendRules } = require('@/electron/ai/aiPermission');
-const { normalizeTargetAssets } = require('@/electron/ai/sessionStore');
-const { AiContext } = require('@/electron/ai/aiContext');
+const { appendRules } = require('@/electron/ai/tools/aiPermission');
+const { AiContext } = require('@/electron/ai/turn/aiContext');
 
 const SCREEN_TIMEOUT_MS = 3000;
 const TITLE_CHARS = 40;
 const USER_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 /** 会话内部接续的私有标记：Symbol 键无法经 IPC 传入，外部请求伪造不出这个放行位。 */
 const INTERNAL_TURN = Symbol('internal-turn');
-/** 思考增量攒够这个长度才开播，避免把网关的收尾噪声显示成一次思考。 */
-const MIN_REASON_CHARS = 12;
 /**
  * 单次输出上限按模型窗口推：窗口的 1/8，夹在 [1024, 8192]。
  * 窗口大不代表能吐得多——输出上限在真实模型上是独立的一条线（128k 窗口的 GLM-4 只给 4k，
@@ -63,255 +66,16 @@ const INPUT_OVERFLOW = /\b(input|prompt)[\s\S]{0,40}(length|tokens?|too long|too
 /** 网关最常见的那句 "maximum context length is 8192 tokens, you requested 9000 tokens" 既没说 input 也没说 prompt。 */
 const CONTEXT_TOTAL_OVERFLOW = /maximum context length[\s\S]{0,80}you requested|context (?:length|window)[\s\S]{0,40}exceed/i;
 
-function aiError(code, message) {
-  return Object.assign(new Error(message), { code });
-}
-
-/**
- * 工具这一步的真实结果：被拒、被停止、失败与成功必须区分开，
- * 否则一条报错的命令在折叠头上也显示「已完成」。
- */
-function stepState(outcome, exitCode) {
-  if (outcome.unknown) return 'unknown';
-  // 审批在等待中被停止或会话结束：命令没跑，但不是用户点了拒绝，状态要和审批卡片讲同一个故事
-  if (outcome.canceled || (outcome.denied && outcome.denied !== 'deny')) return 'stopped';
-  if (outcome.denied) return 'denied';
-  if (outcome.channel === 'error' || outcome.failed || (exitCode != null && exitCode !== 0)) return 'failed';
-  if (outcome.background) return 'background';
-  return 'done';
-}
-
-const FILE_WRITE_TOOLS = new Set(['write_file', 'edit_file']);
-
 function outputCapKey(model) {
   return JSON.stringify([model.serviceId, model.apiType, model.baseUrl, model.model, model.outputTokens]);
 }
 
-function contextToolCall(call) {
-  const args = { ...call.args };
-  if (call.name === 'run_workflow') delete args.steps;
-  for (const key of Object.keys(args)) {
-    if (typeof args[key] === 'string' && !FILE_WRITE_TOOLS.has(call.name)) args[key] = redactToolOutput(args[key]);
-  }
-  return { id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(args) } };
-}
-
-function archiveToolMessages(messages) {
-  const archived = [];
-  for (let i = 0; i < messages.length; i += 1) {
-    const message = messages[i];
-    const writes = message.tool_calls?.filter((call) => FILE_WRITE_TOOLS.has(call.function.name));
-    if (!writes?.length) {
-      archived.push(message);
-      continue;
-    }
-    // 保留操作结果，避免把脱敏占位符当作曾经成功写入的参数展示给模型。
-    const names = new Map(writes.map((call) => [call.id, call.function.name]));
-    const toolCalls = message.tool_calls.filter((call) => !names.has(call.id));
-    const text = [message.content];
-    const replies = [];
-    while (messages[i + 1]?.role === 'tool') {
-      const reply = messages[++i];
-      const name = names.get(reply.tool_call_id);
-      if (name) text.push(name + ' 历史结果：' + redactToolOutput(reply.content));
-      else replies.push(reply);
-    }
-    const content = text.filter(Boolean).join('\n');
-    if (toolCalls.length) archived.push({ ...message, content: content || null, tool_calls: toolCalls }, ...replies);
-    else if (content) archived.push({ role: 'assistant', content });
-  }
-  return archived;
-}
-
-const PARALLEL_READ_TOOLS = new Set(['read_file', 'grep', 'list_assets', 'list_dir', 'read_local_file', 'read_terminal_screen', 'web_search',
-  'verify', 'run_checks', 'job_list', 'job_status', 'query_evidence']);
-const TRANSFER_DESTINATIONS = { upload_file: 'remote_path', download_file: 'local_path', copy_between_hosts: 'target_path' };
-const LOCAL_FILE_WRITE_REJECTIONS = new Set(['AI_ARGS', 'AI_TOOL_ARGUMENTS', 'AI_FILE_VERSION',
-  'AI_FILE_MATCH', 'AI_FILE_MISSING', 'AI_FILE_REDACTED']);
-
-function distinctDestinations(calls, field) {
-  const paths = calls.map((call) => String(call.args?.[field] ?? '').trim().replace(/\\/g, '/').replace(/\/$/, '').toLowerCase());
-  return paths.every((file, index) => file && !/(?:^|\/)\.{1,2}(?:\/|$)|\/\//.test(file)
-    && !paths.slice(0, index).some((other) => other === file || other.startsWith(file + '/') || file.startsWith(other + '/')));
-}
-
-function canRunTogether(calls) {
-  if (calls.every((call) => PARALLEL_READ_TOOLS.has(call.name))) return true;
-  const name = calls[0]?.name;
-  const field = Object.hasOwn(TRANSFER_DESTINATIONS, name) ? TRANSFER_DESTINATIONS[name] : '';
-  if (!field || !calls.every((call) => call.name === name && call.args?.recursive !== true)) return false;
-  return distinctDestinations(calls, field);
-}
-
-/**
- * 传输类工具的卡片标题：直接写成「源 → 目标」，
- * 用户不用展开就知道在搬什么、落到哪台机器——这是它和 run_command 最需要区分的地方。
- */
-function xferLabel(call) {
-  const a = call.args || {};
-  const clip400 = (s) => String(s).trim().slice(0, 400);
-  const joinArrow = (parts) => parts
-    .filter((x) => typeof x === 'string' && x.trim())
-    .map(clip400)
-    .join(' → ');
-  if (call.name === 'list_dir') {
-    return typeof a.path === 'string' ? clip400(a.path) : '';
-  }
-  if (call.name === 'upload_file') {
-    return joinArrow([a.local_path, a.remote_path]);
-  }
-  if (call.name === 'download_file') {
-    return joinArrow([a.remote_path, a.local_path || '(默认下载目录)']);
-  }
-  if (call.name === 'fetch_url') {
-    return joinArrow([a.url, a.filename || '']);
-  }
-  if (call.name === 'copy_between_hosts') {
-    return joinArrow([
-      [a.source_host, a.source_path].filter((x) => typeof x === 'string' && x).join(':'),
-      [a.target_host, a.target_path].filter((x) => typeof x === 'string' && x).join(':'),
-    ]);
-  }
-  return '';
-}
-
-/**
- * 子代理每一步的可读摘要：卡片上要能看出它正在跑什么，
- * 只给工具名的话，用户只能看到一个「grep」在闪，等于没有交代。
- */
-function stepLabel(call) {
-  const a = call.args || {};
-  const brief = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, 80);
-  if (call.name === 'run_command') return brief(a.command);
-  if (call.name === 'grep') return brief([a.pattern, a.path].filter(Boolean).join('  '));
-  if (call.name === 'read_file') return brief(a.file_path || a.path);
-  if (call.name === 'list_dir') return brief(a.path);
-  return '';
-}
 
 /** 没改名时用首条用户提问当会话名；只有附件时退到文件名。 */
 function autoTitle(record) {
   const first = record.find((m) => m.role === 'user') || {};
   const text = first.text || (first.attachments || []).map((a) => a.name).join(' ');
   return String(text).replace(/\s+/g, ' ').trim().slice(0, TITLE_CHARS);
-}
-
-/** 记录消息转 Markdown 段落；命令与输出收进代码围栏，保持可读可粘贴。 */
-function exportMarkdown(rec, en) {
-  const L = (zh, en2) => (en ? en2 : zh);
-  const fmt = (ts) => {
-    const d = new Date(ts);
-    const p = (n) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-  };
-  const stateText = {
-    done: L('完成', 'done'), denied: L('被拒绝', 'denied'), failed: L('失败', 'failed'),
-    background: L('已转后台', 'in background'), unknown: L('结果未知', 'outcome unknown'),
-    stopped: L('已停止', 'stopped'), canceled: L('已取消', 'canceled'), ended: L('未执行', 'not run'),
-    allow: L('允许', 'allowed'), deny: L('拒绝', 'denied'),
-  };
-  const lines = [
-    '# ' + (rec.title || L('未命名会话', 'Untitled session')),
-    '',
-    L('- 资产：', '- Asset: ') + (rec.assetName || rec.host || '-') + ' · `' + (rec.host || '-') + (rec.port ? ':' + rec.port : '') + ' · ' + String(rec.protocol || '').toUpperCase() + '`',
-    L('- 创建：', '- Created: ') + fmt(rec.createdAt) + L('　更新：', ' · Updated: ') + fmt(rec.updatedAt),
-    '',
-    '---',
-    '',
-  ];
-  const fence = (text) => '```\n' + redactToolOutput(text).replace(/```/g, '``\u200b`') + '\n```';
-  for (const m of rec.messages || []) {
-    if (m.role === 'user') {
-      lines.push('## ' + (m.steer ? L('💬 插话', '💬 Steer') : L('🧑 提问', '🧑 User')));
-      lines.push('');
-      lines.push(m.text || '');
-      const atts = (m.attachments || []).map((a) => a.name).filter(Boolean);
-      if (atts.length) lines.push('', L('> 附件：', '> Attachments: ') + atts.join('、'));
-      lines.push('');
-    } else if (m.role === 'think') {
-      lines.push('> 💭 ' + L('思考', 'Thinking'), '', '> ' + String(m.text || '').replace(/\n/g, '\n> '), '');
-    } else if (m.role === 'ai') {
-      lines.push('## ' + L('🤖 回答', '🤖 Assistant'), '', m.text || '', '');
-    } else if (m.role === 'step') {
-      lines.push('### ⚙️ ' + (m.name || 'run_command') + (m.hosts && m.hosts.length
-        ? ' → ' + m.hosts.map((h) => h.assetName || h.host).join('、') : ''));
-      lines.push('');
-      if (m.command) lines.push(fence('$ ' + m.command), '');
-      const bits = [stateText[m.state] || m.state];
-      if (Number.isInteger(m.exitCode)) bits.push('exit=' + m.exitCode);
-      if (Number.isFinite(m.ms)) bits.push(Math.round(m.ms) + 'ms');
-      lines.push('**' + bits.join(' · ') + '**', '');
-      if (m.output) lines.push(fence(m.output), '');
-    } else if (m.role === 'approval') {
-      lines.push('### ✅ ' + L('审批', 'Approval') + '：' + (m.name || 'run_command')
-        + ' — ' + (stateText[m.decision] || m.decision), '');
-      if (m.command) lines.push(fence('$ ' + m.command), '');
-    } else if (m.role === 'choice') {
-      lines.push('### ❓ ' + L('反问', 'Question'), '', m.question || '', '');
-      for (const o of m.options || []) lines.push('- ' + (o === m.choice ? '**' + o + '** ✓' : o));
-      lines.push('');
-    } else if (m.role === 'compress') {
-      lines.push('> 🗜️ ' + L(`上下文压缩：${m.moved || 0} 条消息（${m.from || 0} → ${m.to || 0}）`, `Context compressed: ${m.moved || 0} messages (${m.from || 0} → ${m.to || 0})`), '');
-    } else if (m.role === 'todo') {
-      const todos = Array.isArray(m.todos) ? m.todos : [];
-      lines.push('### 📋 ' + L('任务计划', 'Plan'), '');
-      for (const t of todos) {
-        lines.push('- [' + (t.status === 'completed' ? 'x' : ' ') + '] ' + String(t.content || ''));
-      }
-      lines.push('');
-    } else if (m.role === 'agent') {
-      const state = m.state === 'canceled' || m.state === 'failed' ? m.state : 'done';
-      lines.push('### 🤖 ' + L('子代理', 'Subagent') + ' · ' + (stateText[state] || state)
-        + (m.task ? '：' + String(m.task) : ''), '');
-      for (const e of Array.isArray(m.entries) ? m.entries : []) {
-        if (e.k === 'think') lines.push('> 💭 ' + String(e.text || '').replace(/\n/g, '\n> '), '');
-        else if (e.k === 'say') lines.push(String(e.text || ''), '');
-        else if (e.k === 'step') {
-          lines.push('**⚙️ ' + (e.label || e.tool || 'tool') + '**'
-            + (Number.isFinite(e.elapsed) ? ' · ' + Math.round(e.elapsed) + 'ms' : '')
-            + (e.failed || e.state === 'failed' ? ' · ' + L('失败', 'failed') : ''), '');
-          if (e.out) lines.push(fence(e.out), '');
-        }
-      }
-      if (m.summary) lines.push('**' + L('结论', 'Conclusion') + '：**', '', String(m.summary), '');
-    } else if (m.role === 'turn') {
-      const bits = [];
-      if (Number.isFinite(m.ms)) bits.push(Math.round(m.ms) + 'ms');
-      if (m.promptTokens) bits.push('in ' + m.promptTokens + ' tok');
-      if (m.completionTokens) bits.push('out ' + m.completionTokens + ' tok');
-      if (m.model) bits.push(m.model);
-      if (bits.length) lines.push('---', '', '*' + bits.join(' · ') + '*', '');
-    }
-  }
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
-}
-
-/** 展示记录只留附件元信息，图片 data URL 与文本内容都随临时文件一起清理。 */
-function attachmentMeta(att) {
-  return { id: att.id, name: att.name, kind: att.kind, mime: att.mime, size: att.size, fileUrl: att.fileUrl || '', preview: att.preview || '' };
-}
-
-/**
- * 图片走多模态 part，文本按文件名标段注入；没有附件时仍保持纯字符串 content。
- * envText 是本轮易变环境块（屏幕快照等）：挂在用户消息末尾而不是 system，
- * system 前缀因此可以跨轮保持字节一致，长会话才能持续命中供应商的前缀缓存。
- */
-function userContent(text, attachments, supportImages, envText) {
-  const env = typeof envText === 'string' ? envText.trim() : '';
-  if (!attachments.length) {
-    if (!env) return text;
-    return (text ? text + '\n\n' : '') + env;
-  }
-  const parts = [];
-  if (text) parts.push({ type: 'text', text });
-  for (const a of attachments) {
-    // 面板已按模型门控上传；这里兜住「传图后才切到不支持图片的模型」这种队列竞态
-    if (a.kind === 'image' && supportImages === false) continue;
-    if (a.kind === 'image') parts.push({ type: 'image_url', image_url: { url: a.data } });
-    else parts.push({ type: 'text', text: '--- attachment: ' + a.name + ' ---\n' + a.data });
-  }
-  if (env) parts.push({ type: 'text', text: env });
-  return parts;
 }
 
 class AiManager {
@@ -538,126 +302,8 @@ class AiManager {
   /** 节点类事件都带当前回合 id 与会话身份（convKey），渲染端据此把事件路由到正确的会话视图。 */
   emitTurn(conv, payload) {
     if (!this.isCurrentLibrary(conv) || this.conversations.get(this._convSlot(conv.sessionId, conv.convKey)) !== conv) return;
-    this._accumulateLive(conv, payload);
+    accumulateLive(conv, payload);
     this.emit(conv.sessionId, { turnId: conv.turnId || '', convKey: conv.convKey || '', eventSeq: ++this.eventSeq, ...payload });
-  }
-
-  /**
-   * 把进行中轮次的可上屏节点累积到 conv.liveNodes，供切回会话时还原最新进展。
-   * 结构对齐渲染端 onEvent 产生的节点，切回后直接渲染，不重播打字机、不误判为「处理中」。
-   * 只在内存维护；落盘仍由 record 负责，回合收尾时清空。
-   */
-  _accumulateLive(conv, p) {
-    if (!Array.isArray(conv.liveNodes)) conv.liveNodes = [];
-    const nodes = conv.liveNodes;
-    const textOf = (s) => typeof s === 'string' ? s : '';
-    if (p.type === 'think' && p.state === 'delta') {
-      let n = nodes.filter((x) => x.nk === 'think').pop();
-      if (!n) { n = { nk: 'think', text: '', running: true }; nodes.push(n); }
-      n.text += textOf(p.text);
-    } else if (p.type === 'delta') {
-      let n = nodes.filter((x) => x.nk === 'say').pop();
-      if (!n || n.closed) { n = { nk: 'say', text: '', closed: false }; nodes.push(n); }
-      n.text += textOf(p.text);
-    } else if (p.type === 'todo') {
-      const say = nodes.filter((x) => x.nk === 'say').pop();
-      if (say) say.closed = true;
-    } else if (p.type === 'agent') {
-      const say = nodes.filter((x) => x.nk === 'say').pop();
-      if (say) say.closed = true;
-      // 按 agentId 归并：并行派出的多个子代理各自一张卡，不能互相覆盖
-      let n = p.agentId
-        ? nodes.filter((x) => x.nk === 'agent' && x.agentId === p.agentId).pop()
-        : nodes.filter((x) => x.nk === 'agent' && x.state === 'running').pop();
-      if (!n) {
-        n = {
-          nk: 'agent', agentId: p.agentId || '', task: textOf(p.task), steps: 0, entries: [],
-          state: 'running', summary: '', ms: null,
-        };
-        nodes.push(n);
-      }
-      if (p.task) n.task = textOf(p.task);
-      if (Number.isFinite(p.steps)) n.steps = p.steps;
-      // 思考/正文按增量拼进同一条，遇到下一步或换类型就另起一段
-      if (p.state === 'think' || p.state === 'say') {
-        const last = n.entries[n.entries.length - 1];
-        if (last && last.k === p.state && !last.closed) {
-          last.text = (String(last.text || '') + textOf(p.text)).slice(-8000);
-        } else {
-          for (const e of n.entries) {
-            if (e.k === 'think' && e.running) {
-              e.running = false;
-              e.ms = e.startedAt ? Date.now() - e.startedAt : 0;
-              e.open = false;
-            }
-          }
-          const entry = { k: p.state, text: textOf(p.text).slice(-8000), closed: false };
-          if (p.state === 'think') Object.assign(entry, { running: true, startedAt: Date.now(), ms: null, open: true });
-          n.entries.push(entry);
-          if (n.entries.length > 300) n.entries.shift();
-        }
-      } else if (p.state === 'step') {
-        for (const e of n.entries) {
-          if (e.k === 'think' && e.running) {
-            e.running = false;
-            e.ms = e.startedAt ? Date.now() - e.startedAt : 0;
-            e.open = false;
-          }
-        }
-        const last = n.entries[n.entries.length - 1];
-        if (last) last.closed = true;
-        n.entries.push({ k: 'step', tool: textOf(p.tool), label: textOf(p.label), out: '', failed: false, state: 'running', open: false });
-        if (n.entries.length > 300) n.entries.shift();
-      } else if (p.state === 'stepOut') {
-        // 输出跟在同一步后面：运行中先出命令行，跑完再把结果、耗时与状态贴上去
-        const last = n.entries[n.entries.length - 1];
-        if (last && last.k === 'step') {
-          last.out = textOf(p.out);
-          last.failed = !!p.failed;
-          last.elapsed = p.elapsed;
-          last.exitCode = Number.isInteger(p.exitCode) ? p.exitCode : null;
-          last.state = p.done === 'failed' ? 'failed' : 'done';
-          // 一步跑完就收起，快照里也是这样，切回会话看到的和实时一致
-          last.open = false;
-        }
-      } else if (p.state === 'done') {
-        for (const e of n.entries) {
-          if (e.k === 'think' && e.running) {
-            e.running = false;
-            e.ms = e.startedAt ? Date.now() - e.startedAt : 0;
-            e.open = false;
-          }
-        }
-        if (p.dropTailSay) {
-          const last = n.entries[n.entries.length - 1];
-          if (last && last.k === 'say') n.entries.pop();
-        }
-        n.state = p.canceled ? 'canceled' : p.failed ? 'failed' : 'done';
-        n.summary = textOf(p.summary);
-        n.ms = p.ms;
-      }
-    } else if (p.type === 'toolProgress') {
-      const node = nodes.find((item) => item.nk === 'cmd' && item.callId === p.callId && item.state === 'running');
-      if (node) node.progress = { done: p.done, total: p.total, bytes: p.bytes, totalBytes: p.totalBytes, name: p.name };
-    } else if (p.type === 'tool' || p.type === 'call' || p.type === 'compress') {
-      // 正文到此收口：后续正文是新的一段，别再并回旧 say
-      const say = nodes.filter((x) => x.nk === 'say').pop();
-      if (say) say.closed = true;
-      if (p.type === 'tool') {
-        const hostKey = p.hostKey || '';
-        if (hostKey) {
-          const pending = nodes.findIndex((node) => node.nk === 'cmd' && node.callId === p.callId
-            && !node.hostKey && ['queued', 'running'].includes(node.state));
-          if (pending >= 0) nodes.splice(pending, 1);
-        }
-        const node = nodes.find((item) => item.nk === 'cmd' && item.callId === p.callId && item.hostKey === hostKey);
-        const next = { nk: 'cmd', callId: p.callId, hostKey, name: p.name || '', command: textOf(p.command),
-          channel: p.channel || node?.channel || 'exec', state: p.state || 'done', ms: p.ms, auto: !!p.auto || !!node?.auto,
-          exitCode: p.exitCode, output: textOf(p.output), hosts: p.hosts || null, rows: p.rows };
-        if (node) Object.assign(node, next, { progress: next.state === 'running' ? node.progress : undefined });
-        else nodes.push(next);
-      }
-    }
   }
 
   /** 用户点「停止」：中断模型请求，并丢掉还在等待的审批与还没注入的插话。 */
@@ -1453,227 +1099,6 @@ class AiManager {
     return '计划已更新：共 ' + conv.todos.length + ' 步，已完成 ' + done + ' 步。';
   }
 
-  /** 子代理的系统提示：只读、只交结论、不问用户、不整段抄输出。 */
-  _exploreSystem(ctx) {
-    const en = ctx.lang === 'en';
-    const hosts = Array.isArray(ctx.hosts) ? ctx.hosts : [];
-    const names = Array.isArray(ctx.hostRows) && ctx.hostRows.length
-      ? ctx.hostRows.map((h) => h.assetName ? h.assetName + '（' + h.host + '）' : h.host)
-      : hosts;
-    return [
-      en ? 'You are a read-only subagent spawned by the main assistant.' : '你是主助手派出的只读子代理。',
-      (en ? 'Execution scope: ' : '执行范围：') + (names.join(', ') || (en ? 'none' : '无')),
-      en
-        ? 'Only read-only tools are available: run_command (read-only commands only), read_file, grep, list_dir, list_assets. Write operations are refused by policy.'
-        : '只能使用只读工具：run_command（仅限只读命令）、read_file、grep、list_dir、list_assets；写操作会被策略拒绝。',
-      en
-        ? 'Return conclusions only: what you found, the evidence (command/file/line), and what is still uncertain. Group by asset name and keep it under 800 words.'
-        : '只交回结论：查到了什么、证据（命令/文件/行号）、还有哪些不确定。多台主机按资产名分节，控制在 800 字以内。',
-      en
-        ? 'Do not ask the user anything, do not paste whole command outputs, and always call each machine by its asset name.'
-        : '不要向用户提问，也不要把命令输出整段抄回来；称呼每台机器时一律用资产名。',
-    ].join('\n');
-  }
-
-  /**
-   * 只读子代理：独立消息列表 + 只读工具子集，跑完只把结论交回主会话。
-   * 权限强制 auto：只读命令静默执行，写操作在闸门处被拦，不会弹主会话的审批卡片。
-   * 只做一层，不支持嵌套（工具清单里也没有 explore）。
-   */
-  async _runExplore(conv, task, info) {
-    const { model, toolsCtx, skills } = info;
-    const started = Date.now();
-    // 轮数直接复用设置里的「会话轮数」上限：同一个用户预期，不为子代理另立一套数字
-    const maxRounds = Math.max(3, Math.min(Number(toolsCtx.settings && toolsCtx.settings.maxTurns) || 8, 300));
-    // 每个子代理一个 id：并行派出多个时，渲染端靠它把步骤归到各自的卡片上
-    const agentId = 'ag-' + crypto.randomUUID().slice(0, 8);
-    let steps = 0;
-    /** 子代理自己的过程流：思考 / 正文 / 每一步命令与输出，面板里逐条铺开看。 */
-    const entries = [];
-    let thinkBuf = '';
-    let sayBuf = '';
-    let thinkAt = 0;
-    let reasonOpen = false;
-    let bodyStarted = false;
-    const flush = () => {
-      // 与主流程一致：没攒够长度的短思考不算一段，不落成一条「已思考」
-      if (reasonOpen && thinkBuf.trim()) {
-        // 思考段落收尾：带上耗时并默认折叠，回放时和外层思考块长得一样
-        entries.push({
-          k: 'think', text: thinkBuf.slice(-8000), running: false, ms: thinkAt ? Date.now() - thinkAt : 0, open: false,
-        });
-      }
-      thinkBuf = '';
-      thinkAt = 0;
-      reasonOpen = false;
-      bodyStarted = false;
-      if (sayBuf.trim()) {
-        entries.push({ k: 'say', text: sayBuf.slice(-4000) });
-        sayBuf = '';
-      }
-    };
-    const emit = (payload) => this.emitTurn(conv, {
-      type: 'agent',
-      agentId,
-      state: payload.state,
-      steps,
-      // 任务只在起止两个事件里带上：增量事件每秒十几条，不重复塞长文本
-      ...(payload.state === 'start' || payload.state === 'done' ? { task } : {}),
-      ...payload,
-    });
-    emit({ state: 'start' });
-    const childSettings = { ...toolsCtx.settings, permission: toolsCtx.settings.permission === 'full' ? 'full' : 'auto' };
-    const childTools = createTools({
-      ...toolsCtx,
-      settings: childSettings,
-      subagent: true,
-      skillsReady: Array.isArray(skills) && skills.length > 0,
-      // 子代理不弹审批、不读父会话屏幕、不更新父计划、不再嵌套子代理
-      requestApproval: async () => ({ effect: 'deny' }),
-      requestChoice: async () => '',
-      readScreen: null,
-      reportProgress: null,
-      updateTodos: null,
-      loadSkill: null,
-      runExplore: null,
-    });
-    const system = this._exploreSystem({ lang: this.store.getSettings().lang, hosts: toolsCtx.hosts.map((h) => h.host), hostRows: toolsCtx.hosts.map((h) => ({ host: h.host, assetName: h.assetName || '' })) });
-    let result = { channel: 'agent', text: '子代理没有在限定轮次内得出结论，请缩小任务范围后重试。' };
-    try {
-      const context = await AiContext.open();
-      context.append({ role: 'user', content: task }, model);
-      const request = async () => {
-        const maxTokens = this._outputCap(conv, model);
-        const state = context.window({ model, system, tools: childTools.definitions, maxTokens, settings: childSettings }, true);
-        if (state.overflow) throw aiError('AI_CONTEXT_LIMIT', 'exploration exceeds the configured context window');
-        const res = await streamChat({
-          ...model,
-          systemPrompt: system,
-          piMessages: state.messages,
-          tools: childTools.definitions,
-          maxTokens,
-          temperature: childSettings.temperature,
-          cacheKey: 'explore-' + conv.sessionId,
-
-          signal: toolsCtx.signal,
-          log: this.log,
-          // 子代理的过程照样推到面板，但只落在它自己的弹窗里，不占用主对话的时间线
-          onText: (d) => { bodyStarted = true; sayBuf += d; emit({ state: 'say', text: d }); },
-          onReason: (d) => {
-            // 与主流程一致：正文之后吐出的 reasoning 是网关收尾噪声，不上屏也不落盘
-            if (bodyStarted) return;
-            if (!thinkBuf) thinkAt = Date.now();
-            thinkBuf += d;
-            // 攒够长度才开播，并把之前扣下的片段一次性补发
-            if (reasonOpen) emit({ state: 'think', text: d });
-            else if (thinkBuf.trim().length >= MIN_REASON_CHARS) {
-              reasonOpen = true;
-              emit({ state: 'think', text: thinkBuf });
-            }
-          },
-          onCall: () => {},
-        });
-        if (toolsCtx.signal?.aborted) return null;
-        if (!res.toolCalls.length) {
-          const text = String(res.text || '').trim();
-          result = { channel: 'agent', text: text || '子代理没有返回结论。' };
-          return { response: res };
-        }
-        const assistantMessage = {
-          role: 'assistant',
-          content: res.text || null,
-          tool_calls: res.toolCalls.map(contextToolCall),
-        };
-        if (res.piResponse) Object.defineProperty(assistantMessage, 'piResponse', { value: res.piResponse });
-        return {
-          response: res,
-          execute: async (call, rejection) => {
-            steps += 1;
-            // 先落地再推事件：思考段落在这里切断，弹窗里「想完再动手」的节奏才对得上
-            flush();
-            emit({ state: 'step', tool: call.name, label: stepLabel(call) });
-            const stepStarted = Date.now();
-            let out;
-            try {
-              out = rejection ? { text: redactToolOutput(rejection.text), failed: true }
-                : await childTools.invoke(call, null, { halted: false });
-            } catch (error) {
-              out = { text: '工具执行失败：' + (error.message || String(error)), failed: true };
-            }
-            const outText = String(out.text || '');
-            const stepEntry = {
-              k: 'step',
-              tool: call.name,
-              label: stepLabel(call),
-              // 与落盘上限（sessionStore 的 OUTPUT_CHARS）保持一致，实时与回放看到的输出相同
-              out: outText.slice(0, 4000),
-              failed: !!out.failed,
-              elapsed: Date.now() - stepStarted,
-              exitCode: Number.isInteger(out.exitCode) ? out.exitCode : null,
-              state: out.failed ? 'failed' : 'done',
-            };
-            entries.push(stepEntry);
-            emit({
-              state: 'stepOut',
-              out: stepEntry.out,
-              failed: stepEntry.failed,
-              elapsed: stepEntry.elapsed,
-              exitCode: stepEntry.exitCode,
-              done: stepEntry.state,
-            });
-            return { call, text: outText.slice(0, 6000) || '(no output)', failed: !!out.failed };
-          },
-          record: (results) => {
-            const messages = [assistantMessage];
-            for (const { call, text, failed } of results) {
-              messages.push({ role: 'tool', tool_call_id: call.id, content: text, isError: failed });
-            }
-            context.appendToolBatch(messages, messages, model);
-          },
-        };
-      };
-      await runAgentTurns({ model, definitions: childTools.definitions, maxTurns: maxRounds, signal: toolsCtx.signal, request });
-    } catch (error) {
-      this.log && this.log.warn('ai', 'ai explore failed', {
-        sessionId: conv.sessionId, ms: Date.now() - started, message: error.message, code: error.code,
-      });
-      result = { channel: 'agent', failed: true, text: '子代理执行失败：' + (error.message || String(error)) };
-    }
-    if (toolsCtx.signal?.aborted) result = { channel: 'agent', canceled: true, text: '本轮已停止，子代理随之中止。' };
-    flush();
-    // 末轮那段正文就是交回的结论：过程流里去掉它，只在结论区显示一次
-    // 过程条目只留尾部 4000 字，结论通常更长，因此按后缀判断而不是整段相等
-    const tail = entries[entries.length - 1];
-    const fullText = String(result.text || '').trim();
-    const tailText = tail && tail.k === 'say' ? String(tail.text).trim() : '';
-    const dropTailSay = !!tail && tail.k === 'say' && !!tailText
-      && (fullText === tailText || (fullText.length > tailText.length && fullText.endsWith(tailText)));
-    if (dropTailSay) entries.pop();
-    emit({
-      state: 'done',
-      ms: Date.now() - started,
-      summary: String(result.text || ''),
-      failed: !!result.failed,
-      canceled: !!result.canceled,
-      dropTailSay,
-    });
-    // 整段过程随会话记录落盘：刷新或换窗口之后，这张卡片仍然点得开、看得到当时做了什么
-    this._record(conv, {
-      role: 'agent',
-      agentId,
-      task,
-      steps,
-      entries: entries.slice(-300),
-      state: result.canceled ? 'canceled' : result.failed ? 'failed' : 'done',
-      summary: String(result.text || ''),
-      ms: Date.now() - started,
-    });
-    this.log && this.log.info('ai', 'ai explore finished', {
-      sessionId: conv.sessionId, ms: Date.now() - started, steps, chars: String(result.text || '').length,
-    });
-    return result;
-  }
-
   _requestScreen(sessionId) {
     const requestId = 'sc-' + crypto.randomUUID();
     return new Promise((resolve) => {
@@ -1765,122 +1190,6 @@ class AiManager {
       this.log && this.log.warn('ai', 'ai list_assets failed', { code: e.code, message: e.message });
     }
     return rows;
-  }
-
-  systemPrompt(ctx) {
-    const { settings, target, screen, platform, lang, hosts, hostRows, hostAssetName, todos, skills } = ctx;
-    const en = lang === 'en';
-    // 汇报一律用用户命名的资产名，括号里附主机仅供定位；没有名字的资产才退回主机名
-    const named = Array.isArray(hostRows) && hostRows.length
-      ? hostRows.map((h) => h.assetName ? h.assetName + '（' + h.host + '）' : h.host)
-      : (hosts || []);
-    const permissionText = {
-      ask: en ? 'every command needs the user approval' : '每条命令都要用户确认',
-      auto: en ? 'read-only commands run silently, writes need approval' : '只读命令自动执行，写操作需确认',
-      full: en ? 'commands run without asking' : '命令不再逐条询问',
-    }[settings.permission];
-    const lines = [
-      ctx.workspace
-        ? (en
-          ? 'You are NovoTerminal\'s AI workspace assistant on the home page: an operations console that helps the user with inspections, operations, deployment, upgrades and vulnerability fixes on the servers available to this conversation.'
-          : '你是 NovoTerminal 首页的 AI 工作台助手，协助用户在本会话可用的服务器上完成巡检、运维、部署、升级、漏洞修复等各类任务。')
-        : (en
-          ? 'You are NovoTerminal\'s AI assistant embedded in an SSH terminal. You can assist the user with all kinds of server tasks, such as routine inspections, daily operations, deployment, upgrades and vulnerability fixes.'
-          : '你是 NovoTerminal 内嵌在 SSH 终端里的 AI 助手，可以协助用户完成巡检、运维、部署、升级、漏洞修复等各类服务器任务。'),
-      ...(ctx.workspace ? [
-        ctx.selectedAssets
-          ? (en
-            ? 'Selected assets: ' + (ctx.selectedAssets.map((asset) => asset.assetName || asset.assetId).join(', ') || 'none') + '. Ready channels: ' + (named.join(', ') || 'none') + '. Use only these ready channels. Other selected assets remain in scope but are unavailable.'
-            : '限定资产：' + (ctx.selectedAssets.map((asset) => asset.assetName || asset.assetId).join('、') || '无') + '。已就绪通道：' + (named.join('、') || '无') + '。工具仅可使用这些就绪通道；其他已选资产仍在范围内，只是暂不可用。')
-          : ctx.scopeAll && Array.isArray(hosts) && hosts.length
-          ? this._scopeAllText(en, hosts)
-          : Array.isArray(hosts) && hosts.length
-            ? (en
-              ? 'Execution scope is locked to ' + hosts.length + ' selected host(s): ' + hosts.join(', ') + '. run_command and file tools run ONLY on these hosts; never target a machine outside this list, even if you know its name from elsewhere.'
-              : '当前执行范围已锁定为 ' + hosts.length + ' 台主机（' + hosts.join('、') + '）。run_command 与文件工具只作用于这些主机；绝不允许对清单外的机器执行，即使从别处知道它的名字。')
-            : (ctx.scopeAll
-              ? (en
-                ? 'Execution scope: all SSH assets with AI control enabled. No SSH channel is ready right now. run_command and file tools cannot run yet; ask the user to check AI control, network and SSH settings.'
-                : '当前执行范围：已开启 AI 控制的全部 SSH 资产。目前没有通道就绪，run_command 与文件工具暂时不可用；建议用户检查 AI 控制、网络与 SSH 配置。')
-              : (en
-                ? 'Execution scope: the asset library has no SSH assets, so run_command and file tools are unavailable. You can only chat and analyze; suggest the user add SSH assets in the asset library first.'
-                : '当前执行范围：资产库里没有可用的 SSH 资产，run_command 与文件工具都不可用，只能对话与分析；建议先在资产库添加 SSH 资产。'))
-      ] : [
-        (en ? 'Asset: ' : '资产：') + (hostAssetName || target.host)
-          + ' (' + target.host + ':' + target.port + ')'
-          + (platform ? ' · ' + (en ? 'OS' : '系统') + ' ' + platform : '')
-          + (en ? '. Call this machine by its asset name when reporting.' : '。汇报时用该资产名称呼，不要用主机名或 IP。'),
-      ]),
-      (en ? 'Approval mode: ' : '审批模式：') + permissionText,
-      en
-        ? 'Saved approval rules can also allow or reject specific operations; when an operation is rejected by a rule, do not retry it - tell the user which rule blocked it.'
-        : '审批规则可自动放行或拒绝特定操作；被规则拒绝的操作不要重试，直接告诉用户是哪条规则拦下的。',
-      en
-        ? 'Rules: prefer read-only inspection; never start long-running foreground programs (top, vim, servers) because you wait for them to exit - use one-shot commands or nohup ... & instead; do not print secrets; explain what a write command will do before running it.'
-        : '规则：优先用只读命令排查；不要启动需要交互或常驻前台的程序（top、vim、直接起服务），那会让命令等不到结束，一次性取数或改用 nohup ... &；不要在回答里复述密钥；写操作先说明后果再执行。',
-      en
-        ? 'Long commands can move to the background and return a job ID. Use wait(job_id) for output and exit status. cancel(job_id) requests a stop, and wait reports whether the remote exit was confirmed. Never retry a command just because it timed out.'
-        : '长命令超时后可转入后台并返回 job id。用 wait(job_id) 获取新输出和退出状态。cancel(job_id) 请求停止，再用 wait 确认远端是否退出。命令超时后先核对状态，避免重复执行。',
-      en
-        ? 'If a destructive step has an ambiguous scope (which directories, which service), call ask_user with concrete options instead of guessing - the user can also answer freely.'
-        : '破坏性操作的范围不明确时（清哪些目录、重启哪个服务），用 ask_user 给出具体候选项征求确认，不要凭猜测扩大范围；用户也可以不选，直接自由回答。',
-      en
-        ? 'Edit files with file tools. Use the same explicit host for reads and writes in multi-host sessions. Read the relevant window, pass its file_version to edit_file, and group edits to one file with replacements. A whole-file overwrite requires the current version and full contents. After a conflict or uncertain write, read the same host and file again before retrying.'
-        : '用文件工具修改文件。多主机会话读写均指定同一 host。先读相关行，把 file_version 传给 edit_file，同文件多处修改通过 replacements 一次提交。整份覆盖需要当前版本及全文。冲突或结果未知时，先回读同一资产上的文件，再决定是否重试。',
-      en
-        ? 'When a tool rejects its arguments, fix the named field before retrying. After an old_string mismatch, reread the exact text. After a staging failure, verify the reported stage before retrying. Do not resend the same failing call.'
-        : '工具拒绝参数时，修正报错指定的字段再提交。old_string 不匹配时，回读当前原文。暂存失败时，先核对报错指出的阶段。不要原样重发失败的调用。',
-      en
-        ? 'read_file prefixes each line with a line number and a tab. That prefix is a locator, not file content: never copy it into old_string or new_string. When old_string matches more than once, widen it with surrounding lines or set replace_all. Any tool that needs approval must carry a rationale - it is the only text the user sees on the confirmation card, so state exactly what changes: which file, create or overwrite, or what the command does.'
-        : 'read_file 返回的每行行首是行号加一个制表符，那只是定位用的，不属于文件内容，绝不能复制进 old_string/new_string；old_string 命中多处时用上下文扩大范围，或置 replace_all 全替换。需要确认的工具都要填 rationale——它是审批卡片上用户唯一能看到的说明，要写清具体改什么：哪个文件、新建还是覆盖、或者这条命令做什么。',
-      en
-        ? 'Local files: a path the user mentions without naming a host is on the user\'s own machine. Inspect it with list_dir (no host param), send it to an asset with upload_file, and pull a remote file back with download_file (it lands in the app download folder unless you pass local_path). For a directory, call list_dir first to see what is inside, then pass recursive=true. To move files between two assets use copy_between_hosts: it streams directly and never touches the local disk, so prefer it over download-then-upload for cluster rollouts. When you need an artifact from the public internet (installer, dependency library, patch), fetch it onto this machine with fetch_url and then distribute it with upload_file: servers usually have no outbound access, so never detour through another server just to grab a public file, and do not keep retrying curl on a host that cannot reach the internet. Apart from the fetch_url download folder, the user\'s local files are read-only for you — never delete or rename them, and do not overwrite an existing local file unless the user explicitly agreed.'
-        : '本地文件：用户没点名主机、只给了一个路径时，那是他自己的电脑。看不带 host 的 list_dir，传到资产用 upload_file，从资产取回用 download_file（不给 local_path 就落到应用下载目录）。目录要先 list_dir 看清里面有什么，再传 recursive=true。两台资产之间搬文件用 copy_between_hosts，它流式直传、不落本地磁盘，集群分发比「先下载再上传」快一倍。要公网上的安装包、依赖库、补丁时用 fetch_url 下到本机，再用 upload_file 分发：服务器不通外网是常态，不要为了取一个公网文件绕到别的机器上，也不要对着不通外网的机器反复试 curl。除了 fetch_url 的下载目录，用户的本地文件对你只读：不要删除或重命名，也不要覆盖已有本地文件，除非用户明确同意。',
-      ...(Array.isArray(hosts) && hosts.length > 1 ? [
-        en
-          ? 'Multi-host scope: this conversation targets ' + hosts.length + ' hosts: ' + named.join(', ') + '. Always call each machine by its asset name (the part before the parentheses) when reporting — never by its raw hostname or IP; the hostname in parentheses is only for running commands. run_command runs the same command on every host in parallel ONLY when the user did not name a specific machine; when the user mentions one or more specific assets (by name), you MUST pass the host param (asset name or hostname both work) to restrict run_command and file tools to exactly those machines - never run a named-asset request on every host. When the user names no target, only read-only commands can fan out by default. For writes, pass host, or pass all_hosts=true only when the user explicitly requests all targets. Output comes back per host; report each by its asset name.'
-            + (ctx.workspace ? '' : ' Screen reading and cwd only apply to the primary host ' + named[0] + '.')
-          : '多机范围：本会话面向 ' + hosts.length + ' 台资产（' + named.join('、') + '）。括号前是用户命名的资产名，括号内是主机名/IP 仅供定位——汇报时一律用资产名称呼每一台，绝不要用裸主机名或 IP。用户没有点名机器时，只有只读命令允许缺省下发到全部目标。写操作必须传 host；只有用户明确要求对全部目标写入时才能传 all_hosts=true。用户点名资产时只对指定资产操作，文件工具也需要 host。输出按资产分节，汇报结果时逐台用资产名说明。'
-            + (ctx.workspace ? '' : '读屏与当前目录只作用于主主机 ' + named[0] + '。'),
-      ] : []),
-      en
-        ? 'For builds, keep a manifest of requested artifacts and isolate each build. Check version, contents and checksums separately. Make failures propagate to the exit status and report which runtime tests actually ran. For delivery, match the manifest and use download_file expected_sha256 when a checksum is available.'
-        : '构建按交付清单在独立目录执行，分别核验版本、内容与哈希，让任一检查失败传递到退出状态，并说明哪些运行验证确实执行过。下载按清单逐项核对，已有哈希时传 download_file 的 expected_sha256，验证成功后再完成交付。',
-      en
-        ? 'Answer style: lead with the conclusion - one line stating the result or recommendation - then the evidence and the steps. Text you emit between tool calls is commentary and must stay to one or two sentences about what you are doing and why; do not build up long paragraphs in the middle of the work. Close the turn with the key findings, the commands you ran and what the user should do next.'
-        : '回答风格：先给结论——一句话说清结果或建议，再给依据与步骤；夹在工具调用之间的说明只是过程交代，只写一两句「在做什么、为什么」，不要在工作中间铺开长段落；收尾时把关键结论、执行过的命令与用户接下来要做什么写完整。',
-      en ? 'Answer in English.' : '用中文回答。',
-    ];
-    if (settings.search && settings.search.enabled && settings.search.apiKey) {
-      lines.push(en
-        ? 'A web_search tool is available: use it proactively when the question involves information beyond your training data (recent releases, current versions, news) or facts you are unsure about, and cite the source URLs in your answer.'
-        : '你可以使用 web_search 工具检索公开网页：涉及你训练数据之后的信息（新版本发布、近期公告、实时状态）或拿不准的事实时主动使用，并在回答里给出引用的来源链接。');
-    }
-    if (screen) {
-      // 屏幕快照不再进 system：它每轮都变，挂在 system 里会让整段前缀缓存每轮失效。
-      // 现在由 turn() 拼进当轮用户消息的 <env> 块，这里只在历史会话里保留说明。
-      lines.push('');
-      lines.push(en ? '(The terminal screen snapshot is attached to the current user message.)' : '（终端屏幕快照附在本轮用户消息末尾。）');
-    }
-    // 当前计划：todowrite 更新后每轮重新声明，压缩/裁剪都不会把进行中的计划弄丢
-    if (Array.isArray(todos) && todos.length) {
-      lines.push('');
-      lines.push(en ? 'Current plan (keep it updated with todowrite):' : '当前任务计划（用 todowrite 保持更新）：');
-      for (const item of todos) lines.push('- [' + item.status + '] ' + item.content);
-      // 收尾规则只在有计划时下发，平时不白占 token
-      lines.push(en
-        ? 'Before sending your final answer of this turn, submit the plan once more with every finished step marked completed - never leave a step in_progress when the turn ends.'
-        : '收尾作答前必须再提交一次计划，把已完成的步骤标成 completed，不要让计划在这一轮结束时还停在 in_progress。');
-    }
-    // 技能清单：只给三行摘要，模型判断相关后再用 skill 工具取正文（渐进披露）
-    if (Array.isArray(skills) && skills.length) {
-      lines.push('');
-      lines.push(en
-        ? 'Skills provide specialized workflows. Call the skill tool with an id before doing a matching task:'
-        : '以下是可用的技能，任务与描述匹配时先用 skill 工具按 id 取回完整说明再动手：');
-      for (const sk of skills) lines.push('- ' + sk.id + ' · ' + sk.name + (sk.description ? ' · ' + sk.description : ''));
-    }
-    return lines.join('\n');
   }
 
   /**
@@ -1997,10 +1306,7 @@ class AiManager {
     }
   }
 
-  /**
-   * 一次用户输入。渲染端把当前屏幕与 cwd 一起递进来，避免为这两个值再往返一次。
-   */
-  async turn(req) {
+  _prepareTurn(req) {
     const sessionId = req && req.sessionId;
     if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
       throw aiError('AI_REQUEST', 'invalid sessionId');
@@ -2017,43 +1323,9 @@ class AiManager {
     // AI 工作台没有宿主 SSH 会话：target 为 null，hosts 只由渲染端选定的目标（后台通道）构成，
     // 一个都没选时本轮就是纯聊天——执行类工具会在 aiTools 里如实报错引导用户选资产。
     const workspace = sessionId === WORKSPACE_ID;
-    const target = workspace ? null : this.ssh.execTarget(sessionId);
-    if (!target && !workspace) throw aiError('AI_SESSION_GONE', 'SSH 会话未连接');
-    const hostLabel = target ? target.host : 'workspace';
-    // 多机目标：渲染端把当前会话的作用范围（其余 SSH 会话 id）随提问一起递进来。
-    // 主机不可用（未就绪/已断开）就跳过并记日志，不带病执行；上限 TARGET_CAP 防上下文被逐台输出撑爆。
-    const extraIds = Array.isArray(req.targets)
-      ? [...new Set(req.targets.filter((id) => typeof id === 'string'
-          && /^ssh-[a-zA-Z0-9-]{1,100}$/.test(id) && id !== sessionId))].slice(0, TARGET_CAP)
-      : [];
-    // 主机名旁边要给用户看资产名（命令卡标签、审批卡）：构造 hosts 时就带上
-    const assetNameOf = (t) => {
-      if (!t.assetId || !this.store.findAsset) return '';
-      const hit = this.store.findAsset(t.assetId);
-      return hit && hit.asset ? String(hit.asset.name || '') : '';
-    };
-    const hosts = target ? [{ sessionId, host: hostLabel, assetName: assetNameOf(target), target }] : [];
-    const listedAssets = normalizeTargetAssets(req.targetAssets)?.filter((asset) => asset.assetId !== target?.assetId) || [];
-    const workspaceScope = savedWorkspace?.targetAssets || (workspace && listedAssets.length ? listedAssets : null);
-    const canControl = (assetId) => {
-      const asset = this.store.findAsset?.(assetId)?.asset;
-      return asset?.aiAccess === 'allow' && Boolean(asset.methods?.ssh);
-    };
-    // 已限定的资产全部被撤销权限时，空范围仍是限定范围。
-    const allowedWorkspaceScope = workspaceScope?.filter((asset) => canControl(asset.assetId)) ?? null;
-    for (const sid of extraIds) {
-      const t = this.ssh.execTarget(sid);
-      if (!t) {
-        this.log && this.log.warn('ai', 'ai target skipped: not ready', { sessionId, target: sid });
-        continue;
-      }
-      if (workspace && !canControl(t.assetId)) continue;
-      if (allowedWorkspaceScope && !allowedWorkspaceScope.some((asset) => asset.assetId === t.assetId)) continue;
-      hosts.push({ sessionId: sid, host: t.host, assetName: assetNameOf(t), target: t });
-    }
-    if (hosts.length > 1) {
-      this.log && this.log.info('ai', 'ai multi-target turn', { sessionId, host: hostLabel, targets: hosts.map((h) => h.host) });
-    }
+    const { target, hostLabel, hosts, listedAssets, workspaceScope, allowedWorkspaceScope } = resolveTargets({
+      sessionId, req, savedWorkspace, workspace, ssh: this.ssh, store: this.store, log: this.log, limit: TARGET_CAP,
+    });
     const carry = req[INTERNAL_TURN];
     const text = typeof req.text === 'string' ? req.text.trim().slice(0, 8000) : '';
     const attachmentIds = !carry && Array.isArray(req.attachmentIds) ? req.attachmentIds.slice(0, 6) : [];
@@ -2124,22 +1396,13 @@ class AiManager {
       envLines.push((lang === 'en' ? '--- terminal screen (most recent lines) ---\n' : '——— 用户终端当前屏幕（最近若干行）———\n') + screen);
     }
     const envText = envLines.length ? '<env>\n' + envLines.join('\n') + '\n</env>' : '';
-    let context;
-    try {
-      context = await this._openContext(conv, model);
-      for (const [index, item] of inputs.entries()) {
-        const env = index === inputs.length - 1 ? envText : '';
-        context.append({ role: 'user', content: userContent(item.text, item.attachments, model.supportImages, env) }, model, item.id);
-      }
-    } catch (error) {
-      conv.running = false;
-      conv.turnSettings = null;
-      conv.abort = null;
-      this.retiring.delete(conv);
-      this.log?.error('ai', 'pi context restore failed', { sessionId, code: error.code, message: error.message });
-      this.emitTurn(conv, { type: 'state', running: false });
-      throw error;
-    }
+    return {
+      conv, sessionId, model, inputs, settings, abort, envText, cwdText, screen, lang,
+      target, hosts, hostLabel, workspace, workspaceScope, allowedWorkspaceScope, savedWorkspace,
+    };
+  }
+
+  _recordInputs(req, { conv, sessionId, model, inputs, hostLabel }) {
     for (const item of inputs) {
       this._record(conv, {
         role: 'user', text: item.text, steer: !!req.steer, attachments: item.attachments.map(attachmentMeta),
@@ -2164,7 +1427,13 @@ class AiManager {
     // 提问即落盘，把记录身份立刻递给面板：侧栏的时间与排序当场更新成这一次提问，
     // 不必等整轮答完（也能避免同一条会话同时出现「未归档」快照行和记录行两条）。
     if (conv.recordId) this.emitTurn(conv, { type: 'record', recordId: conv.recordId });
+  }
 
+  _createRound(req, prepared, context, stats) {
+    const {
+      conv, sessionId, model, settings, abort, cwdText, screen, lang,
+      target, hosts, hostLabel, workspace, workspaceScope, allowedWorkspaceScope, savedWorkspace,
+    } = prepared;
     const ctx = {
       settings, target, workspace,
       hosts: hosts.map((h) => h.host),
@@ -2175,7 +1444,7 @@ class AiManager {
       scopeAll: workspace && !workspaceScope && (Boolean(savedWorkspace) || req.scopeAll === true),
       selectedAssets: allowedWorkspaceScope,
       hostLabel,
-      hostAssetName: target ? assetNameOf(target) : '',
+      hostAssetName: target ? hosts[0].assetName : '',
       cwd: cwdText,
       screen,
       platform: target && target.cache && target.cache.platformInfo ? target.cache.platformInfo.platform : '',
@@ -2230,15 +1499,15 @@ class AiManager {
       // 停止按钮要能掐断正在跑的远程命令，否则命令得自己等到 commandTimeoutSec 才放手
       signal: abort.signal,
     };
+    const emit = (payload) => this.emitTurn(conv, payload);
+    const record = (entry) => this._record(conv, entry);
+    const outputCap = () => this._outputCap(conv, model);
     const tools = createTools({
       ...toolsCtx,
-      // 只读子代理：独立上下文跑完只交回结论；探针里用同一份工具依赖（换成只读子集）
-      runExplore: (task) => this._runExplore(conv, task, { model, toolsCtx, skills }),
+      runExplore: (task) => runExplore(task, { model, toolsCtx, skills }, {
+        conv, emit, record, log: this.log, createTools, streamChat, outputCap, lang: this.store.getSettings().lang,
+      }),
     });
-
-    this.emitTurn(conv, { type: 'state', running: true });
-    const started = Date.now();
-    let emptyRetried = false;
     let hostHealth = '';
     const emitHostHealth = () => {
       const degraded = hosts.filter((h) => channelDegraded(h.target?.client)).map((h) => h.sessionId);
@@ -2247,361 +1516,99 @@ class AiManager {
       hostHealth = next;
       this.emitTurn(conv, { type: 'hostHealth', checked: hosts.map((h) => h.sessionId), degraded });
     };
-    let finished = false;
-    /** 末轮 finish_reason 是 length 说明正文被砍断，不能当成模型自己说完了。 */
-    let truncated = false;
-    /** length 也可能来自网关自身的额度（本地 Ollama 顶满 num_ctx 最典型），与我们要的 maxTokens 无关。 */
-    let clipped = false;
-    /** 末轮服务端报回的 completion_tokens，0 表示网关没有报用量。 */
-    let roundOut = 0;
-    /** 最后一次真正发出去的输出上限，只用于截断日志。 */
-    let lastCap = 0;
-    let requestedImages = [];
-    let tokenIn = 0;
-    let tokenOut = 0;
-    /** 本轮最后一个生效的预算范围，收尾时用它重算一次水位给圆环。 */
-    let scope = null;
+    return {
+      conv, context, model, tools, ctx, settings, skills, hosts, sessionId, hostLabel, abort, stats,
+      emit, record, emitHostHealth, log: this.log, streamChat, outputCap,
+      scopeAllText: this._scopeAllText.bind(this),
+      requestContext: (scope, overflow) => this._requestContext(conv, scope, overflow),
+      stepDown: (error, cap) => this._stepDown(conv, model, error, cap),
+    };
+  }
+
+  _reportTurnResult({ conv, settings, abort, sessionId, hostLabel, model }, stats, closeTurn, started) {
+    const { finished, truncated, clipped, roundOut, lastCap, scope, tokenIn, tokenOut } = stats;
+    // 跑满回合上限不是错误，但必须让用户知道这一轮没做完，否则表现为「话说一半就停了」
+    const stopped = abort.signal.aborted;
+    const hitLimit = !finished && !stopped;
+    if (hitLimit) {
+      this.log && this.log.warn('ai', 'ai turn reached max turns', { sessionId, host: hostLabel, maxTurns: settings.maxTurns });
+    }
+    if (truncated) {
+      this.log && this.log.warn('ai', 'ai answer hit the max output tokens', { sessionId, host: hostLabel, model: model.model, maxTokens: lastCap || scope.maxTokens });
+    }
+    if (clipped) {
+      this.log && this.log.warn('ai', 'ai answer clipped by the gateway itself', { sessionId, host: hostLabel, model: model.model, completionTokens: roundOut, requestedCap: lastCap || scope.maxTokens });
+    }
+    this.emitTurn(conv, {
+      type: 'done',
+      // 手动停止不是失败：落盘的回合统计不带错误码，列表摘要也就不会标成异常
+      ms: closeTurn(hitLimit ? 'AI_MAX_TURNS' : ''),
+      usage: tokenIn || tokenOut ? { promptTokens: tokenIn, completionTokens: tokenOut } : null,
+      recordId: conv.recordId,
+      truncated,
+      clipped,
+      error: hitLimit ? { code: 'AI_MAX_TURNS', message: 'reached max turns' }
+        // 用户点了停止：正常收场也要打标，否则面板看起来像模型自己把话说完
+        : (stopped ? { code: 'AI_CANCELED', message: 'stopped by user' } : undefined),
+    });
+    this.log && this.log.info('ai', stopped ? 'ai turn stopped' : 'ai turn finished', { sessionId, host: hostLabel, model: model.model, ms: Date.now() - started });
+    return { ok: true };
+  }
+
+  /**
+   * 一次用户输入。渲染端把当前屏幕与 cwd 一起递进来，避免为这两个值再往返一次。
+   */
+  async turn(req) {
+    const prepared = this._prepareTurn(req);
+    const { conv, sessionId, model, inputs, settings, abort, envText, hostLabel } = prepared;
+    let context;
+    try {
+      context = await this._openContext(conv, model);
+      for (const [index, item] of inputs.entries()) {
+        const env = index === inputs.length - 1 ? envText : '';
+        context.append({ role: 'user', content: userContent(item.text, item.attachments, model.supportImages, env) }, model, item.id);
+      }
+    } catch (error) {
+      conv.running = false;
+      conv.turnSettings = null;
+      conv.abort = null;
+      this.retiring.delete(conv);
+      this.log?.error('ai', 'pi context restore failed', { sessionId, code: error.code, message: error.message });
+      this.emitTurn(conv, { type: 'state', running: false });
+      throw error;
+    }
+    const stats = {
+      emptyRetried: false, finished: false, truncated: false, clipped: false,
+      roundOut: 0, lastCap: 0, tokenIn: 0, tokenOut: 0, requestedImages: [], scope: null,
+    };
+    let started = Date.now();
     /** 整轮统计要落盘，历史回放才有耗时与用量可显示；异常收场同样记一条。
      *  error 只在该轮以失败告终时带上：侧栏据此给这条会话打异常标记，下一轮成功会把它覆盖掉。 */
     const closeTurn = (errorCode) => {
       const ms = Date.now() - started;
       // model 随整轮落盘：一次提问内模型不会变（中途新请求会被 AI_BUSY 挡掉），用量统计按它归属
-      this._record(conv, { role: 'turn', ms, promptTokens: tokenIn, completionTokens: tokenOut, truncated, clipped, model: model.model, error: errorCode || '' });
+      this._record(conv, { role: 'turn', ms, promptTokens: stats.tokenIn, completionTokens: stats.tokenOut, truncated: stats.truncated, clipped: stats.clipped, model: model.model, error: errorCode || '' });
       return ms;
     };
     try {
-      emitHostHealth();
-      const request = async (round) => {
-        // 新一轮：上一轮的 live 节点已落进 record，清空内存快照重新累积
-        conv.liveNodes = [];
-        // 工具调用之间才是安全边界：在模型请求组装之前把插话并进上下文，
-        // 既不打断正在跑的命令，也能让模型在下一步就看到新的约束。
-        if (conv.steering.length) {
-          const arrived = conv.steering.splice(0);
-          // 引导被采纳就是一个处理块的边界：换 turnId 让后续事件归到新块，
-          // 渲染端在 injected 时收掉旧块，引导气泡之后从新块继续。
-          conv.turnId = 't' + (conv.turnSeq += 1);
-          for (const item of arrived) {
-            const atts = item.attachments || [];
-            context.append({ role: 'user', content: userContent(item.text, atts, model.supportImages) }, model, item.id);
-            this._record(conv, { role: 'user', text: item.text, steer: true, id: item.id, attachments: atts.map(attachmentMeta) });
-            this.emitTurn(conv, { type: 'steer', state: 'injected', id: item.id, text: item.text, attachments: atts.map(attachmentMeta) });
-          }
-          this.log && this.log.info('ai', 'ai steer injected', { sessionId, host: hostLabel, count: arrived.length });
-        }
-        // 计划与技能每轮现读：todowrite 可能刚更新过，压缩后也要靠这里把当前状态重新声明
-        const system = this.systemPrompt({ ...ctx, todos: conv.todos, skills });
-        scope = { model, settings, system, tools: tools.definitions, maxTokens: this._outputCap(conv, model) };
-        let state = await this._requestContext(conv, scope);
-        if (abort.signal.aborted) return null;
-        if (state.overflow) throw aiError('AI_CONTEXT_LIMIT', 'input exceeds the configured context window');
-        let thinkStart;
-        let thinkEnd;
-        let reasonBuf;
-        let reasonOpen = false;
-        let bodyStarted = false;
-        let callStarted = false;
-        const ask = (cap) => streamChat({
-          ...model,
-          systemPrompt: system,
-          piMessages: state.messages,
-          tools: tools.definitions,
-          maxTokens: cap,
-          temperature: settings.temperature,
-          // 同一场会话共用一个缓存键，多轮长对话能命中供应商的前缀缓存
-          cacheKey: sessionId,
-
-          signal: abort.signal,
-          log: this.log,
-          onText: (piece) => {
-            bodyStarted = true;
-            this.emitTurn(conv, { type: 'delta', text: piece });
-          },
-          onReason: (piece) => {
-            // 正文之后还吐 reasoning 是网关的收尾噪声（往往就一两个字符），
-            // 既不上屏也不落盘，否则面板会多出一条没有内容的「已思考」。
-            if (bodyStarted) return;
-            const now = Date.now();
-            if (!thinkStart) thinkStart = now;
-            thinkEnd = now;
-            reasonBuf += piece;
-            // 攒够长度才开播，并把之前扣下的片段一次性补发
-            if (reasonOpen) this.emitTurn(conv, { type: 'think', state: 'delta', text: piece });
-            else if (reasonBuf.trim().length >= MIN_REASON_CHARS) {
-              reasonOpen = true;
-              this.emitTurn(conv, { type: 'think', state: 'delta', text: reasonBuf });
-            }
-          },
-          onCall: (name) => {
-            callStarted = true;
-            this.emitTurn(conv, { type: 'call', name });
-          },
-        });
-        // 猜高的输出上限只会换来一次 400：被拒就降档重问，学到的高度按模型钉在这一场会话上
-        let cap = scope.maxTokens;
-        let result;
-        roundOut = 0;
-        for (;;) {
-          requestedImages = state.imageEntries;
-          thinkStart = 0;
-          thinkEnd = 0;
-          reasonBuf = '';
-          try {
-            result = await ask(cap);
-            lastCap = cap;
-            break;
-          } catch (error) {
-            if (abort.signal.aborted || bodyStarted || reasonOpen || callStarted) throw error;
-            if (error.code === 'AI_CONTEXT_LIMIT' && settings.compaction.enabled && conv.compressTurn !== conv.turnSeq) {
-              const retry = await this._requestContext(conv, scope, true);
-              if (abort.signal.aborted) return null;
-              if (!retry.overflow && retry.compacted) {
-                state = retry;
-                cap = Math.min(cap, scope.maxTokens);
-                continue;
-              }
-              throw error;
-            }
-            const next = this._stepDown(conv, model, error, cap);
-            if (!next) throw error;
-            this.log && this.log.warn('ai', 'ai output limit rejected, retrying with lower cap', { sessionId, host: hostLabel, model: model.model, from: cap, to: next });
-            cap = next;
-            scope.maxTokens = cap;
-          }
-        }
-        if (abort.signal.aborted) return null;
-        if (result.usage) {
-          const inTok = Number(result.usage.prompt_tokens) || 0;
-          tokenIn += inTok;
-          roundOut = Number(result.usage.completion_tokens) || 0;
-          tokenOut += roundOut;
-        }
-        if (reasonOpen) {
-          const ms = Math.max(0, thinkEnd - thinkStart);
-          this.emitTurn(conv, { type: 'think', state: 'end', ms });
-          // 落盘用开播时攒下的文本，历史回放才会和当时屏幕上看到的一模一样；长度上限交给 sessionStore
-          this._record(conv, { role: 'think', text: reasonBuf, ms });
-        }
-        this.log && this.log.info('ai', 'ai round completed', {
-          sessionId, host: hostLabel, model: model.model, round,
-          finish: result.finishReason, chars: result.text.length, calls: result.toolCalls.length,
-        });
-        if (!result.toolCalls.length) {
-          if (result.text) {
-            context.append({ role: 'assistant', content: result.text, piResponse: result.piResponse }, model);
-            this._record(conv, { role: 'ai', text: result.text });
-            // length 有两种来路：砍在我们请求的 maxTokens 上（completion 接近 cap），
-            // 或网关自己的额度提前耗尽也报 length——本地 Ollama 输入+输出顶满 num_ctx 最典型，
-            // completion 远低于请求的 cap，回复「继续」只会再次被截断。用量缺失时维持原判定。
-            truncated = result.finishReason === 'length' && (!roundOut || roundOut >= cap * 0.9);
-            clipped = result.finishReason === 'length' && !truncated;
-            finished = true;
-            return { response: result };
-          }
-          // 只回了空正文（部分网关把内容放进 reasoning_content 时会这样）：再问一次，
-          // 仍然空就明确报错，不能让会话无声停住。
-          if (abort.signal.aborted) return null;
-          if (!emptyRetried && round + 1 < settings.maxTurns) {
-            emptyRetried = true;
-            this.log && this.log.warn('ai', 'ai round returned empty content, retrying once', { sessionId, host: hostLabel });
-            return { response: result, retry: true };
-          }
-          throw aiError('AI_EMPTY', 'the model returned no content');
-        }
-        emptyRetried = false;
-        // 正文与 tool_calls 必须在同一条 assistant 消息里：拆成两条会让部分兼容网关
-        // 在下一轮直接回空正文，表现为「命令跑完了但 AI 不说话了」。
-        const assistantMessage = {
-          role: 'assistant',
-          content: result.text || null,
-          tool_calls: result.toolCalls.map(contextToolCall),
-        };
-        if (result.piResponse) Object.defineProperty(assistantMessage, 'piResponse', { value: result.piResponse });
-        // 仅并行执行独立读取或不同落点的单文件传输。混合批次按返回顺序推进。
-        const batch = { halted: false };
-        const executeCall = async (call, rejection) => {
-          const eventId = crypto.randomUUID();
-          // 过程行的展示文本：命令用 command，文件工具用路径（回放与老记录重建都靠它）
-          const isFileTool = call.name === 'read_file' || call.name === 'write_file' || call.name === 'edit_file';
-          const isXferTool = call.name === 'list_dir' || call.name === 'upload_file'
-            || call.name === 'download_file' || call.name === 'copy_between_hosts'
-            || call.name === 'fetch_url';
-          const command = isFileTool && typeof call.args?.file_path === 'string'
-            ? call.args.file_path.trim().slice(0, 400)
-            : call.name === 'grep' && call.args
-              ? ('grep ' + String(call.args.pattern || '') + ' ' + String(call.args.path || '')).trim().slice(0, 400)
-              : (call.name === 'wait' || call.name === 'cancel') && call.args
-                ? String(call.args.job_id || '').trim().slice(0, 400)
-                : isXferTool ? xferLabel(call)
-                  : call.name === 'web_search' && typeof call.args?.query === 'string' ? call.args.query.trim().slice(0, 400)
-                    : (call.args && typeof call.args.command === 'string' ? call.args.command : '');
-          const displayCommand = redactToolOutput(command);
-          // ask_user 自己发 ask / 落 choice，todowrite 与 explore 各有专属卡片，都不能再套一层命令卡
-          const quiet = call.name === 'ask_user' || call.name === 'todowrite' || call.name === 'explore';
-          // OpenAI 要求每个 tool_call 都有对应回包，缺一条下一轮请求就会被拒
-          if (abort.signal.aborted || batch.halted) {
-            const output = abort.signal.aborted ? '未执行：用户已停止本轮。' : '未执行：同批前置操作未成功完成。';
-            const step = { name: call.name, command: displayCommand, state: 'stopped', exitCode: null, ms: 0, output };
-            if (!quiet) this.emitTurn(conv, { type: 'tool', ...step, callId: eventId });
-            return { call, outcome: { text: output, canceled: true }, steps: quiet ? [] : [{ role: 'step', ...step }] };
-          }
-          // 「执行中」必须在审批通过、命令真的要跑时才报，否则面板里执行行会排在审批行前面，
-          // 而且等待用户点击的时间会被算进命令耗时。
-          let began = Date.now();
-          let reported = false;
-          let queued = false;
-          const markRunning = (phase = 'running') => {
-            if (reported || (phase === 'queued' && queued)) return;
-            if (phase === 'queued') queued = true;
-            else {
-              reported = true;
-              began = Date.now();
-            }
-            this.emitTurn(conv, {
-              type: 'tool', callId: eventId, name: call.name, command: displayCommand,
-              // 只有「完全访问」才是真的没问就动手；自动审批下的只读命令不值得打标
-              auto: settings.permission === 'full',
-              state: phase,
-              // 多机时执行中就标出目标（资产名），结果到达后这张占位卡会被逐台卡片替代。
-              // 只对 run_command 附带：它是唯一会逐台扇出的工具，其他工具（list_assets、
-              // 文件工具等）没有逐台退出码，附了 hosts 前端就会渲染出无意义的「exit ?」行
-              hosts: hosts.length > 1 && call.name === 'run_command' && !call.args?.host
-                ? hosts.map((h) => ({ sessionId: h.sessionId, host: h.host, assetName: h.assetName || '' }))
-                : undefined,
-            });
-          };
-          let outcome;
-          try {
-            if (call.argumentError) {
-              this.log?.warn('ai', 'ai round returned invalid tool arguments', {
-                sessionId, round, callId: call.id, name: call.name, finish: result.finishReason, reason: call.argumentError,
-              });
-            }
-            outcome = rejection ? {
-              channel: 'error', failed: true, code: rejection.code,
-              text: redactToolOutput(rejection.text),
-            } : await tools.invoke({ ...call, eventId }, markRunning, batch);
-          } catch (error) {
-            outcome = { channel: 'error', text: '工具执行失败：' + redactToolOutput(error.message || error) };
-            this.log && this.log.error('ai', 'ai tool call failed', { sessionId, name: call.name, code: error.code, message: error.message });
-          }
-          emitHostHealth();
-          if (!reported && !queued && !quiet) markRunning();
-          // 被拒绝/被停止过：同批还没轮到审批的调用直接收场，不再打扰用户
-          if (outcome.denied || outcome.canceled) batch.halted = true;
-          const ms = Date.now() - began;
-          const steps = [];
-          const output = String(outcome.text || '').slice(0, 4000);
-          const exitCode = Number.isInteger(outcome.exitCode) ? outcome.exitCode : null;
-          const state = stepState(outcome, exitCode);
-          const resultCommand = displayCommand || String(outcome.reference || '').slice(0, 100);
-          if (!quiet) {
-            const hostStates = Array.isArray(outcome.hosts) ? outcome.hosts : undefined;
-            if (hostStates && hostStates.length > 1) {
-              // 多机扇出按主机拆成独立命令卡：每台自己的状态、退出码与输出，标签写资产名。
-              // 给模型的 tool 消息仍是聚合文本；卡片的逐台展示用每台自己的输出。
-              for (const h of hostStates) {
-                const rowState = h.state || state;
-                const rowExit = Number.isInteger(h.exitCode) ? h.exitCode : null;
-                const rowOut = String(h.text != null ? h.text : outcome.text || '').slice(0, 4000);
-                const rowHosts = [{ sessionId: h.sessionId, host: h.host, assetName: h.assetName || '', exitCode: rowExit, state: rowState }];
-                this.emitTurn(conv, {
-                  type: 'tool', callId: eventId, name: call.name, command: displayCommand, channel: outcome.channel,
-                  exitCode: rowExit, state: rowState, ms,
-                  hostKey: h.sessionId || h.host,
-                  hosts: rowHosts,
-                  output: rowOut,
-                });
-                steps.push({
-                  role: 'step', name: call.name, command: displayCommand, channel: outcome.channel,
-                  state: rowState, exitCode: rowExit,
-                  ms, auto: settings.permission === 'full', hosts: rowHosts, output: rowOut,
-                });
-              }
-            } else {
-              this.emitTurn(conv, {
-                type: 'tool', callId: eventId, name: call.name, command: resultCommand, channel: outcome.channel,
-                exitCode, state, ms,
-                hosts: hostStates,
-                output,
-                rows: outcome.rows,
-              });
-              steps.push({
-                role: 'step', name: call.name, command: resultCommand, channel: outcome.channel,
-                state, exitCode,
-                ms, auto: settings.permission === 'full', hosts: hostStates, output,
-                rows: outcome.rows,
-              });
-            }
-          }
-          return { call, outcome, steps };
-        };
-        const parallel = canRunTogether(result.toolCalls);
-        const independentWrites = result.toolCalls.every((call) => FILE_WRITE_TOOLS.has(call.name))
-          && distinctDestinations(result.toolCalls, 'file_path');
-        return {
-          response: result,
-          parallel,
-          prepare: () => {
-            if (result.text) this._record(conv, { role: 'ai', text: result.text });
-          },
-          execute: async (call, rejection) => {
-            const { outcome, steps } = await executeCall(call, rejection);
-            const state = stepState(outcome, outcome.exitCode);
-            if (!parallel && state !== 'done' && !(independentWrites && LOCAL_FILE_WRITE_REJECTIONS.has(outcome.code))) {
-              batch.halted = true;
-            }
-            const { code, text } = outcome;
-            const output = String(text || '(no output)');
-            return { call, steps, failed: state !== 'done' && state !== 'background',
-              text: code && !output.startsWith(code) ? code + '：' + output : output };
-          },
-          record: (results) => {
-            const messages = [assistantMessage];
-            for (const { call, steps, text, failed } of results) {
-              for (const step of steps) this._record(conv, step);
-              messages.push({ role: 'tool', tool_call_id: call.id, content: redactToolOutput(text), isError: failed });
-            }
-            conv.liveNodes = conv.liveNodes.filter((node) => node.nk !== 'cmd');
-            context.appendToolBatch(messages, archiveToolMessages(messages), model);
-          },
-        };
-      };
-      await runAgentTurns({ model, definitions: tools.definitions, signal: abort.signal, maxTurns: settings.maxTurns, request });
-      // 跑满回合上限不是错误，但必须让用户知道这一轮没做完，否则表现为「话说一半就停了」
-      const stopped = abort.signal.aborted;
-      const hitLimit = !finished && !stopped;
-      if (hitLimit) {
-        this.log && this.log.warn('ai', 'ai turn reached max turns', { sessionId, host: hostLabel, maxTurns: settings.maxTurns });
-      }
-      if (truncated) {
-        this.log && this.log.warn('ai', 'ai answer hit the max output tokens', { sessionId, host: hostLabel, model: model.model, maxTokens: lastCap || scope.maxTokens });
-      }
-      if (clipped) {
-        this.log && this.log.warn('ai', 'ai answer clipped by the gateway itself', { sessionId, host: hostLabel, model: model.model, completionTokens: roundOut, requestedCap: lastCap || scope.maxTokens });
-      }
-      this.emitTurn(conv, {
-        type: 'done',
-        // 手动停止不是失败：落盘的回合统计不带错误码，列表摘要也就不会标成异常
-        ms: closeTurn(hitLimit ? 'AI_MAX_TURNS' : ''),
-        usage: tokenIn || tokenOut ? { promptTokens: tokenIn, completionTokens: tokenOut } : null,
-        recordId: conv.recordId,
-        truncated,
-        clipped,
-        error: hitLimit ? { code: 'AI_MAX_TURNS', message: 'reached max turns' }
-          // 用户点了停止：正常收场也要打标，否则面板看起来像模型自己把话说完
-          : (stopped ? { code: 'AI_CANCELED', message: 'stopped by user' } : undefined),
+      this._recordInputs(req, prepared);
+      const turn = this._createRound(req, prepared, context, stats);
+      this.emitTurn(conv, { type: 'state', running: true });
+      started = Date.now();
+      turn.emitHostHealth();
+      await runAgentTurns({
+        model, definitions: turn.tools.definitions, signal: abort.signal, maxTurns: settings.maxTurns,
+        request: (round) => requestRound(turn, round),
       });
-      this.log && this.log.info('ai', stopped ? 'ai turn stopped' : 'ai turn finished', { sessionId, host: hostLabel, model: model.model, ms: Date.now() - started });
-      return { ok: true };
+      return this._reportTurnResult(prepared, stats, closeTurn, started);
     } catch (error) {
       const canceled = abort.signal.aborted || error.code === 'AI_CANCELED';
       const code = canceled ? 'AI_CANCELED' : error.code || 'AI_REQUEST';
       const message = canceled ? 'stopped by user' : error.message;
       if (code === 'AI_VISION') {
-        context.omitImages(requestedImages);
+        context.omitImages(stats.requestedImages);
         this.log?.warn('ai', 'ai gateway rejected images in context', {
-          sessionId, host: hostLabel, model: model.model, code, imageMessages: requestedImages.length,
+          sessionId, host: hostLabel, model: model.model, code, imageMessages: stats.requestedImages.length,
         });
       }
       if (!canceled) this.log && this.log.error('ai', 'ai turn failed', { sessionId, host: hostLabel, model: model.model, code, message: error.message });
@@ -2620,58 +1627,63 @@ class AiManager {
       this._rejectApprovals(conv, 'ended');
       context.discardLive();
       // 收尾这轮又追加了正文与工具回包，圆环要显示的是真正留下来的量
-      if (scope) this.emitContext(conv, context.window(scope, true));
+      if (stats.scope) this.emitContext(conv, context.window(stats.scope, true));
       this._archive(conv, conv.title);
       this.retiring.delete(conv);
       // 正常答完一轮说明当前模型可用：标题还是兜底名就让这个模型顺手起一个，
       // 异步进行不阻塞收尾；失败/被改名/切会话都静默放弃。
-      if (finished) setImmediate(() => { this._aiTitle(conv, model).catch(() => {}); });
-      // 回合在插话注入前就结束了（末轮直接作答、异常等）：接成新一轮，
-      // 否则这条引导会无声消失；state 保持 running，渲染端不会并发 flush 自己的队列。
-      const leftover = conv.steering.splice(0);
-      let carried = false;
-      // 必须按槽位键取回：工作台的对话槽位带 convKey，直接用 sessionId 永远查不到，
-      // 插话会被 splice 出来后无人接续、静默消失
-      const slotKey = this._convSlot(conv.sessionId, conv.convKey);
-      if (leftover.length && !abort.signal.aborted && this.conversations.get(slotKey) === conv) {
-        carried = true;
-        conv.running = true;
-        for (const item of leftover) {
-          this.emitTurn(conv, {
-            type: 'steer', state: 'injected', id: item.id, text: item.text,
-            attachments: (item.attachments || []).map(attachmentMeta),
-          });
-        }
-        this.log && this.log.info('ai', 'ai steer carried to next turn', { sessionId, host: hostLabel, count: leftover.length });
-        const nextAbort = new AbortController();
-        conv.abort = nextAbort;
-        const nextReq = { ...req, steer: true, abort: nextAbort, [INTERNAL_TURN]: leftover };
-        setImmediate(() => {
-          if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) {
-            this.retiring.delete(conv);
-            return;
-          }
-          if (nextAbort.signal.aborted) {
-            conv.running = false;
-            conv.abort = null;
-            this.retiring.delete(conv);
-            this.emitTurn(conv, { type: 'state', running: false });
-            return;
-          }
-          this.turn(nextReq).catch((error) => {
-            this.retiring.delete(conv);
-            if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) return;
-            conv.running = false;
-            conv.abort = null;
-            const code = error.code || 'AI_REQUEST';
-            this.log && this.log.error('ai', 'ai carried turn failed', { recordId: conv.recordId, code });
-            this.emitTurn(conv, { type: 'done', recordId: conv.recordId, error: { code, message: error.message } });
-            this.emitTurn(conv, { type: 'state', running: false });
-          });
+      if (stats.finished) setImmediate(() => { this._aiTitle(conv, model).catch(() => {}); });
+      this._continueSteering(conv, req, abort, hostLabel);
+    }
+  }
+
+  _continueSteering(conv, req, abort, hostLabel) {
+    const { sessionId } = conv;
+    // 回合在插话注入前就结束了（末轮直接作答、异常等）：接成新一轮，
+    // 否则这条引导会无声消失；state 保持 running，渲染端不会并发 flush 自己的队列。
+    const leftover = conv.steering.splice(0);
+    let carried = false;
+    // 必须按槽位键取回：工作台的对话槽位带 convKey，直接用 sessionId 永远查不到，
+    // 插话会被 splice 出来后无人接续、静默消失
+    const slotKey = this._convSlot(conv.sessionId, conv.convKey);
+    if (leftover.length && !abort.signal.aborted && this.conversations.get(slotKey) === conv) {
+      carried = true;
+      conv.running = true;
+      for (const item of leftover) {
+        this.emitTurn(conv, {
+          type: 'steer', state: 'injected', id: item.id, text: item.text,
+          attachments: (item.attachments || []).map(attachmentMeta),
         });
       }
-      this.emitTurn(conv, { type: 'state', running: carried });
+      this.log && this.log.info('ai', 'ai steer carried to next turn', { sessionId, host: hostLabel, count: leftover.length });
+      const nextAbort = new AbortController();
+      conv.abort = nextAbort;
+      const nextReq = { ...req, steer: true, abort: nextAbort, [INTERNAL_TURN]: leftover };
+      setImmediate(() => {
+        if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) {
+          this.retiring.delete(conv);
+          return;
+        }
+        if (nextAbort.signal.aborted) {
+          conv.running = false;
+          conv.abort = null;
+          this.retiring.delete(conv);
+          this.emitTurn(conv, { type: 'state', running: false });
+          return;
+        }
+        this.turn(nextReq).catch((error) => {
+          this.retiring.delete(conv);
+          if (this.conversations.get(slotKey) !== conv || conv.abort !== nextAbort) return;
+          conv.running = false;
+          conv.abort = null;
+          const code = error.code || 'AI_REQUEST';
+          this.log && this.log.error('ai', 'ai carried turn failed', { recordId: conv.recordId, code });
+          this.emitTurn(conv, { type: 'done', recordId: conv.recordId, error: { code, message: error.message } });
+          this.emitTurn(conv, { type: 'state', running: false });
+        });
+      });
     }
+    this.emitTurn(conv, { type: 'state', running: carried });
   }
 
   /**

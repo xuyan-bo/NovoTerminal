@@ -18,7 +18,7 @@ export const TAB_DRAG_TYPE = 'application/x-novoterminal-tab';
 /** 最近连接保存数量，与 electron/store/assetStore.js 的 RECENT_LIMIT 保持一致 */
 export const RECENT_LIMIT = 50;
 
-/** 日志总量（MB）范围，与 electron/store/assetStore.js 的 LOG_TOTAL_* 保持一致 */
+/** 日志总量（MB）范围，与 electron/store/settings.js 的 LOG_TOTAL_* 保持一致 */
 export const LOG_TOTAL_DEFAULT_MB = 20;
 export const LOG_TOTAL_MIN_MB = 10;
 export const LOG_TOTAL_MAX_MB = 200;
@@ -654,7 +654,7 @@ export const AI_CTX_IN_PRESETS = [128, 256, 512, 1024];
 export const AI_CTX_OUT_PRESETS = [4, 16, 32, 128];
 
 /**
- * 联网搜索的服务商下拉项，必须与 electron/ai/webSearch.js 的 PROVIDERS 一致：
+ * 联网搜索的服务商下拉项，必须与 electron/ai/tools/webSearch.js 的 PROVIDERS 一致：
  * 那边承载真实请求与响应解析，这边只给设置页下拉与默认地址占位。改一处必须改两处。
  */
 export const AI_SEARCH_PROVIDERS = [
@@ -679,7 +679,7 @@ export const AI_SEARCH_FRESHNESS = [
 ];
 
 /**
- * 审批规则的可编辑口径：action、effect 与条数上限必须与 electron/ai/aiPermission.js 的
+ * 审批规则的可编辑口径：action、effect 与条数上限必须与 electron/ai/tools/aiPermission.js 的
  * 判定动作、EFFECTS、MAX_RULES 一致；改一处必须改两处。
  */
 export const AI_RULE_ACTIONS = ['shell', 'read', 'edit', 'transfer', 'websearch', 'webfetch', '*'];
@@ -687,7 +687,7 @@ export const AI_RULE_EFFECTS = ['allow', 'ask', 'deny'];
 export const AI_RULE_MAX = 300;
 
 /**
- * 内置默认规则只读展示用，必须与 electron/ai/aiPermission.js 的 DEFAULT_RULES 保持一致，
+ * 内置默认规则只读展示用，必须与 electron/ai/tools/aiPermission.js 的 DEFAULT_RULES 保持一致，
  * 顺序与内容都不能只改一边。
  */
 export const AI_DEFAULT_PERMISSION_RULES = [

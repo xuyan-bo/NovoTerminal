@@ -1,12 +1,6 @@
 const { Worker } = require('node:worker_threads');
-const { SftpManager } = require('@/electron/sftp/SftpManager');
-
-const SFTP_WORKER_METHODS = [
-  'list', 'stat', 'readHead', 'fetchToLocal', 'localExists', 'localList', 'drives',
-  'mkdir', 'mkdirp', 'rename', 'unlink', 'chmod', 'localMkdir', 'createFile',
-  'localCreateFile', 'localRename', 'localUnlink', 'download', 'pauseTask',
-  'markCanceled', 'pauseTasks', 'cancelTasks', 'listTasks', 'ownedTasks',
-];
+const { sessionConfig } = require('@/electron/sftp/sessionConfig');
+const { SFTP_WORKER_METHODS } = require('@/electron/sftp/workerMethods');
 
 function workerError(error) {
   return Object.assign(new Error(error.message || 'SFTP worker failed'), { code: error.code || 'SFTP_WORKER', detail: error.detail });
@@ -31,7 +25,7 @@ class SftpWorkerClient {
 
   sessionMeta(asset) {
     // The config resolver is pure and shared with the worker's session implementation.
-    const { port } = SftpManager.prototype._sessionConfig(asset);
+    const { port } = sessionConfig(asset);
     return { assetId: asset.id, host: asset.host || '', port, name: asset.name || '' };
   }
 
@@ -205,4 +199,4 @@ for (const method of SFTP_WORKER_METHODS) {
   };
 }
 
-module.exports = { SftpWorkerClient, SFTP_WORKER_METHODS };
+module.exports = { SftpWorkerClient };

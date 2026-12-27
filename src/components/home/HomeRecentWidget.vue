@@ -130,16 +130,25 @@ export default {
 .recent-wrap {
   height: 100%;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
 }
 
 .recent-scroll-wrap {
   height: 100%;
+  flex: 1;
+  min-height: 0;
 }
 
+.recent-scroll-wrap :deep(.el-scrollbar__wrap) {
+  overflow-x: hidden;
+}
 .recent-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  padding-bottom: 4px;
 }
 
 .recent-item {
@@ -184,6 +193,7 @@ export default {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 550;
 }
 
 .ri-sub {
@@ -192,12 +202,14 @@ export default {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: var(--font-mono);
 }
 
 .ri-time {
   flex-shrink: 0;
   font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
+  margin-left: auto;
 }
 
 /* 连接与删除是带框的图标按钮：底板 + 描边才认得出可点，悬停才有主色/危险色反馈 */
@@ -253,11 +265,17 @@ export default {
   height: 14px;
 }
 
+.recent-delete-btn .el-icon {
+  font-size: calc(14px * var(--fs-scale));
+  line-height: 1;
+}
+
 .recent-foot {
   padding: 8px 0 2px;
   font-size: calc(11px * var(--fs-scale));
   color: var(--text-3);
   text-align: center;
+  opacity: 0.75;
 }
 
 .empty-tip {
