@@ -7,7 +7,6 @@ import { findAsset } from '@/src/store/assets/catalog';
 import { buildSessionTab } from '@/src/store/tabs/descriptor';
 import { reconcileLayout } from '@/src/store/tabs/layout';
 import { openTab } from '@/src/store/tabs/lifecycle';
-import { refresh } from '@/src/store/sync';
 
 export {
   store,
@@ -54,6 +53,7 @@ export {
   duplicateSessionTab,
 } from '@/src/store/tabs/lifecycle';
 export {
+  findTab,
   markSessionHandover,
   takeSessionHandover,
 } from '@/src/store/tabs/handover';
@@ -167,7 +167,6 @@ export async function connectAsset(asset, method) {
     return;
   }
   unwrap(await api.sessionConnect({ assetId: asset.id, methodId: method.id }));
-  refresh().catch(() => {});
 }
 
 /** Opens another SSH session tab for the asset; the sessions in other tabs are untouched.

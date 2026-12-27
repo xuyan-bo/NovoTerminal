@@ -53,7 +53,7 @@
 </template>
 
 <script>
-import { api, unwrap, refresh, findAsset, enabledMethods, store, connectionErrorMessage } from '@/src/store';
+import { api, unwrap, findAsset, enabledMethods, store, connectionErrorMessage } from '@/src/store';
 import { t } from '@/src/i18n';
 import RFB from '@novnc/novnc';
 import createFullscreenMixin from '@/src/components/session/fullscreen';
@@ -285,8 +285,6 @@ export default {
           });
           this._resizeObserver.observe(screenEl);
         }
-
-        refresh().catch(() => {});
       } catch (e) {
         if (this._disposed || version !== this._connectVersion) return;
         // 代理已建立或订阅已挂上时失败要就地释放，不能留到组件销毁才清

@@ -207,6 +207,22 @@ it('本地目录已存在时告知调用方，并允许文件夹下载复用', (
   expect(manager.localMkdir(root, 'folder').created).toBe(false);
 });
 
+it('本地递归删除等待异步文件操作完成后才返回', async () => {
+  const target = path.join(root, 'folder');
+  const removed = Promise.withResolvers();
+  const rm = vi.spyOn(fs.promises, 'rm').mockReturnValueOnce(removed.promise);
+  try {
+    const deleting = manager.localUnlink(target, true);
+    expect(rm).toHaveBeenCalledExactlyOnceWith(target, { recursive: true, force: true });
+    expect(manager.log.info).not.toHaveBeenCalled();
+    removed.resolve();
+    await expect(deleting).resolves.toEqual({ ok: true });
+    expect(manager.log.info).toHaveBeenCalledOnce();
+  } finally {
+    rm.mockRestore();
+  }
+});
+
 it('本地新建文件检查期间出现同名文件时保留其内容', () => {
   const target = path.join(root, 'raced.txt');
   const write = fs.writeFileSync;

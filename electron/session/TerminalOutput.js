@@ -5,6 +5,11 @@ const ACK_INTERVAL = 64 * 1024;
 const HIGH_WATER = 512 * 1024;
 const LOW_WATER = 128 * 1024;
 
+function sliceFrom(text, offset) {
+  const first = text.charCodeAt(offset);
+  return text.slice(offset + (first >= 0xdc00 && first <= 0xdfff ? 1 : 0));
+}
+
 class TerminalOutput {
   constructor(send, setPaused = () => {}) {
     this.send = send;
@@ -14,43 +19,56 @@ class TerminalOutput {
     this.ackRequested = 0;
     this.paused = false;
     this.chunks = [];
-    this.head = 0;
     this.chars = 0;
     this.pending = '';
     this.timer = null;
   }
 
   push(text) {
-    let history = text;
-    if (history.length > TAIL_LIMIT) {
-      history = history.slice(-TAIL_LIMIT);
-      const first = history.charCodeAt(0);
-      if (first >= 0xdc00 && first <= 0xdfff) history = history.slice(1);
-      // 复制尾部，避免字符串切片继续持有整块超大输出。
-      history = structuredClone(history);
-    }
-    this.chunks.push(history);
-    this.chars += history.length;
-    while (this.chars > TAIL_LIMIT && this.head < this.chunks.length - 1) {
-      this.chars -= this.chunks[this.head].length;
-      this.chunks[this.head++] = undefined;
-    }
-    // 摊销头部淘汰的成本，同时及时释放已淘汰分片的引用。
-    if (this.head >= 1024 && this.head * 2 >= this.chunks.length) {
-      this.chunks = this.chunks.slice(this.head);
-      this.head = 0;
-    }
-
     this.pending += text;
     if (this.pending.length >= SEND_LIMIT) this.flush();
     else if (!this.timer) this.timer = setTimeout(() => this.flush(), SEND_DELAY_MS);
   }
 
+  remember(text) {
+    if (text.length >= TAIL_LIMIT) {
+      const tail = structuredClone(sliceFrom(text, text.length - TAIL_LIMIT));
+      this.chunks = [tail];
+      this.chars = tail.length;
+      return;
+    }
+    const index = this.chunks.length - 1;
+    const last = this.chunks[index];
+    if (last && last.length < SEND_LIMIT) {
+      const block = last + text;
+      this.chunks[index] = block.length >= SEND_LIMIT ? structuredClone(block) : block;
+    } else {
+      this.chunks.push(text.length >= SEND_LIMIT ? structuredClone(text) : text);
+    }
+    this.chars += text.length;
+    while (this.chars > TAIL_LIMIT) {
+      const first = this.chunks[0];
+      const excess = this.chars - TAIL_LIMIT;
+      this.chars -= first.length;
+      if (excess >= first.length) this.chunks.shift();
+      else {
+        this.chunks[0] = sliceFrom(first, excess);
+        this.chars += this.chunks[0].length;
+      }
+    }
+  }
+
   replay() {
     const batches = [];
     let text = '';
-    for (let i = this.head; i < this.chunks.length; i++) {
-      text += this.chunks[i];
+    let skip = Math.max(0, this.chars + this.pending.length - TAIL_LIMIT);
+    for (const chunk of [...this.chunks, this.pending]) {
+      if (skip >= chunk.length) {
+        skip -= chunk.length;
+        continue;
+      }
+      text += skip ? sliceFrom(chunk, skip) : chunk;
+      skip = 0;
       if (text.length >= SEND_LIMIT) {
         batches.push(text);
         text = '';
@@ -64,6 +82,7 @@ class TerminalOutput {
     const text = this.pending;
     this.clearPending();
     if (!text) return;
+    this.remember(text);
     this.sent += text.length;
     if (this.sent - this.ackRequested >= ACK_INTERVAL) {
       this.ackRequested = this.sent;

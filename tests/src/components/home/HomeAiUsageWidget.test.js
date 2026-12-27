@@ -14,6 +14,21 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it('定时轮询不会重复启动仍在读取的同范围查询', async () => {
+  const response = Promise.withResolvers();
+  api.homeAiUsage.mockReturnValue(response.promise);
+  const widget = { ...HomeAiUsageWidget.methods, range: '7' };
+  HomeAiUsageWidget.created.call(widget);
+  widget.load = widget.load.bind(widget);
+  widget.startTimer();
+  await vi.advanceTimersByTimeAsync(120000);
+  expect(api.homeAiUsage).toHaveBeenCalledOnce();
+  response.resolve({ models: [] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(widget.raw).toEqual({ models: [] });
+  widget.stopTimer();
+});
+
 it('切换时间范围后忽略晚到的上一范围结果', async () => {
   const week = Promise.withResolvers();
   const month = Promise.withResolvers();

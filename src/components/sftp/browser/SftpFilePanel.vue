@@ -51,7 +51,7 @@
         ref="list"
         class="file-list"
         :data-side="side"
-        @contextmenu.prevent="$emit('blank-context', $event, side)"
+        @contextmenu.prevent.stop="$emit('blank-context', $event, side)"
         @dragenter.prevent
         @dragover.prevent="$emit('drag-over', $event, side)"
         @drop.prevent.stop="$emit('zone-drop', $event, side)"

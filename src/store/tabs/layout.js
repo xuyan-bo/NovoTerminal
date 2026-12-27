@@ -54,12 +54,12 @@ function removeRegionTab(g, tabId) {
   const index = g.tabs.indexOf(tabId);
   g.tabs.splice(index, 1);
   if (g.active === tabId) g.active = g.tabs[index] || g.tabs[index - 1] || null;
-  store.layout = pruneLayout(store.layout);
+  if (!g.tabs.length) store.layout = pruneLayout(store.layout);
 }
 
 export function removeTabFromLayout(tabId) {
-  handoverAllLive();
   const g = regionOfTab(store.layout, tabId);
+  if (g?.tabs.length === 1) handoverAllLive();
   if (g) removeRegionTab(g, tabId);
   if (store.activeTab === tabId) {
     store.activeTab = g?.active || layoutMainRegion()?.active || store.tabs.find((tab) => !tab.detached)?.id || '';
@@ -77,38 +77,39 @@ export function reconcileLayout() {
     return;
   }
   const alive = new Set(ids);
-  handoverAllLive();
-  for (const g of layoutLeaves(store.layout)) {
-    g.tabs = g.tabs.filter((id) => alive.has(id));
+  const leaves = layoutLeaves(store.layout);
+  const prune = leaves.some((g) => !g.tabs.some((id) => alive.has(id)));
+  if (prune) handoverAllLive();
+  for (const g of leaves) {
+    const kept = g.tabs.filter((id) => alive.has(id));
+    if (kept.length !== g.tabs.length) g.tabs = kept;
     if (!g.tabs.includes(g.active)) g.active = g.tabs[0] || null;
   }
-  store.layout = pruneLayout(store.layout);
-  const placed = collectRegionTabs(store.layout);
-  for (let i = 0; i < ids.length; i += 1) {
-    const id = ids[i];
-    if (placed.has(id)) continue;
-    const main = layoutMainRegion();
-    if (!main) {
-      store.layout = newRegion([id], store.activeTab === id ? id : null);
-      placed.add(id);
-      continue;
-    }
-    // 插在主栏里最近的已落位邻居之后；首页（ids[0]）没有邻居时回主栏首位。
-    let at = main.tabs.length;
-    if (i === 0) at = 0;
-    else {
-      for (let j = i - 1; j >= 0; j -= 1) {
-        const k = main.tabs.indexOf(ids[j]);
-        if (k >= 0) {
-          at = k + 1;
-          break;
-        }
-      }
-    }
-    main.tabs.splice(at, 0, id);
-    placed.add(id);
-    if (store.activeTab === id) main.active = id;
+  if (prune) store.layout = pruneLayout(store.layout);
+  if (!store.layout) {
+    store.layout = newRegion(ids, alive.has(store.activeTab) ? store.activeTab : ids[0]);
+    return;
   }
+  const placed = collectRegionTabs(store.layout);
+  if (placed.size === ids.length) return;
+  const main = layoutMainRegion();
+  const mainIds = new Set(main.tabs);
+  const first = [];
+  const last = [];
+  const after = new Map();
+  let insert = last;
+  ids.forEach((id, i) => {
+    if (mainIds.has(id)) {
+      insert = [];
+      after.set(id, insert);
+    } else if (!placed.has(id)) {
+      // 一批新页签共用最近的主栏锚点，保留既有页签在栏内的顺序。
+      if (i === 0) insert = first;
+      insert.push(id);
+      if (store.activeTab === id) main.active = id;
+    }
+  });
+  main.tabs = first.concat(main.tabs.flatMap((id) => [id, ...(after.get(id) || [])]), last);
 }
 
 /** 把页签插到锚点所在区域、紧跟锚点之后；锚点不在布局里（如停放副本）时不动。 */
@@ -170,8 +171,9 @@ export function layoutMoveTab(tabId, toRegionId, beforeTabId) {
   const target = findRegion(store.layout, toRegionId);
   if (!target) return;
   if (from === target && beforeTabId === tabId) return;
-  handoverAllLive();
   if (from && from.id !== toRegionId) {
+    if (from.tabs.length === 1) handoverAllLive();
+    else handoverIfLive(tabId);
     removeRegionTab(from, tabId);
   }
   const to = findRegion(store.layout, toRegionId);

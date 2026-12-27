@@ -152,6 +152,8 @@ export default {
   },
   created() {
     this._loadId = 0;
+    this._loadingRange = null;
+    this._loadFailed = false;
   },
   mounted() {
     if (this.visible) this.startTimer();
@@ -169,8 +171,11 @@ export default {
       clearInterval(this._timer);
       this._timer = null;
       this._loadId += 1;
+      this._loadingRange = null;
     },
     async load() {
+      if (this._loadingRange === this.range) return;
+      this._loadingRange = this.range;
       const loadId = ++this._loadId;
       const now = new Date();
       const range = RANGES.find((x) => x.key === this.range);
@@ -178,10 +183,16 @@ export default {
       try {
         const r = unwrap(await api.homeAiUsage({ sinceMs }));
         if (loadId !== this._loadId) return;
+        if (r?.ok === false) throw Object.assign(new Error(r.message), { code: r.code });
+        this._loadFailed = false;
         this.usageAsOf = now;
-        this.raw = r && r.ok !== false ? r : null;
-      } catch (_) {
-        // 无桥接预览：保持空态
+        this.raw = r || null;
+      } catch (error) {
+        if (loadId !== this._loadId || this._loadFailed) return;
+        this._loadFailed = true;
+        api.logWrite?.({ level: 'warn', source: 'home', message: 'AI usage query failed', meta: { code: error.code } })?.catch(() => {});
+      } finally {
+        if (loadId === this._loadId) this._loadingRange = null;
       }
     },
     setRange(key) {

@@ -97,7 +97,7 @@ import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
 import ClosePromptDialog from '@/src/components/dialogs/ClosePromptDialog.vue';
 import UpdateDialog from '@/src/components/dialogs/UpdateDialog.vue';
 import SshAuthDialog from '@/src/components/dialogs/SshAuthDialog.vue';
-import { store, api, refresh, onStoreChanged, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents, connectAsset, connectionErrorMessage, unwrap } from '@/src/store';
+import { store, api, onStoreChanged, applyDetached, dropDetachedTab, applyTabState, openCopyForGroup, checkForUpdates, bindUpdateEvents, connectAsset, connectionErrorMessage, unwrap } from '@/src/store';
 import { t, applySettings, elementLocale } from '@/src/i18n';
 import { applyAppearance, reapplyAppearance, watchSystemTheme } from '@/src/lib/appearance';
 import { installShortcuts } from '@/src/lib/shortcuts';
@@ -385,9 +385,8 @@ export default {
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
     },
-    async onSession(payload) {
+    onSession(payload) {
       if (payload && payload.type === 'ended') {
-        await refresh().catch(() => {});
         const client = RDP_CLIENT_NAMES[payload.client] || 'RDP';
         this.$message.info(t('msg.sessionEnded', { client }));
       }

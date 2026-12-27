@@ -1,4 +1,4 @@
-import { api, unwrap, refresh, store, connectionErrorMessage } from '@/src/store';
+import { api, unwrap, findTab, connectionErrorMessage } from '@/src/store';
 import { t } from '@/src/i18n';
 
 export default {
@@ -20,7 +20,7 @@ export default {
       const chunk = this.chunkToWrite(ack === null ? payload : payload.text);
       if (chunk == null) return;
       // 没在显示的终端才需要分辨「有没有新内容」：写之前记一份指纹，解析完再比
-      const mark = this.isWatched() || store.tabs.find((tab) => tab.id === this.sessionId)?.activity ? null : this.activityMark();
+      const mark = this.isWatched() || findTab(this.sessionId)?.activity ? null : this.activityMark();
       if (mark || ack !== null) this.term.write(chunk, () => {
         if (!isCurrent()) return;
         if (mark) this.commitActivity(mark);
@@ -89,7 +89,6 @@ export default {
       if (!isCurrent()) return;
       // The previous host may have left a monitor runner polling for its now-dead window.
       if (!this.monitorOpen) this.stopMonitor();
-      if (!this.temporary) refresh().catch(() => {});
       this.focusTerminal({ onlyIfIdle: true });
     } catch (e) {
       if (!isCurrent()) return;
@@ -170,7 +169,6 @@ export default {
       this._sentRows = rows;
       this.status = 'ready';
       this.statusDetail = '';
-      if (!this.temporary) refresh().catch(() => {});
       this.scheduleRemoteResize();
       // 视图实例被「刷新」重建时同样要复原面板：偏好按 tabId 存在主进程，不该因为换实例而丢失
       this.applyMonitorUi();

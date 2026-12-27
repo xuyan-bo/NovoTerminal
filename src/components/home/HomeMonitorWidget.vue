@@ -8,6 +8,7 @@
             <HomeMonitorCard
               v-for="id in page" :key="id"
               :state="stateOf(id)" :snapshot="snapshots[id]" :history="hist[id]"
+              :chart-visible="visible && pi === page"
               :theme-tick="themeTick" @retry="retry(id)"
             />
           </div>

@@ -38,7 +38,8 @@ class RemoteFiles {
     return error;
   }
 
-  list(connId, remotePath) {
+  list(connId, remotePath, mode) {
+    const scanning = mode === 'scan';
     const started = Date.now();
     return new Promise((resolve, reject) => {
       let c;
@@ -78,6 +79,7 @@ class RemoteFiles {
             .map((it) => {
               const attrs = it.attrs || {};
               const isDir = attrs.isDirectory ? attrs.isDirectory() : false;
+              if (scanning) return { name: it.filename, isDir, size: isDir ? 0 : Number(attrs.size) || 0 };
               return {
                 name: it.filename,
                 isDir,

@@ -1,5 +1,5 @@
 import { markRaw } from 'vue';
-import { api, unwrap, refresh, findAsset } from '@/src/store';
+import { api, unwrap, findAsset } from '@/src/store';
 import { t } from '@/src/i18n';
 import init, { SessionBuilder, DesktopSize, Extension } from 'ironrdp-wasm';
 
@@ -258,8 +258,6 @@ export default {
           this.statusDetail = this.authErrorText(e);
           this.retryAuth();
         });
-
-      refresh().catch(() => {});
     } catch (e) {
       if (this._disposed || version !== this._connectVersion) return;
       console.error('[rdp] connect error:', e);

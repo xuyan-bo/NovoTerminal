@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { api, dashboard, monitoredAssets } from '@/src/store';
 import HomeMonitorCard from '@/src/components/home/HomeMonitorCard.vue';
 import HomeMonitorWidget from '@/src/components/home/HomeMonitorWidget.vue';
+import { setLocale } from '@/src/i18n';
 
 vi.mock('@/src/store', () => ({
   api: { homeMonitorSet: vi.fn(), homeMonitorRetry: vi.fn() },
@@ -50,6 +51,26 @@ it('releases a chart when a failed host loses its canvas and on unmount', () => 
   expect(chart.dispose).toHaveBeenCalledOnce();
 });
 
+it('监控图表只在当前轮播页更新，回到该页使用最新历史数据', () => {
+  const chart = { setOption: vi.fn(), resize: vi.fn() };
+  const el = { clientWidth: 200, clientHeight: 85 };
+  const card = {
+    ...HomeMonitorCard.methods, _chart: chart, _chartWidth: 200, _chartHeight: 85,
+    $refs: { chart: el }, history: { rx: [1, 2], tx: [3, 4] },
+    chartVisible: false, palette: () => ({}),
+  };
+  card.renderNetChart();
+  expect(chart.setOption).not.toHaveBeenCalled();
+  card.history.rx.push(5);
+  card.chartVisible = true;
+  card.renderNetChart();
+  expect(chart.setOption.mock.calls[0][0].series[0].data).toEqual([1, 2, 5]);
+  expect(chart.resize).not.toHaveBeenCalled();
+  el.clientWidth = 250;
+  card.renderNetChart();
+  expect(chart.resize).toHaveBeenCalledOnce();
+});
+
 it('keeps metric thresholds and handles missing monitor samples', () => {
   const card = { ...HomeMonitorCard.methods, snapshot: null };
   expect(card.cpuPct()).toBe(0);
@@ -59,6 +80,20 @@ it('keeps metric thresholds and handles missing monitor samples', () => {
   expect(card.tone(70, 'mem')).toBe('var(--success)');
   expect(card.tone(85, 'disk')).toBe('var(--warning)');
   expect(card.tone(86, 'cpu')).toBe('var(--danger)');
+});
+
+it('远端监控的运行天数随界面语言切换', () => {
+  const card = { snapshot: { uptimeSec: 90000 } };
+  vi.stubGlobal('document', { documentElement: {} });
+  try {
+    setLocale('en');
+    expect(HomeMonitorCard.computed.uptimeText.call(card)).toBe('1d 01:00');
+    setLocale('zh');
+    expect(HomeMonitorCard.computed.uptimeText.call(card)).toBe('1 天 01:00');
+  } finally {
+    setLocale('zh');
+    vi.unstubAllGlobals();
+  }
 });
 
 it('监控列表从空到有以及清空后重新选择时绑定当前视口', () => {

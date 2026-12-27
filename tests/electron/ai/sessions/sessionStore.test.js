@@ -94,7 +94,7 @@ describe('会话记录落盘往返（重启后卡片还在）', () => {
     expect(read).toHaveBeenCalledOnce();
     write(messages(25), s);
     await expect(s.usageStats()).resolves.toMatchObject({ models: [{ promptTokens: 25 }] });
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('损坏的 Pi 分支不影响读取聊天记录', () => {

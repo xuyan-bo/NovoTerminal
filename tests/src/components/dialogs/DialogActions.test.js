@@ -30,6 +30,7 @@ vi.mock('@/src/store', () => ({
     onClosePrompt: vi.fn(), resolveClose: vi.fn(),
   },
   store: {},
+  findTab: vi.fn(),
   unwrap: (value) => value,
   refresh: vi.fn(),
   checkForUpdates: vi.fn(),

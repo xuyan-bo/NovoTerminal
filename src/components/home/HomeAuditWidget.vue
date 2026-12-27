@@ -116,6 +116,10 @@ export default {
       if (this._refreshTimer) return;
       this._refreshTimer = setTimeout(() => {
         this._refreshTimer = null;
+        if (!this.visible) {
+          this._dirty = true;
+          return;
+        }
         this.refreshTop();
       }, 400);
     },
@@ -158,41 +162,38 @@ export default {
       const limit = cap == null ? Infinity : cap;
       const gained = [];
       let scanned = 0;
-      while (gained.length < want && !this.exhausted && scanned < limit) {
-        const r = unwrap(await api.logList({ limit: Math.min(PAGE_SIZE, limit - scanned), offset: this.offset }));
-        if (this._disposed) return [];
-        const entries = (r && r.entries) || [];
-        this.total = Number(r && r.total) || 0;
-        if (!entries.length) {
-          this.exhausted = true;
-          break;
+      try {
+        while (gained.length < want && !this.exhausted && scanned < limit) {
+          const r = unwrap(await api.logList({ limit: Math.min(PAGE_SIZE, limit - scanned), offset: this.offset }));
+          if (this._disposed) return;
+          const entries = (r && r.entries) || [];
+          this.total = Number(r && r.total) || 0;
+          this.offset += entries.length;
+          scanned += entries.length;
+          this.exhausted = !entries.length || this.offset >= this.total;
+          for (const entry of entries) {
+            const key = entryKey(entry);
+            if (this.seen.has(key)) continue;
+            // 过滤掉的条目也要记入 seen，作为新日志增量扫描时的边界
+            this.seen.add(key);
+            const row = this.auditRow(entry, key);
+            if (row) gained.push(row);
+          }
         }
-        this.offset += entries.length;
-        scanned += entries.length;
-        if (this.offset >= this.total) this.exhausted = true;
-        for (const entry of entries) {
-          const key = entryKey(entry);
-          if (this.seen.has(key)) continue;
-          // 过滤掉的条目也要记入 seen，作为新日志增量扫描时的边界
-          this.seen.add(key);
-          const row = this.auditRow(entry, key);
-          if (row) gained.push(row);
+      } finally {
+        if (gained.length && !this._disposed) {
+          const isFallback = String(this.rows[0]?.key || '').startsWith('recent-');
+          this.rows = isFallback ? gained : this.rows.concat(gained);
         }
       }
-      if (gained.length) this.rows = this.rows.concat(gained);
-      return gained;
     },
     async loadMore() {
       if (this._loading || this._loadingMore || this._refreshing || this.exhausted || !this.loaded) return;
       this._loadingMore = true;
       this.loadingMore = true;
-      let advanced = false;
+      const offset = this.offset;
       try {
-        const isFallback = !!this.rows.length && String(this.rows[0].key).indexOf('recent-') === 0;
-        const offset = this.offset;
-        const gained = await this.scan(BATCH);
-        advanced = this.offset > offset;
-        if (gained.length && isFallback) this.rows = gained;
+        await this.scan(BATCH);
       } catch (_) {
         // 翻页失败保持现状，下次触底重试
       } finally {
@@ -200,7 +201,7 @@ export default {
         this.loadingMore = false;
         // 新追加的行还不足以撑出滚动条时继续补一批，直到能滚或扫完
         if (this._dirty && this.visible && !this._disposed) this.scheduleRefresh();
-        if (advanced && !this.exhausted && !this._disposed) this.$nextTick(() => this.onScroll());
+        if (this.offset > offset && !this.exhausted && !this._disposed) this.$nextTick(() => this.onScroll());
       }
     },
     /** 新日志只会插在头部：扫到已见过的条目即停，前置插入并顺延翻页偏移 */

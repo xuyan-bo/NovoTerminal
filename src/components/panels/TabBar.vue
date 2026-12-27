@@ -102,6 +102,7 @@ import {
   hostedInGroup,
   tabPayload,
   findAsset,
+  findTab,
   enabledMethods,
 } from '@/src/store';
 import { t } from '@/src/i18n';
@@ -139,7 +140,7 @@ export default {
   },
   computed: {
     tabs() {
-      return this.node.tabs.map((id) => store.tabs.find((t) => t.id === id)).filter(Boolean);
+      return this.node.tabs.map(findTab).filter(Boolean);
     },
     showToggle() {
       return this.main && !hostedInGroup();
@@ -363,8 +364,8 @@ export default {
       }
       // 主窗口靠收回广播落位，dockTarget 必须等广播消费一次；只对本窗口确实托管的页签才登记，
       // 否则主进程会当成"本来就在这儿"直接原样返回，留下一个没人消费的落点。
-      const parked = store.tabs.find((t) => t.id === tabId && t.detached);
-      if (!parked) return;
+      const parked = findTab(tabId);
+      if (!parked?.detached) return;
       setDockTarget(tabId, beforeId, this.node.id);
       try {
         await moveTabToWindow(tabId, null, true);
@@ -487,7 +488,7 @@ export default {
     },
     closeTabById(id) {
       if (tabDrag.tabId || Date.now() < this._tabClickBlockedUntil) return;
-      const tab = store.tabs.find((t) => t.id === id);
+      const tab = findTab(id);
       if (!tab) return;
       if (isLiveTab(tab)) {
         this.$confirm(
@@ -554,7 +555,7 @@ export default {
         // 独立窗口不能自己分配页签 id：交给主窗口建好再搬回来。
         if (this.detachedHost) this.copySessionInWindow(item.tabId);
         else {
-          const target = this.sshSessionTarget(store.tabs.find((tb) => tb.id === item.tabId));
+          const target = this.sshSessionTarget(findTab(item.tabId));
           // 传源页签作锚点：复制出来的页签落进本页签所在区域，紧跟其后。
           if (target) openSshSession(target.asset, target.method, item.tabId);
         }

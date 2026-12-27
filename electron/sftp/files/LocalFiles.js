@@ -14,7 +14,8 @@ class LocalFiles {
    * 本地目录改用异步 IO：原来逐项 statSync 会在主进程事件循环上阻塞，
    * 大目录（尤其是被实时扫描的盘符）会把同一条循环里的 SSH/SFTP 收包一起卡住。
    */
-  async localList(localPath) {
+  async localList(localPath, mode) {
+    const scanning = mode === 'scan';
     const dir = localPath || os.homedir();
     const started = Date.now();
     try {
@@ -25,17 +26,24 @@ class LocalFiles {
         while (next < names.length) {
           const index = next++;
           const entry = names[index];
+          const isDir = entry.isDirectory();
+          if (scanning && isDir) {
+            items[index] = { name: entry.name, isDir, size: 0 };
+            continue;
+          }
           let size = 0;
           let mtime = '';
           let mtimeMs = 0;
           try {
             const st = await fs.promises.stat(path.join(dir, entry.name));
             size = st.size;
-            mtime = st.mtime.toLocaleString();
-            mtimeMs = st.mtimeMs || 0;
+            if (!scanning) {
+              mtime = st.mtime.toLocaleString();
+              mtimeMs = st.mtimeMs || 0;
+            }
           } catch (_) {}
-          const isDir = entry.isDirectory();
-          items[index] = { name: entry.name, isDir, size, sizeText: isDir ? '—' : formatSize(size), mtime, mtimeMs };
+          items[index] = scanning ? { name: entry.name, isDir, size }
+            : { name: entry.name, isDir, size, sizeText: isDir ? '—' : formatSize(size), mtime, mtimeMs };
         }
       };
       await Promise.all(Array.from({ length: Math.min(names.length, LOCAL_STAT_CONCURRENCY) }, readStats));
@@ -103,9 +111,15 @@ class LocalFiles {
     return { ok: true };
   }
 
-  localUnlink(p, isDir) {
-    if (isDir) fs.rmSync(p, { recursive: true, force: true });
-    else fs.unlinkSync(p);
+  async localUnlink(p, isDir) {
+    try {
+      if (isDir) await fs.promises.rm(p, { recursive: true, force: true });
+      else await fs.promises.unlink(p);
+    } catch (error) {
+      this.log?.warn('sftp', 'local delete failed', { path: p, code: error.code });
+      throw error;
+    }
+    this.log?.info('sftp', 'local entry deleted', { path: p, isDir });
     return { ok: true };
   }
 

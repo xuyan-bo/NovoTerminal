@@ -53,6 +53,14 @@ it('关闭中间页签后快捷键只关闭当前可见的下一枚', () => {
   expect(api.sshDisconnect.mock.calls).toEqual([['b'], ['c']]);
 });
 
+it('快捷键切回首页时保留首页组件和监控状态', () => {
+  openTab(ssh('first'));
+  const previous = store.tabRefreshKeys.home;
+  press('KeyT');
+  expect(store.activeTab).toBe('home');
+  expect(store.tabRefreshKeys.home).toBe(previous);
+});
+
 it('按住强制关闭组合键时只关闭一条页签', () => {
   openTab(ssh('first'));
   openTab(ssh('second'));

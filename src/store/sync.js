@@ -1,6 +1,6 @@
 import { toRaw } from 'vue';
 import { api, unwrap } from '@/src/api';
-import { applySettings } from '@/src/i18n';
+import { applySettings, i18n } from '@/src/i18n';
 import { store } from '@/src/store/state';
 import { dashboard, loadDashboard } from '@/src/store/dashboard';
 
@@ -60,7 +60,8 @@ export async function refresh() {
     store.activeAssetId = null;
     if (!groups.some((group) => group.id === store.activeGroupId)) store.activeGroupId = null;
   }
+  const locale = i18n.locale;
   if (snap && snap.settings) applySettings(snap.settings);
   loadDashboard(snap && snap.settings);
-  store.localeTick++;
+  if (i18n.locale !== locale) store.localeTick++;
 }

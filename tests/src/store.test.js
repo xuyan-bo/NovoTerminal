@@ -5,13 +5,48 @@ import { reconcileLayout, layoutMoveTab } from '@/src/store/tabs/layout';
 import { applyDetached, applyGroupTabs, moveTabToWindow, setDockTarget, setPendingRegionDrop } from '@/src/store/tabs/docking';
 import { collectRegionTabs, findRegion, layoutLeaves, pruneLayout, regionOfTab } from '@/src/lib/tabLayout';
 import SideBar from '@/src/components/panels/SideBar.vue';
+import { applySettings, i18n } from '@/src/i18n';
 
 vi.mock('@/src/api', async (load) => ({
   ...await load(),
-  api: { getSnapshot: vi.fn(), sessionTabMove: vi.fn(), updateSettings: vi.fn(), updateGroup: vi.fn(), reorderAsset: vi.fn(), logWrite: vi.fn() },
+  api: { getSnapshot: vi.fn(), sessionTabMove: vi.fn(), sessionConnect: vi.fn(), updateSettings: vi.fn(), updateGroup: vi.fn(), reorderAsset: vi.fn(), logWrite: vi.fn() },
 }));
 
 vi.mock('@/src/i18n', async (load) => ({ ...await load(), applySettings: vi.fn() }));
+
+it('外置连接通过最近记录事件更新首页，无需重复请求完整快照', async () => {
+  const previous = store.snapshot.recent;
+  const recent = [{ id: 'fixture', method: 'rdp', port: 3389 }];
+  const snapshotCalls = api.getSnapshot.mock.calls.length;
+  api.sessionConnect.mockResolvedValueOnce({ sessionId: 'external' });
+  try {
+    await connectAsset({ id: 'fixture' }, { id: 'rdp', advanced: { engine: 'external' } });
+    expect(api.sessionConnect).toHaveBeenCalledExactlyOnceWith({ assetId: 'fixture', methodId: 'rdp' });
+    onStoreChanged({ reason: 'recent', recent });
+    expect(store.snapshot.recent).toEqual(recent);
+    expect(api.getSnapshot.mock.calls).toHaveLength(snapshotCalls);
+  } finally {
+    store.snapshot.recent = previous;
+  }
+});
+
+it('资产快照刷新只在语言真正切换时通知文案和图表', async () => {
+  const previous = { snapshot: store.snapshot, localeTick: store.localeTick };
+  const { locale } = i18n;
+  try {
+    api.getSnapshot.mockResolvedValueOnce({ groups: [], settings: { lang: locale } });
+    await refresh();
+    expect(store.localeTick).toBe(previous.localeTick);
+    const lang = locale === 'zh' ? 'en' : 'zh';
+    applySettings.mockImplementationOnce(() => { i18n.locale = lang; });
+    api.getSnapshot.mockResolvedValueOnce({ groups: [], settings: { lang } });
+    await refresh();
+    expect(store.localeTick).toBe(previous.localeTick + 1);
+  } finally {
+    i18n.locale = locale;
+    Object.assign(store, previous);
+  }
+});
 
 it('外部临时会话只加入页签且搬运描述符不携带凭据，不改资产与最近记录', async () => {
   const previous = { tabs: store.tabs, layout: store.layout, activeTab: store.activeTab, workspaceMode: store.workspaceMode };
@@ -77,6 +112,30 @@ it('栏内页签拖到自身前时不改变顺序', () => {
     layoutMoveTab('first', 'main', 'first');
     expect(store.layout.tabs).toEqual(tabs);
   } finally {
+    Object.assign(store, previous);
+  }
+});
+
+it('数千个页签批量加入分屏时保留原栏内顺序，未重建的会话不登记交接', () => {
+  const previous = { tabs: store.tabs, layout: store.layout, activeTab: store.activeTab };
+  const existing = Array.from({ length: 2500 }, (_, i) => `existing-${i}`);
+  const added = Array.from({ length: 2500 }, (_, i) => `added-${i}`);
+  const mainIds = ['home', ...existing.slice().reverse()];
+  const left = { type: 'group', id: 'left', tabs: mainIds, active: 'home' };
+  const right = { type: 'group', id: 'right', tabs: ['peer'], active: 'peer' };
+  store.layout = { type: 'split', a: left, b: right };
+  store.activeTab = added[added.length - 1];
+  store.tabs = ['home', 'peer', ...existing.flatMap((id, i) => [id, added[i]])]
+    .map((id) => ({ id, kind: 'ssh', liveSessionId: id }));
+  const queue = vi.spyOn(globalThis, 'queueMicrotask');
+  try {
+    reconcileLayout();
+    expect(queue).not.toHaveBeenCalled();
+    expect(store.layout.a.tabs).toEqual(['home', ...existing.slice().reverse().flatMap((id, i) => [id, added[added.length - 1 - i]])]);
+    expect(store.layout.a.active).toBe(store.activeTab);
+    expect(store.layout.b.tabs).toEqual(['peer']);
+  } finally {
+    queue.mockRestore();
     Object.assign(store, previous);
   }
 });

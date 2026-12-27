@@ -108,3 +108,16 @@ it('刷新跨过首页继续扫描，直到找到已见记录', async () => {
   await widget.refreshTop();
   expect(widget.rows).toHaveLength(621);
 });
+
+it('翻页中途失败时仍显示已读取的记录，从失败页续读', async () => {
+  api.logList.mockResolvedValueOnce({ total: 2, entries: [entry('first')] })
+    .mockRejectedValueOnce(new Error('temporary failure'))
+    .mockResolvedValueOnce({ total: 2, entries: [entry('second')] });
+  const widget = createWidget();
+  widget.rows = [{ key: 'recent-placeholder' }];
+  await widget.loadMore();
+  expect(widget.rows.map(({ key }) => key)).toEqual(['first']);
+  await widget.loadMore();
+  expect(widget.rows.map(({ key }) => key)).toEqual(['first', 'second']);
+  expect(api.logList.mock.calls.map(([query]) => query.offset)).toEqual([0, 1, 1]);
+});

@@ -221,8 +221,6 @@ export default {
       if (!out.length && !this.dragPayload) {
         const txt = dt.getData('text/plain') || '';
         const uri = dt.getData('text/uri-list') || '';
-        const candidates = [];
-        if (txt) candidates.push(txt);
         if (uri) {
           uri.split(/\r?\n/).forEach((line) => {
             if (!/^file:\/\//i.test(line) || !URL.canParse(line)) return;
@@ -237,23 +235,18 @@ export default {
             if (url.hostname) {
               if (api.platform !== 'win32' || p === '/') return;
               p = '\\\\' + url.hostname + p.replace(/\//g, '\\');
-            } else if (/^\/[A-Za-z]:/.test(p)) {
+            } else if (api.platform === 'win32' && /^\/[A-Za-z]:\//.test(p)) {
               p = p.slice(1).replace(/\//g, '\\');
             }
-            candidates.push(p);
+            if (isAbsLocalPath(p)) push(p);
           });
         }
-        candidates.forEach((raw) => {
-          const line = String(raw).trim();
-          if (!line || line.charAt(0) === '{') return;
-          if (isAbsLocalPath(line)) {
-            // may contain multiple paths separated by newline
-            line.split(/\r?\n/).forEach((one) => {
-              const p = one.trim();
-              if (isAbsLocalPath(p)) push(p);
-            });
-          }
-        });
+        if (!out.length && txt) {
+          txt.split(/\r?\n/).forEach((line) => {
+            const p = line.trim();
+            if (isAbsLocalPath(p)) push(p);
+          });
+        }
       }
     } catch (err) {
       if (api.logWrite) {

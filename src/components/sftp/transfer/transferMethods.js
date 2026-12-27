@@ -308,7 +308,7 @@ export default {
           if (!active()) return;
           while (active() && state.paused) await this.waitForResume(state);
           if (!active()) return;
-          const listing = unwrap(await (upload ? api.sftpLocalList(cur.source) : api.sftpList(connId, cur.source)));
+          const listing = unwrap(await (upload ? api.sftpLocalList(cur.source, 'scan') : api.sftpList(connId, cur.source, 'scan')));
           if (!active()) return;
           const entries = (listing.items || []).filter((entry) => !entry.isParent && entry.name !== '.' && entry.name !== '..');
           const rows = this.addDiscoveredChildren(s, root, cur.row, entries, direction, (entry) => ({

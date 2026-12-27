@@ -61,7 +61,7 @@ beforeEach(async () => {
         sftp.on('REALPATH', (id) => sftp.name(id, [{ filename: '/', longname: '/', attrs: {} }]));
         sftp.on('OPENDIR', (id) => {
           channel.directories++;
-          sftp.handle(id, Buffer.from('directory'));
+          sftp.handle(id, Buffer.from(`directory-${channel.directories}`));
         });
         sftp.on('READDIR', (id, handle) => {
           const key = handle.toString();
@@ -164,6 +164,23 @@ it('真实 Worker 通过认证建立两个通道，保留文件头 Buffer 和错
   await expect(service.localExists(local)).resolves.toMatchObject({ exists: true, size: 0 });
 });
 
+it('文件面板通过 Worker 接收紧凑目录，本地和远端普通调用仍返回完整条目', async () => {
+  const { connId } = await open();
+  await service.localCreateFile(root, '文档.txt');
+  for (const [list, args] of [[service.localList, [root]], [service.list, [connId, '/']]]) {
+    const regular = await list.call(service, ...args);
+    const compact = await list.call(service, ...args, true);
+    expect(compact).toMatchObject({ path: regular.path, sortLocale: Intl.Collator().resolvedOptions().locale });
+    expect(compact.items).toBeUndefined();
+    expect(ArrayBuffer.isView(compact.rows)).toBe(true);
+    expect(JSON.parse(new TextDecoder().decode(compact.rows))).toEqual(regular.items.map((item) => [
+      item.name, item.isDir, item.size, item.sizeText, item.mtime, item.mtimeMs, item.mode ?? null,
+    ]));
+    const scanned = await list.call(service, ...args, 'scan');
+    expect(scanned.items).toEqual(regular.items.map(({ name, isDir, size }) => ({ name, isDir, size: isDir ? 0 : size })));
+  }
+});
+
 it('连接成功后的重协商仍通过主线程验证主机密钥', async () => {
   const verifyHostKey = vi.fn(async () => true);
   const { connId } = await open({ verifyHostKey });
@@ -188,9 +205,11 @@ it('传输请求未完成时目录通道仍可返回，下载继续并保持内�
   expect(channels[1].reads).toBeGreaterThan(0);
   expect(channels[1].directories).toBe(0);
   expect((await service.listTasks(connId)).find((task) => task.taskId === taskId).status).toBe('running');
+  expect(await service.listTasks(connId, true)).toEqual([]);
   holdReads = false;
   for (const reply of pendingReads.splice(0)) reply();
   await vi.waitFor(async () => expect((await service.listTasks(connId)).find((task) => task.taskId === taskId).status).toBe('done'));
+  expect(await service.listTasks(connId, true)).toMatchObject([{ taskId, status: 'done' }]);
   expect(fs.readFileSync(localPath)).toEqual(files.get('/large'));
 });
 
@@ -201,6 +220,25 @@ it('多个大块下载争用窗口时，等待中的分片必须读完才能提�
   await vi.waitFor(async () => expect((await service.listTasks(connId)).filter((task) => task.status === 'done')).toHaveLength(16), { timeout: 5000 });
   for (const name of names) expect(fs.readFileSync(name)).toEqual(files.get('/large'));
 });
+
+it('256 个小文件在回环 SFTP 上分批上传，目录连接保持可用且临时文件全部清理', async () => {
+  const { connId } = await open();
+  const names = Array.from({ length: 256 }, (_, i) => `small-${i}`);
+  for (const name of names) fs.writeFileSync(path.join(root, name), name);
+  const listing = await service.localList(root, 'scan');
+  expect(listing.items).toHaveLength(names.length);
+  for (let offset = 0; offset < names.length; offset += 32) {
+    const batch = names.slice(offset, offset + 32).map(async (name) => {
+      const done = Promise.withResolvers();
+      await service.upload({ connId, localPath: path.join(root, name), remotePath: `/${name}`, onSettled: done.resolve });
+      expect(await done.promise).toBe('done');
+    });
+    if (offset === 0) expect((await service.list(connId, '/', 'scan')).items).toEqual([{ name: 'large', size: 512 * 1024, isDir: false }]);
+    await Promise.all(batch);
+  }
+  for (const name of names) expect(files.get(`/${name}`).toString()).toBe(name);
+  expect([...files.keys()].some((name) => name.endsWith('.part'))).toBe(false);
+}, 15000);
 
 it('上传完成回调跨线程仅执行一次，任务权限在 Worker 内校验', async () => {
   const { connId } = await open();

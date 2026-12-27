@@ -42,6 +42,7 @@ export function closeTab(id, expectedTab) {
     tab.liveSessionId = null;
   }
   store.tabs.splice(i, 1);
+  delete store.tabRefreshKeys[id];
   // 分屏布局同步摘除：区域空了就地收拢，视图立刻卸载而不是等下一帧快照。
   removeTabFromLayout(id);
   // 独立窗口里的页签归主进程记账：主窗口那份副本要靠这条广播一起消失。
@@ -52,8 +53,9 @@ export function closeTab(id, expectedTab) {
 
 export function refreshSessionTab(id) {
   const tab = findTab(id);
-  if (tab) tab.liveSessionId = null;
-  store.tabRefreshKeys = { ...store.tabRefreshKeys, [id]: (store.tabRefreshKeys[id] || 0) + 1 };
+  if (!tab || tab.detached || !getProtocol(tab.kind)?.component) return;
+  tab.liveSessionId = null;
+  store.tabRefreshKeys[id] = (store.tabRefreshKeys[id] || 0) + 1;
 }
 
 /**

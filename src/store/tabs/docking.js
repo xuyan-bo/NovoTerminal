@@ -93,6 +93,10 @@ export function applyGroupTabs(tabs) {
       liveSessionId: held ? held.liveSessionId || null : tab.liveSessionId || null,
     });
   });
+  const incomingIds = new Set(list.map((tab) => tab.id));
+  for (const id of Object.keys(store.tabRefreshKeys)) {
+    if (!incomingIds.has(id)) delete store.tabRefreshKeys[id];
+  }
   store.tabs = list;
   const added = list.filter((tab) => !previous.has(tab.id));
   if (added.length === 1 && previous.has(store.activeTab)) store.activeTab = added[0].id;
@@ -223,6 +227,7 @@ export function dropDetachedTab(tabId) {
   const i = store.tabs.findIndex((tab) => tab.id === tabId);
   if (i < 0) return;
   const [tab] = store.tabs.splice(i, 1);
+  delete store.tabRefreshKeys[tabId];
   // A window closed before it took the connection over leaves that session owned here with no view.
   if (tab.detached && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId && api.sshDisconnect) {
     api.sshDisconnect(tab.liveSessionId).catch(() => {});

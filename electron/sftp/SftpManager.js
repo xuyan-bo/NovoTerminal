@@ -726,8 +726,10 @@ class SftpManager {
   /** Polled every second by each SFTP session, so only live tasks of that connection are
    *  reported; a queued task's row already exists in the tree and gets its running transition
    *  through the progress event. */
-  listTasks(connId) {
-    const live = [...(this.reportedTasks.get(connId) || [])].filter((task) => task.status !== 'queued');
+  listTasks(connId, finishedOnly = false) {
+    const reported = this.reportedTasks.get(connId);
+    if (!reported) return [];
+    const live = [...reported].filter((task) => finishedOnly ? isFinished(task) : task.status !== 'queued');
     return live.map((task) => ({
       taskId: task.taskId,
       name: task.name,

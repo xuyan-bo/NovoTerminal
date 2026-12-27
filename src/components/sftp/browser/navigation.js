@@ -81,6 +81,9 @@ export default {
   remoteUp(s) {
     this.goRemote(s, parentRemote(s.remotePath));
   },
+  refreshRemote(s) {
+    return this.goRemote(s, s.directoryReady === false ? s.remoteHome : s.remotePath);
+  },
   onSortChange(side, key) {
     const cur = side === 'local' ? this.localSort : this.remoteSort;
     const next =

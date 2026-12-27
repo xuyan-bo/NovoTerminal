@@ -39,6 +39,7 @@ function createSession(meta, id, seq) {
     remoteLoading: false,
     directoryReady: false,
     remoteListConnId: null,
+    taskPollConnId: null,
     tasks: [],
     // Tree bookkeeping is per session so a background transfer keeps updating its own rows.
     folderStates: new Map(),

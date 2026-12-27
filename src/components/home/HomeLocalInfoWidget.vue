@@ -230,21 +230,25 @@ export default {
       };
     },
     ensureChart(name, el) {
-      if (!el || !el.clientWidth) return null;
+      const width = el?.clientWidth;
+      const height = el?.clientHeight;
+      if (!width || !height) return null;
       const existing = this._charts[name];
       if (existing) {
-        if (existing.getDom() === el) return existing;
+        if (existing.getDom() === el) {
+          if (existing.getWidth() !== width || existing.getHeight() !== height) existing.resize({ width, height });
+          return existing;
+        }
         try {
           existing.dispose();
         } catch (_) {}
       }
-      this._charts[name] = echarts.init(el);
+      this._charts[name] = echarts.init(el, null, { width, height });
       return this._charts[name];
     },
-    renderDonut(name, pct, color) {
+    renderDonut(name, pct, color, c) {
       const chart = this.ensureChart(name, this.$refs[name]);
       if (!chart) return;
-      const c = this.palette();
       // 与资产性能监控卡片同一个口径：一条已用进度 + 底色轨道，环心读数就是这条进度的占比
       const data = [
         { value: Math.max(0.1, pct), itemStyle: { color } },
@@ -267,12 +271,10 @@ export default {
         },
         true
       );
-      chart.resize();
     },
-    renderTrend(name, el, hist, color, label) {
+    renderTrend(name, el, hist, color, label, c) {
       const chart = this.ensureChart(name, el);
       if (!chart) return;
-      const c = this.palette();
       // 走势条只有 20~40px 高，按迷你图渲染：去掉坐标轴与网格，只留曲线和悬停读数
       chart.setOption(
         {
@@ -319,16 +321,16 @@ export default {
         },
         true
       );
-      chart.resize();
     },
     renderAll() {
+      if (!this.visible || this._disposed) return;
       const c = this.palette();
       // 图例圆点与环形扇区共用这两个色，颜色不脱节，也和资产性能监控的水位色一致
       this.tones = { cpu: toneOf(this.cpuPercent, c, c.accent), mem: toneOf(this.memPercent, c, c.success) };
-      this.renderDonut('cpuDonut', this.cpuPercent, this.tones.cpu);
-      this.renderDonut('memDonut', this.memPercent, this.tones.mem);
-      this.renderTrend('cpuTrend', this.$refs.cpuTrend, this.cpuHist, this.tones.cpu, 'CPU');
-      this.renderTrend('memTrend', this.$refs.memTrend, this.memHist, this.tones.mem, this.$t('home.w.mem'));
+      this.renderDonut('cpuDonut', this.cpuPercent, this.tones.cpu, c);
+      this.renderDonut('memDonut', this.memPercent, this.tones.mem, c);
+      this.renderTrend('cpuTrend', this.$refs.cpuTrend, this.cpuHist, this.tones.cpu, 'CPU', c);
+      this.renderTrend('memTrend', this.$refs.memTrend, this.memHist, this.tones.mem, this.$t('home.w.mem'), c);
     },
     queueRender() {
       // 隐藏时容器尺寸为零，重画没有意义；回首页 ResizeObserver 会再触发一次

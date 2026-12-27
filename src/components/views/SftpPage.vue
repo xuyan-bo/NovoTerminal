@@ -116,7 +116,7 @@
               @navigate="goRemote(s, $event)"
               @up="remoteUp(s)"
               @home="goRemote(s, s.remoteHome || '/')"
-              @refresh="goRemote(s, s.remotePath)"
+              @refresh="refreshRemote(s)"
               @item-dbl="onRemoteDbl(s, $event)"
               @blank-context="onBlankCtx"
               @item-context="onItemCtx"
@@ -353,21 +353,23 @@ export default {
       this.updateTabArrows();
     });
 
-    await this.bootLocal();
-    if (this._destroyed) return;
-    if (api.sftpSessionsReady) {
-      try {
-        const r = unwrap(await api.sftpSessionsReady());
-        (r && r.sessions ? r.sessions : []).forEach((meta) => this.addSession(meta));
-      } catch (_) {}
-    }
-    if (this._destroyed) return;
+    this.bootLocal();
     this._pollTimer = setInterval(() => {
       this.sessions.forEach((s) => {
         if (s.connId && (this.hasActiveTransfer(s) || s.tasks.some((task) => task.status === 'done'))) this.syncTasks(s);
       });
     }, 1000);
     window.addEventListener('beforeunload', this.onUnload);
+    if (api.sftpSessionsReady) {
+      try {
+        const r = unwrap(await api.sftpSessionsReady());
+        if (this._destroyed) return;
+        if (!this.localHome && r?.localHome) this.localHome = r.localHome;
+        (r?.sessions || []).forEach((meta) => this.addSession(meta));
+      } catch (error) {
+        api.logWrite?.({ level: 'warn', source: 'sftp', message: 'panel readiness failed', meta: { code: error.code } })?.catch(() => {});
+      }
+    }
   },
   beforeUnmount() {
     this._destroyed = true;

@@ -140,14 +140,17 @@ export default {
         width: `${this.gridWidth}px`,
       };
     },
+    expandedIds() {
+      return new Set(this.expandedKeys);
+    },
     flatRows() {
       const out = [];
-      const expanded = this.expandedKeys || [];
+      const expanded = this.expandedIds;
       const walk = (rows, depth) => {
         for (const row of rows || []) {
           if (!row) continue;
           out.push({ row, depth });
-          if (this.isContainer(row) && expanded.indexOf(row.taskId) >= 0) {
+          if (this.isContainer(row) && expanded.has(row.taskId)) {
             walk(row.children || [], depth + 1);
           }
         }
@@ -201,7 +204,7 @@ export default {
       return !!(row && (row.isFolder || row.isDir) && row.hasChildren);
     },
     isExpanded(row) {
-      return (this.expandedKeys || []).indexOf(row.taskId) >= 0;
+      return this.expandedIds.has(row.taskId);
     },
     toggleExpand(row) {
       this.$emit('expand-change', row);

@@ -36,7 +36,7 @@ it('终端积压到上限后暂停读取，只在消费确认或换宿主后恢�
   expect(output.replay().join('')).toBe(chunk.repeat(16));
 });
 
-it('输出历史按字符限额淘汰最早分片，压缩数组后仍按原顺序回放', () => {
+it('输出历史按字符限额淘汰最早分片，并按原顺序回放', () => {
   const TerminalOutput = require('@/electron/session/TerminalOutput');
   const output = new TerminalOutput(() => {});
   const chunks = Array.from({ length: 2400 }, (_, index) => String(index).padStart(4, '0').repeat(128));
@@ -45,6 +45,27 @@ it('输出历史按字符限额淘汰最早分片，压缩数组后仍按原顺�
     const replay = output.replay();
     expect(replay).toHaveLength(16);
     expect(replay.join('')).toBe(chunks.slice(-1024).join(''));
+  } finally {
+    output.clearPending();
+  }
+});
+
+it('60 万个短分片合并为少量历史块，未发送的尾部也能正确回放', () => {
+  const TerminalOutput = require('@/electron/session/TerminalOutput');
+  const output = new TerminalOutput(() => {});
+  const cycle = '0123456789abcdefghijklmnopqrstuv';
+  const text = cycle.repeat(18750) + '最近😀';
+  try {
+    for (let i = 0; i < text.length - '最近😀'.length; i++) {
+      output.push(text[i]);
+      if (i % 32 === 31) output.flush();
+    }
+    output.push('最近😀');
+    const expected = text.slice(-512 * 1024);
+    expect(output.chunks.length).toBeLessThan(24);
+    expect(output.replay().join('')).toBe(expected);
+    output.flush();
+    expect(output.replay().join('')).toBe(expected);
   } finally {
     output.clearPending();
   }

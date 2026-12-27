@@ -4,6 +4,7 @@
  */
 const fs = require('fs');
 const fsp = require('fs/promises');
+const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
 const { BrowserWindow, clipboard, dialog } = require('electron');
@@ -129,7 +130,7 @@ module.exports = function registerSftpIpc(ctx) {
     }
     sftpWindow.ready = true;
     const sessions = sftpPendingSessions.splice(0, sftpPendingSessions.length);
-    return { ok: true, sessions };
+    return { ok: true, sessions, localHome: os.homedir() };
   }, true);
 
   /** 面板对关窗询问的答复：确认后解除拦截并真正关窗，面板内会话随 webContents 一起结束。 */
@@ -224,23 +225,16 @@ module.exports = function registerSftpIpc(ctx) {
       }
     }
   }, true);
-  function panelListing({ items, ...rest }) {
-    const rows = items.map(({ name, isDir, size, sizeText, mtime, mtimeMs, mode }) => [name, isDir, size, sizeText, mtime, mtimeMs, mode]);
-    return { ...rest, rows: Buffer.from(JSON.stringify(rows), 'utf8'), sortLocale: Intl.Collator().resolvedOptions().locale };
-  }
-  handle('sftp:list', async (sender, connId, remotePath, compact) => {
-    const listing = await sftpManager.list(sftpConnOwner(sender, connId), sftpRemotePath(remotePath));
-    return compact === true ? panelListing(listing) : listing;
-  }, true);
+  const listingMode = (mode) => mode === 'scan' ? mode : mode === true;
+  handle('sftp:list', (sender, connId, remotePath, mode) =>
+    sftpManager.list(sftpConnOwner(sender, connId), sftpRemotePath(remotePath), listingMode(mode)), true);
   handle('sftp:stat', (sender, connId, remotePath) => sftpManager.stat(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
   handle('sftp:edit-local', (sender, p) => editManager.openLocal(sftpLocalPath(p)), true);
   handle('sftp:edit-open', (sender, connId, remotePath) =>
     editManager.openRemote({ ownerId: sender.id, connId: sftpConnOwner(sender, connId), remotePath: sftpRemotePath(remotePath) }), true);
   handle('sftp:local-exists', (sender, p) => sftpManager.localExists(sftpLocalPath(p)), true);
-  handle('sftp:local-list', async (sender, p, compact) => {
-    const listing = await sftpManager.localList(sftpLocalPathOrHome(p));
-    return compact === true ? panelListing(listing) : listing;
-  }, true);
+  handle('sftp:local-list', (sender, p, mode) =>
+    sftpManager.localList(sftpLocalPathOrHome(p), listingMode(mode)), true);
   handle('sftp:drives', () => sftpManager.drives(), true);
   handle('sftp:mkdir', (sender, connId, remotePath) => sftpManager.mkdir(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
   handle('sftp:mkdirp', (sender, connId, remotePath) => sftpManager.mkdirp(sftpConnOwner(sender, connId), sftpRemotePath(remotePath)), true);
@@ -290,7 +284,8 @@ module.exports = function registerSftpIpc(ctx) {
   handle('sftp:cancel', async (sender, taskId) => sftpManager.markCanceled((await sftpTaskOwner(sender, taskId))[0]), true);
   handle('sftp:pause-batch', async (sender, ids, pause) => sftpManager.pauseTasks(await sftpTaskOwner(sender, ids), !!pause), true);
   handle('sftp:cancel-batch', async (sender, ids) => sftpManager.cancelTasks(await sftpTaskOwner(sender, ids)), true);
-  handle('sftp:tasks', (sender, connId) => sftpManager.listTasks(sftpConnOwner(sender, connId)), true);
+  handle('sftp:tasks', (sender, connId, finishedOnly) =>
+    sftpManager.listTasks(sftpConnOwner(sender, connId), finishedOnly === true), true);
   handle('sftp:close', (sender, connId) => {
     const rec = sftpManager.conns.get(connId);
     if (rec && rec.ownerId !== sender.id) throw sftpNotOwner();

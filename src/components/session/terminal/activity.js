@@ -1,4 +1,4 @@
-import { store } from '@/src/store';
+import { findTab } from '@/src/store';
 
 export default {
   /**
@@ -6,7 +6,7 @@ export default {
    * 用户切回来、点它即清除；只改点的颜色，不加感叹号。
    */
   markTabActivity() {
-    const tab = store.tabs.find((t) => t.id === this.sessionId);
+    const tab = findTab(this.sessionId);
     if (!tab || tab.activity || this.isWatched()) return;
     tab.activity = true;
   },
@@ -56,7 +56,7 @@ export default {
 
   clearTabActivity() {
     this._watchAt = 0;
-    const tab = store.tabs.find((t) => t.id === this.sessionId);
+    const tab = findTab(this.sessionId);
     if (tab && tab.activity) tab.activity = false;
   },
 

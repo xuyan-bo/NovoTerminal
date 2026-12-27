@@ -88,6 +88,7 @@ import {
   store,
   tabDrag,
   api,
+  findTab,
   moveTabToWindow,
   detachTab,
   setDockTarget,
@@ -248,9 +249,7 @@ export default {
       };
     },
     /* ---- 树与页签的只读辅助 ---- */
-    findTab(id) {
-      return store.tabs.find((tab) => tab.id === id) || null;
-    },
+    findTab,
     kindOf(tid) {
       const tab = this.findTab(tid);
       return tab && tab.kind ? tab.kind : '';
@@ -378,8 +377,7 @@ export default {
         }
         return;
       }
-      const parked = store.tabs.find((t) => t.id === tabId && t.detached);
-      if (!parked) return;
+      if (!findTab(tabId)?.detached) return;
       setDockTarget(tabId, null, this.node.id, zone);
       try {
         await moveTabToWindow(tabId, null, true);

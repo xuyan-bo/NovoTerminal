@@ -12,7 +12,7 @@ const { SFTP_WORKER_METHODS } = require('@/electron/sftp/workerMethods');
 const methods = new Set([...SFTP_WORKER_METHODS, 'openSession', 'upload', 'closeSession', 'closeOwner', 'destroyAll']);
 const challenges = new Map();
 let challengeSeq = 0;
-const post = (message) => parentPort.postMessage(message);
+const post = (message, transferList) => parentPort.postMessage(message, transferList);
 const errorData = (error) => ({ message: error.message, code: error.code, detail: error.detail });
 const log = Object.fromEntries(['info', 'warn', 'error'].map((level) => [level,
   (source, message, meta) => post({ type: 'log', level, source, message, meta }),
@@ -66,6 +66,14 @@ parentPort.on('message', async (message) => {
       const conn = manager.conns.get(value.connId);
       if (!conn || conn.closing) throw Object.assign(new Error('SFTP canceled'), { code: 'SFTP_CANCELED' });
       post({ type: 'opened', id, conn: { connId: conn.connId, ownerId: conn.ownerId, assetId: conn.assetId } });
+    }
+    if ((method === 'list' && args[2] === true) || (method === 'localList' && args[1] === true)) {
+      const { items, ...rest } = value;
+      const listing = items.map(({ name, isDir, size, sizeText, mtime, mtimeMs, mode }) => [name, isDir, size, sizeText, mtime, mtimeMs, mode]);
+      const rows = new TextEncoder().encode(JSON.stringify(listing));
+      const sortLocale = Intl.Collator().resolvedOptions().locale;
+      post({ type: 'response', id, value: { ...rest, rows, sortLocale } }, [rows.buffer]);
+      return;
     }
     post({ type: 'response', id, value });
   } catch (error) {

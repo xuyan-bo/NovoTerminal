@@ -4,7 +4,7 @@
       <div class="d-head">
         <span class="d-name">{{ state.name }}</span>
         <span class="d-host">{{ state.host }}:{{ state.port }}</span>
-        <span v-if="uptimeText()" class="d-uptime mono"><span class="d-up-lbl">{{ $t('home.w.uptime') }}</span>{{ uptimeText() }}</span>
+        <span v-if="uptimeText" class="d-uptime mono"><span class="d-up-lbl">{{ $t('home.w.uptime') }}</span>{{ uptimeText }}</span>
         <span v-if="state.status === 'connecting'" class="d-wait">{{ $t('home.w.connecting') }}</span>
         <span v-else-if="state.status !== 'ok'" class="d-down">{{ $t('home.w.fail') }}</span>
       </div>
@@ -68,11 +68,24 @@ export default {
     state: { type: Object, required: true },
     snapshot: Object,
     history: Object,
+    chartVisible: { type: Boolean, default: true },
     themeTick: Number,
   },
   emits: ['retry'],
+  computed: {
+    uptimeText() {
+      const sec = Number(this.snapshot?.uptimeSec) || 0;
+      if (!sec) return '';
+      const d = Math.floor(sec / 86400);
+      const h = String(Math.floor((sec % 86400) / 3600)).padStart(2, '0');
+      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+      return (d ? t('monitor.uptimeDays', { n: d }) + ' ' : '') + `${h}:${m}`;
+    },
+  },
   created() {
     this._chart = null;
+    this._chartWidth = 0;
+    this._chartHeight = 0;
     this._observer = null;
   },
   mounted() {
@@ -149,15 +162,6 @@ export default {
       const d = this.diskOf();
       return d ? `${d.mount || ''} ${this.fmtGB(d.usedGB)}/${this.fmtGB(d.totalGB)}`.trim() : '';
     },
-    uptimeText() {
-      const s = this.snapshot;
-      const sec = Number(s && s.uptimeSec) || 0;
-      if (!sec) return '';
-      const d = Math.floor(sec / 86400);
-      const h = String(Math.floor((sec % 86400) / 3600)).padStart(2, '0');
-      const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
-      return (d ? d + '天 ' : '') + `${h}:${m}`;
-    },
     rxKBs() {
       const s = this.snapshot;
       return s && s.net ? s.net.rxKBs : null;
@@ -186,11 +190,18 @@ export default {
         this._chart = null;
         return;
       }
-      if (!el.clientWidth || !el.clientHeight) return;
-      const chart = this._chart ||= echarts.init(el);
+      if (!this.chartVisible) return;
+      const width = el.clientWidth;
+      const height = el.clientHeight;
+      if (!width || !height) return;
+      if (!this._chart) this._chart = echarts.init(el);
+      else if (width !== this._chartWidth || height !== this._chartHeight) this._chart.resize();
+      this._chartWidth = width;
+      this._chartHeight = height;
+      const chart = this._chart;
       const c = this.palette();
       // 卡片矮时网络图只剩几十像素：按迷你图渲染，省掉坐标刻度留出曲线空间
-      const compact = el.clientHeight < 80;
+      const compact = height < 80;
       chart.setOption(
         {
           animation: false,
@@ -246,7 +257,6 @@ export default {
         },
         true
       );
-      chart.resize();
     },
   },
 };

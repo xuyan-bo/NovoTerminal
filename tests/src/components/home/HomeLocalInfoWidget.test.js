@@ -98,3 +98,15 @@ it('运行天数沿用已有双语文案', () => {
   setLocale('zh');
   expect(HomeLocalInfoWidget.computed.uptimeText.call(view)).toBe('1 天 01:00');
 });
+
+it('本机图表只在容器尺寸变化时调整画布大小', () => {
+  const view = widget();
+  const el = { clientWidth: 180, clientHeight: 120 };
+  const chart = { getDom: () => el, getWidth: () => 180, getHeight: () => 120, resize: vi.fn() };
+  view._charts.cpuDonut = chart;
+  expect(view.ensureChart('cpuDonut', el)).toBe(chart);
+  expect(chart.resize).not.toHaveBeenCalled();
+  el.clientWidth = 210;
+  expect(view.ensureChart('cpuDonut', el)).toBe(chart);
+  expect(chart.resize).toHaveBeenCalledExactlyOnceWith({ width: 210, height: 120 });
+});

@@ -251,14 +251,18 @@ export default {
     return folderActive;
   },
   async syncTasks(s) {
-    if (!s || !s.connId || !api.sftpTasks) return;
-    const connId = s.connId;
+    const connId = s?.connId;
+    if (!s?.alive || !connId || !api.sftpTasks || s.taskPollConnId === connId) return;
+    s.taskPollConnId = connId;
     try {
-      const list = unwrap(await api.sftpTasks(connId));
+      const list = unwrap(await api.sftpTasks(connId, true));
       if (!s.alive || s.connId !== connId) return;
       if (!Array.isArray(list)) return;
       for (const task of list) {
-        if (task && s.rowByXferId.has(task.taskId)) this.mergeTask(s, task);
+        // 进度事件比快照新，只有不会回退的终态适合从轮询结果补齐。
+        if (task && this.isTaskFinished(task) && (s.rowByXferId.has(task.taskId) || s.standaloneById.has(task.taskId))) {
+          this.queueProgress(s, task);
+        }
       }
       const next = [];
       const dropped = [];
@@ -282,7 +286,7 @@ export default {
       s.syncFailed = false;
     } catch (e) {
       // 这条每秒轮询只在刚坏和修好时各记一次，否则一次 IPC 故障会把日志刷满
-      if (s && !s.syncFailed) {
+      if (s.alive && s.connId === connId && !s.syncFailed) {
         s.syncFailed = true;
         api.logWrite?.({
           level: 'warn',
@@ -291,6 +295,8 @@ export default {
           meta: { connId, code: e.code || 'ERROR', message: e.message || String(e) },
         })?.catch(() => {});
       }
+    } finally {
+      if (s.taskPollConnId === connId) s.taskPollConnId = null;
     }
   },
   /** Pause the scan loop too, so queued files do not start while the folder is paused. */

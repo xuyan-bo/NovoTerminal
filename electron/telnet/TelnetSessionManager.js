@@ -108,7 +108,7 @@ class TelnetSessionManager {
       rec.connection.on('closed', onClosed);
       rec.connection.on('data', (data) => {
         if (this.sessions.get(sessionId) !== rec || rec.closedError) return;
-        const text = rec.decoder.write(Buffer.from(data));
+        const text = rec.decoder.write(data);
         if (text) this._emitOutput(rec, sessionId, text);
       });
 

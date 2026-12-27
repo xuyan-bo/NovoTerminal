@@ -206,6 +206,48 @@ it.each([
   expect(manager.pending.size).toBe(0);
 });
 
+it('回环 Telnet 连续接收 4 MiB 输出，背压恢复后逐字节完整且回放保持上限', async () => {
+  const { TelnetSessionManager } = require('@/electron/telnet/TelnetSessionManager');
+  const accepted = Promise.withResolvers();
+  const server = net.createServer(accepted.resolve);
+  const sessionId = 'telnet-pressure';
+  const text = '0123456789abcdef'.repeat(256 * 1024);
+  const parts = [];
+  let received = 0;
+  let ack = 0;
+  let consume = false;
+  const manager = new TelnetSessionManager({
+    send(channel, payload) {
+      if (channel !== 'ssh:data:' + sessionId) return;
+      const chunk = typeof payload === 'string' ? payload : payload.text;
+      received += chunk.length;
+      parts.push(chunk);
+      if (payload.ack) {
+        ack = payload.ack;
+        if (consume) queueMicrotask(() => manager.acknowledgeOutput(sessionId, payload.ack));
+      }
+    },
+  });
+  let peer;
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    await manager.connect({ requestId: sessionId, asset: { host: '127.0.0.1' }, method: { port: server.address().port } });
+    peer = await accepted.promise;
+    peer.write(text);
+    await vi.waitFor(() => expect(manager.sessions.get(sessionId)?.output.paused).toBe(true));
+    expect(received).toBeLessThan(text.length);
+    consume = true;
+    manager.acknowledgeOutput(sessionId, ack);
+    await vi.waitFor(() => expect(received).toBe(text.length), { timeout: 5000 });
+    expect(parts.join('')).toBe(text);
+    expect(manager.tail(sessionId).chunks.join('')).toBe(text.slice(-512 * 1024));
+  } finally {
+    manager.disconnect(sessionId);
+    peer?.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}, 10000);
+
 it.each(['ssh', 'telnet'])('关闭等待凭证的 %s 会话后不再启动连接或写最近记录', async (methodId) => {
   const registerSessionIpc = require('@/electron/ipc/session');
   const handlers = new Map();

@@ -5,7 +5,7 @@ import TerminalView from '@/src/components/views/TerminalView.vue';
 
 vi.mock('@/src/store', () => ({
   api: { onSshData: vi.fn(), onSshState: vi.fn(), sshAttach: vi.fn(), sshResize: vi.fn(), sshAcknowledgeOutput: vi.fn(), clipboardReadText: vi.fn(), monitorUiGet: vi.fn(), monitorUiSet: vi.fn(), monitorStart: vi.fn() },
-  refresh: async () => {},
+  findTab: vi.fn(),
   unwrap: (value) => value,
   store: {},
   findAsset: vi.fn(),

@@ -32,6 +32,18 @@ it('Windows 文件 URI 保留共享主机、解码文件名，并跳过损坏的
   }
 });
 
+it('POSIX 文件 URI 保留冒号目录、换行和末尾空格', () => {
+  const original = api.platform;
+  api.platform = 'linux';
+  try {
+    const dataTransfer = { getData: (type) => type === 'text/uri-list' ? 'file:///C:/report%0A2026%20' : '/C:/report' };
+    const files = dragDropMethods.collectExternalPaths.call({}, { dataTransfer });
+    expect(files.map((f) => f.path)).toEqual(['/C:/report\n2026 ']);
+  } finally {
+    api.platform = original;
+  }
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.useFakeTimers();
@@ -60,9 +72,27 @@ it('创建子目录不会挡住当前目录文件，子目录可同时扫描', a
   await vi.advanceTimersByTimeAsync(0);
   expect(api.sftpMkdirp).toHaveBeenCalledTimes(2);
   expect(api.sftpUpload).toHaveBeenCalledOnce();
+  expect(api.sftpLocalList).toHaveBeenCalledWith('C:/source', 'scan');
   first.resolve({ ok: true });
   second.resolve({ ok: true });
   await scanning;
+});
+
+it('大目录跳过上万个同名文件时保留兄弟下标并正确清除任务索引', () => {
+  const root = { taskId: 'root', isFolder: true, children: [] };
+  view.registerFolderRoot(session, root);
+  const entries = Array.from({ length: 12001 }, (_, i) => ({ name: `test-${i}`, size: 1 }));
+  const rows = view.addDiscoveredChildren(session, root, root, entries, 'upload', ({ name }) => ({
+    sourcePath: `/src/${name}`, targetPath: `/dst/${name}`, size: 1,
+  }));
+  const last = rows.at(-1);
+  const lookup = vi.spyOn(rows, 'indexOf');
+  for (let i = 0; i < entries.length - 1; i++) view.dropChildRow(session, rows[i]);
+  expect(lookup).not.toHaveBeenCalled();
+  expect(root.children.filter(Boolean)).toEqual([last]);
+  expect(session.rowByKey.size).toBe(1);
+  view.forgetFolderTree(session, root.taskId);
+  expect(session.rowByKey.size).toBe(0);
 });
 
 it('批量提交限制已接受但未完成的任务，完成后补充，取消会解除等待', async () => {
@@ -364,6 +394,24 @@ it('轮询和进度事件都按传输 ID 更新，路径相同的其他任务保
   expect(rejected.status).toBe('error');
   expect(rejected.xferId).toBeUndefined();
   expect(session.standaloneById.get('other')?.status).toBe('running');
+});
+
+it('轮询不重叠，旧快照不覆盖进行中的状态，并补齐漏掉的传输终态', async () => {
+  const response = Promise.withResolvers();
+  api.sftpTasks.mockReturnValueOnce(response.promise);
+  view.mergeTask(session, { taskId: 'running', status: 'running', transferred: 50 });
+  view.mergeTask(session, { taskId: 'failed', status: 'running' });
+  const syncing = view.syncTasks(session);
+  await view.syncTasks(session);
+  expect(api.sftpTasks).toHaveBeenCalledExactlyOnceWith(session.connId, true);
+  response.resolve([
+    { taskId: 'running', status: 'running', transferred: 10 },
+    { taskId: 'failed', status: 'error', name: 'failed' },
+  ]);
+  await syncing;
+  expect(session.standaloneById.get('running').transferred).toBe(50);
+  expect(session.standaloneById.get('failed').status).toBe('error');
+  expect(session.taskPollConnId).toBeNull();
 });
 
 it('批量暂停回包不会回退已完成子任务', async () => {

@@ -123,7 +123,7 @@ function createTelnetConnection({ host, port = 23, advanced, cols = 120, rows = 
 
   let state = 'data';
   let sbOption = null;
-  let sbPayload = [];
+  let sbFirstByte = null;
   let pendingCommand = 0;
   let settled = false;
   let closed = false;
@@ -178,13 +178,16 @@ function createTelnetConnection({ host, port = 23, advanced, cols = 120, rows = 
   };
 
   const handleSubnegotiation = () => {
-    const payload = sbPayload;
-    sbPayload = [];
-    if (sbOption === TTYPE && payload[0] === 1) sendTtype();
+    if (sbOption === TTYPE && sbFirstByte === 1) sendTtype();
+    sbFirstByte = null;
     sbOption = null;
   };
 
   const feed = (chunk) => {
+    if (state === 'data' && !chunk.includes(IAC)) {
+      emitter.emit('data', chunk);
+      return;
+    }
     const out = [];
     for (let i = 0; i < chunk.length; i += 1) {
       const byte = chunk[i];
@@ -200,7 +203,7 @@ function createTelnetConnection({ host, port = 23, advanced, cols = 120, rows = 
           pendingCommand = byte;
         } else if (byte === SB) {
           state = 'sb-opt';
-          sbPayload = [];
+          sbFirstByte = null;
         } else if (byte === NOP || byte === GA) {
           state = 'data';
         } else {
@@ -214,10 +217,10 @@ function createTelnetConnection({ host, port = 23, advanced, cols = 120, rows = 
         state = 'sb-body';
       } else if (state === 'sb-body') {
         if (byte === IAC) state = 'sb-iac';
-        else sbPayload.push(byte);
+        else sbFirstByte ??= byte;
       } else if (state === 'sb-iac') {
         if (byte === IAC) {
-          sbPayload.push(IAC);
+          sbFirstByte ??= IAC;
           state = 'sb-body';
         } else if (byte === SE) {
           handleSubnegotiation();

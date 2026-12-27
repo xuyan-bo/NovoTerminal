@@ -41,6 +41,10 @@ const CONTEXT_CALLS = 8;
 const AGENT_ENTRIES = 300;
 const PERMISSION_VALUES = ['ask', 'auto', 'full'];
 
+function usageStamp(st) {
+  return `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+
 function str(v, max) {
   return typeof v === 'string' ? v.slice(0, max) : '';
 }
@@ -225,7 +229,7 @@ class AiSessionStore {
         const st = await fsp.stat(file).catch(() => null);
         const old = files[name];
         if (!st) return old?.summary ? { name, summary: old.summary } : null;
-        const stamp = `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+        const stamp = usageStamp(st);
         if (old && old.mtimeMs === st.mtimeMs && old.size === st.size) {
           return old.summary ? { name, file, stamp, summary: old.summary } : null;
         }
@@ -298,10 +302,10 @@ class AiSessionStore {
     // 先写临时文件再改名：中途崩溃不会留下半截 JSON
     fs.writeFileSync(file + '.tmp', JSON.stringify(rec), 'utf8');
     fs.renameSync(file + '.tmp', file);
-    this.usageCache.delete(file);
+    const refreshUsage = this.usageCache.delete(file);
     this._rememberArchive(file, rec);
     const summary = summaryOf(rec);
-    this._indexPut(path.dirname(file), path.basename(file), file, summary);
+    this._indexPut(path.dirname(file), path.basename(file), file, summary, refreshUsage ? rec : undefined);
     this.log && this.log.info('ai', 'ai session archived', { file: path.basename(file), assetId: rec.assetId, messages: rec.messages.length });
     return summary;
   }
@@ -532,16 +536,17 @@ class AiSessionStore {
   }
 
   /** 单条摘要写回；索引还不存在时不急着建，避免建出缺项的半成品，交给 list 全量重建。 */
-  _indexPut(dir, name, file, summary) {
+  _indexPut(dir, name, file, summary, record) {
     const files = this._readIndex(dir);
-    if (!files) return;
+    if (!files && !record) return;
     try {
       const st = fs.statSync(file);
-      files[name] = { mtimeMs: st.mtimeMs, size: st.size, summary };
+      if (files) files[name] = { mtimeMs: st.mtimeMs, size: st.size, summary };
+      if (record) this.cacheUsage(file, usageStamp(st), record);
     } catch (_) {
-      delete files[name];
+      if (files) delete files[name];
     }
-    this._writeIndex(dir, files);
+    if (files) this._writeIndex(dir, files);
   }
 
   _indexDrop(dir, name) {

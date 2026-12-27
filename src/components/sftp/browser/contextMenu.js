@@ -105,7 +105,7 @@ export default {
       if (side === 'local') {
         if (this.localPath === localPath) return this.goLocal(localPath);
       } else if (sameConnection() && s.remotePath === remotePath) {
-        return this.goRemote(s, s.directoryReady === false ? s.remoteHome : remotePath);
+        return this.refreshRemote(s);
       }
     };
     // 与面板拖拽那条同源：文件走 downloadPaths，目录走聚合任务，队列里能看到进度也能暂停取消

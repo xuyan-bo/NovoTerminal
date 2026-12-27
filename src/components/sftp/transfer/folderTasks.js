@@ -15,11 +15,10 @@ export default {
       done: false,
       canceled: false,
       paused: false,
-      dirs: new Map(),
+      dirs: new Map([[root.taskId, { row: root, depth: 0, done: false }]]),
       dirtyDirs: new Set(),
       pendingXfers: new Set(),
     });
-    this.dirWait(this.folderState(s, root.taskId), root);
     s.tasks = [root, ...s.tasks];
   },
   forgetFolderTree(s, rootId) {
@@ -29,14 +28,9 @@ export default {
     state.submitPump?.();
     state.pendingXfers?.clear();
     s.recalcPending.delete(state.root);
-    state.dirs.forEach((entry) => {
-      if (!entry.done) {
-        entry.done = true;
-        entry.resolve([]);
-      }
-    });
     state.dirs.clear();
     const drop = (row) => {
+      if (!row) return;
       row.resumeSubmission = null;
       const key = this.childKey(row);
       if (s.rowByKey.get(key) === row) s.rowByKey.delete(key);
@@ -46,25 +40,10 @@ export default {
     drop(state.root);
     s.folderStates.delete(rootId);
   },
-  /** Resolve point for a lazily rendered directory node. */
-  dirWait(state, row) {
-    if (!state || !row) return null;
-    let entry = state.dirs.get(row.taskId);
-    if (!entry) {
-      let resolve;
-      const promise = new Promise((r) => {
-        resolve = r;
-      });
-      entry = { promise, resolve, done: false, row };
-      state.dirs.set(row.taskId, entry);
-    }
-    return entry;
-  },
   markDirScanned(s, rootId, row) {
-    const entry = this.dirWait(this.folderState(s, rootId), row);
+    const entry = this.folderState(s, rootId)?.dirs.get(row.taskId);
     if (entry && !entry.done) {
       entry.done = true;
-      entry.resolve((row.children || []).slice());
       this.scheduleRecalc(s, row);
     }
   },
@@ -84,7 +63,8 @@ export default {
     const state = this.folderState(s, root && root.taskId);
     if (!state || state.canceled) return;
     state.done = true;
-    this.recalcTree(s, root);
+    state.dirtyDirs.add(root.taskId);
+    this.recalcTree(s, root, true);
     this.syncTasks(s);
   },
   /** All descendant file rows of a folder node, at any depth. */
@@ -106,7 +86,8 @@ export default {
    */
   addDiscoveredChildren(s, root, parentRow, entries, direction, pathOf) {
     const state = this.folderState(s, root.taskId);
-    const rows = (entries || []).map((entry) => {
+    const depth = state.dirs.get(parentRow.taskId).depth + 1;
+    const rows = (entries || []).map((entry, siblingIndex) => {
       const p = pathOf(entry) || {};
       const isDir = !!entry.isDir;
       const row = this.makeTaskRow(s, {
@@ -114,6 +95,7 @@ export default {
         taskId: `${root.taskId}:${isDir ? 'd' : 'c'}:${p.targetPath || entry.name}`,
         rootId: root.taskId,
         parentId: parentRow.taskId,
+        siblingIndex,
         name: entry.name,
         isDir,
         hasChildren: isDir,
@@ -127,7 +109,7 @@ export default {
       });
       if (isDir) {
         row.children = [];
-        this.dirWait(state, row);
+        state.dirs.set(row.taskId, { row, depth, done: false });
       }
       s.rowByKey.set(this.childKey(row), row);
       return row;
@@ -145,6 +127,7 @@ export default {
       state.dirtyDirs ||= new Set();
       let current = row.isFolder || row.isDir ? row : state.dirs.get(row.parentId)?.row;
       while (current) {
+        if (state.dirtyDirs.has(current.taskId)) break;
         state.dirtyDirs.add(current.taskId);
         current = state.dirs.get(current.parentId)?.row;
       }
@@ -236,16 +219,21 @@ export default {
     const state = this.folderState(s, root && root.taskId);
     if (!state || state.canceled) return root;
     const { done: scanDone, paused, dirs } = state;
-    const visit = (row, isRoot) => {
-      (row.children || []).forEach((c) => {
-        if (c && (c.isDir || c.isFolder) && (!dirtyOnly || state.dirtyDirs?.has(c.taskId))) visit(c, false);
-      });
-      if (row.isFolder || row.isDir) {
-        const scanned = isRoot ? scanDone : !dirs || !!row.error || dirs.get(row.taskId)?.done === true;
-        this.recalcFolder(row, scanned, isRoot && paused);
-      }
+    const recalc = (row) => {
+      const isRoot = row.taskId === root.taskId;
+      const scanned = isRoot ? scanDone : !!row.error || dirs.get(row.taskId)?.done === true;
+      this.recalcFolder(row, scanned, isRoot && paused);
     };
-    if (root) visit(root, true);
+    const visit = (row) => {
+      (row.children || []).forEach((c) => {
+        if (c && (c.isDir || c.isFolder)) visit(c);
+      });
+      recalc(row);
+    };
+    if (dirtyOnly) {
+      Array.from(state.dirtyDirs, (id) => dirs.get(id)).filter(Boolean)
+        .sort((a, b) => b.depth - a.depth).forEach(({ row }) => recalc(row));
+    } else if (root) visit(root);
     state.dirtyDirs?.clear();
     // 整棵文件夹树跑完后按当前显示的目录原地刷新一次：不跳转，也不逐个文件刷新
     if (root && root.isFolder && root.status === 'done' && !root.panelRefreshed) {
@@ -280,16 +268,11 @@ export default {
     row.resumeSubmission = null;
     const state = this.folderState(s, row.rootId);
     if (!state) return;
-    const remove = (r) => {
-      const kids = r.children || [];
-      const i = kids.indexOf(row);
-      if (i >= 0) {
-        kids.splice(i, 1);
-        return true;
-      }
-      return kids.some(remove);
-    };
-    remove(state.root);
+    const parent = state.dirs.get(row.parentId)?.row || state.root;
+    const children = parent.children || [];
+    const index = children[row.siblingIndex] === row ? row.siblingIndex : children.indexOf(row);
+    // 保留兄弟节点的下标，批量跳过已存在的文件时无需反复移动剩余元素。
+    if (index >= 0) children[index] = null;
     if (row.xferId) this.ignoreXfer(s, [row.xferId]);
     const key = this.childKey(row);
     if (s.rowByKey.get(key) === row) s.rowByKey.delete(key);

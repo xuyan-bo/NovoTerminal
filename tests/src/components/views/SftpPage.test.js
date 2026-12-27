@@ -4,8 +4,10 @@ import SftpPage from '@/src/components/views/SftpPage.vue';
 
 vi.mock('@/src/store', () => ({
   api: {
+    platform: 'win32',
     sftpLocalUnlink: vi.fn(), sftpUnlink: vi.fn(), sftpPickLocalDir: vi.fn(),
     sftpList: vi.fn(), sftpOpen: vi.fn(), sftpClose: vi.fn(), sftpLocalList: vi.fn(), sftpChmod: vi.fn(), sftpDrives: vi.fn(),
+    sftpSessionsReady: vi.fn(),
   },
   unwrap: (value) => value,
   connectionErrorMessage: (error) => error.message,
@@ -58,6 +60,47 @@ it('打开文件面板时只读取一次本地主目录并保留显示字段', a
   expect(api.sftpLocalList).toHaveBeenCalledExactlyOnceWith(undefined, true);
   expect(view.localPathInput).toBe(home);
   expect(view.localItems.at(-1)).toEqual(file);
+});
+
+it('本地主目录尚未返回时就领取等待打开的远端会话', async () => {
+  const local = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const meta = { assetId: 'fixture' };
+  vi.stubGlobal('document', { addEventListener: vi.fn() });
+  vi.stubGlobal('window', { addEventListener: vi.fn() });
+  Object.assign(view, { bootLocal: () => local.promise, addSession: vi.fn(), $nextTick: vi.fn() });
+  api.sftpSessionsReady.mockReturnValue(ready.promise);
+  try {
+    const mounted = SftpPage.mounted.call(view);
+    expect(api.sftpSessionsReady).toHaveBeenCalledOnce();
+    ready.resolve({ sessions: [meta], localHome: 'C:\\fixture' });
+    await mounted;
+    expect(view.addSession).toHaveBeenCalledExactlyOnceWith(meta);
+    view.localPath = '';
+    expect(view.localDropDir()).toBe('C:\\fixture');
+  } finally {
+    local.resolve();
+    clearInterval(view._pollTimer);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('卸载后不打开 IPC 晚返回的 SFTP 会话', async () => {
+  const ready = Promise.withResolvers();
+  vi.stubGlobal('document', { addEventListener: vi.fn() });
+  vi.stubGlobal('window', { addEventListener: vi.fn() });
+  Object.assign(view, { bootLocal: vi.fn(), addSession: vi.fn(), $nextTick: vi.fn() });
+  api.sftpSessionsReady.mockReturnValue(ready.promise);
+  try {
+    const mounted = SftpPage.mounted.call(view);
+    view._destroyed = true;
+    ready.resolve({ sessions: [{ assetId: 'fixture' }] });
+    await mounted;
+    expect(view.addSession).not.toHaveBeenCalled();
+  } finally {
+    clearInterval(view._pollTimer);
+    vi.unstubAllGlobals();
+  }
 });
 
 function startDrag() {

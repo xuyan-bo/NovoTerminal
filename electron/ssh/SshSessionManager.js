@@ -75,7 +75,7 @@ class SshSessionManager {
       });
       const outputStreams = [];
       const write = (decoder, data) => {
-        const text = decoder.write(Buffer.from(data));
+        const text = decoder.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
         if (text) rec.output.push(text);
       };
       const onClosed = (error) => {
