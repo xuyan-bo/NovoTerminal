@@ -94,9 +94,7 @@ import {
   copySessionToGroup,
   openSshSession,
   setDockTarget,
-  clearDockTarget,
   setPendingRegionDrop,
-  clearPendingRegionDrop,
   layoutMoveTab,
   reportRegionOrder,
   hostedInGroup,
@@ -357,7 +355,6 @@ export default {
         try {
           await moveTabToWindow(tabId, beforeId, false);
         } catch (e) {
-          clearPendingRegionDrop(tabId);
           this.$message.error(e.code === 'DOCK_TAB' ? t('tab.dockFail') : e.message || t('tab.dockFail'));
         }
         return;
@@ -370,7 +367,6 @@ export default {
       try {
         await moveTabToWindow(tabId, null, true);
       } catch (e) {
-        clearDockTarget(tabId);
         this.$message.error(e.code === 'DOCK_TAB' ? t('tab.dockFail') : e.message || t('tab.dockFail'));
       }
     },

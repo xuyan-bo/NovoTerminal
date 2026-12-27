@@ -299,11 +299,15 @@ const { isDev, isInternalUrl, INDEX_HTML_PATH, loadIndexWithRetry, sleep } = con
 const docking = createDocking({ getMainWindow, detachedGroups, tabGroup, detachedTabs, tabbarRects });
 const {
   groupOf, sessionHostWindow, tabbarScreenRect, pollDockTarget, canQueryGlobalCursor,
-  raiseDockTargets, scheduleDockAbort, raiseWindow, restoreDockTargets, overBar, hostWindows,
+  raiseDockTargets, scheduleDockAbort, raiseWindow, restoreDockTargets, overBar,
   sendToHost, groupSnapshot, sendGroup, sendHostTabState,
 } = docking;
-const trayController = createTrayController({ getMainWindow, getStore });
-const { showMainWindow, doMinimizeToTray, doQuit, handleCloseIntent, createTray, rebuildTrayMenu, destroyTray } = trayController;
+let mainWindowInitialized = false;
+const trayController = createTrayController({
+  getMainWindow, getStore, logger, isQuitting: () => appQuitting,
+  createMainWindow: () => { if (mainWindowInitialized) createWindow(); },
+});
+const { showMainWindow, doMinimizeToTray, doQuit, handleCloseIntent, createTray, rebuildTrayMenu, destroyTray, isHiddenToTray } = trayController;
 const { applyZoom, resolveInitialTheme, publishTheme, applyNativeTheme, appearanceOf } = createAppearance({ getStore, send });
 const applyAutoLaunch = (enabled) => setAutoLaunch(enabled, logger);
 
@@ -382,14 +386,18 @@ function createWindow() {
   });
 
   // 首帧（启动画面）画好后再显示；超时兜底，避免 ready-to-show 不触发时窗口永不出现
-  let shown = false;
-  const reveal = () => {
-    if (shown || !win || win.isDestroyed()) return;
-    shown = true;
-    win.show();
+  const openingWindow = win;
+  const cancelReveal = () => {
+    clearTimeout(revealTimer);
+    openingWindow.removeListener('ready-to-show', reveal);
   };
-  win.once('ready-to-show', reveal);
-  setTimeout(reveal, 3000);
+  const reveal = () => {
+    cancelReveal();
+    if (!openingWindow.isDestroyed()) openingWindow.show();
+  };
+  const revealTimer = setTimeout(reveal, 3000);
+  openingWindow.once('ready-to-show', reveal);
+  openingWindow.once('closed', cancelReveal);
   // Electron 35 起 level/message 改为事件对象上的字段，且 level 从 0-3 整数变成字符串
   win.webContents.on('console-message', (event) => {
     if (event.level !== 'warning' && event.level !== 'error') return;
@@ -620,7 +628,6 @@ function registerIpc() {
     raiseWindow,
     restoreDockTargets,
     overBar,
-    hostWindows,
     publishTheme,
     appearanceOf,
     applyNativeTheme,
@@ -632,6 +639,7 @@ function registerIpc() {
     loadIndexWithRetry,
     showMainWindow,
     doMinimizeToTray,
+    isHiddenToTray,
     doQuit,
     handleCloseIntent,
     rebuildTrayMenu,
@@ -777,6 +785,7 @@ app.whenReady().then(async () => {
   applyNativeTheme();
   applyAutoLaunch(store.getSettings().autoLaunch);
   createWindow();
+  mainWindowInitialized = true;
   createTray();
 
   // Reset auth cache on screen lock / suspend (Chrome-style: re-verify after lock)
@@ -789,12 +798,8 @@ app.whenReady().then(async () => {
   }
 
   app.on('activate', () => {
-    if (!win || win.isDestroyed()) {
-      createWindow();
-      createTray();
-    } else {
-      showMainWindow();
-    }
+    showMainWindow();
+    createTray();
   });
 });
 

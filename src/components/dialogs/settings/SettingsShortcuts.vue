@@ -202,8 +202,10 @@ export default {
       this.scRecorder = { id, slot };
       this._scKeyHandler = (e) => this.onScRecordKey(e);
       this._scKeyUpHandler = (e) => this.onScRecordKeyUp(e);
+      this._scBlurHandler = () => this.stopScRecord();
       window.addEventListener('keydown', this._scKeyHandler, true);
       window.addEventListener('keyup', this._scKeyUpHandler, true);
+      window.addEventListener('blur', this._scBlurHandler);
       // 点到键位以外就放弃录制，否则下一次按键会被录制器吃掉
       this._scClickHandler = (ev) => {
         if (ev.target && ev.target.closest && ev.target.closest('.sc-keys')) return;
@@ -214,14 +216,17 @@ export default {
     stopScRecord() {
       if (this._scKeyHandler) window.removeEventListener('keydown', this._scKeyHandler, true);
       if (this._scKeyUpHandler) window.removeEventListener('keyup', this._scKeyUpHandler, true);
+      if (this._scBlurHandler) window.removeEventListener('blur', this._scBlurHandler);
       if (this._scClickHandler) document.removeEventListener('pointerdown', this._scClickHandler, true);
       this._scKeyHandler = null;
       this._scKeyUpHandler = null;
+      this._scBlurHandler = null;
       this._scClickHandler = null;
       this._scLastMods = '';
       this.scRecorder = null;
     },
     onScRecordKey(e) {
+      if (e.isComposing || e.keyCode === 229 || e.getModifierState?.('AltGraph')) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) {

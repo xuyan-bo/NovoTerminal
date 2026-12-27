@@ -15,7 +15,7 @@
               <button
                 type="button"
                 class="recent-connect-btn"
-                :disabled="busyKey === row.key || !row.method"
+                :disabled="busyKeys.has(row.key) || !row.method"
                 @click="connectRecent(row)"
               >
                 <svg-icon name="link" />
@@ -44,7 +44,7 @@ import { formatTime } from '@/src/i18n';
 export default {
   name: 'HomeRecentWidget',
   data() {
-    return { nowMs: Date.now(), busyKey: null };
+    return { nowMs: Date.now(), busyKeys: new Set() };
   },
   computed: {
     groups() {
@@ -63,17 +63,17 @@ export default {
     },
     /** 名称、主机、端口都取资产现值，连接当时存下的快照会随改名、改端口一起过期 */
     recentRows() {
-      return this.recent.map((r) => {
+      return this.recent.filter((r) => this.assetsById.has(r.id)).map((r) => {
         const asset = this.assetsById.get(r.id);
-        const method = asset ? enabledMethods(asset).find((m) => m.id === r.method) : null;
+        const method = enabledMethods(asset).find((m) => m.id === r.method);
         return {
           key: r.id + '-' + (r.method || ''),
           id: r.id,
           methodId: r.method,
           method,
-          name: (asset && asset.name) || r.name,
-          icon: (asset && asset.icon) || r.icon,
-          host: (asset && asset.host) || r.host,
+          name: asset.name || r.name,
+          icon: asset.icon || r.icon,
+          host: asset.host || r.host,
           port: (method && method.port) || r.port,
           protoText: protocolLabel(r.method),
           timeText: formatTime(r.time, this.nowMs),
@@ -99,15 +99,17 @@ export default {
       return assetIconGlyph(icon);
     },
     async connectRecent(row) {
+      if (this.busyKeys.has(row.key)) return;
       const hit = findAsset(row.id);
-      if (!hit || !row.method) return;
-      this.busyKey = row.key;
+      const method = hit && enabledMethods(hit.asset).find((item) => item.id === row.methodId);
+      if (!method) return;
+      this.busyKeys.add(row.key);
       try {
-        await connectAsset(hit.asset, row.method);
+        await connectAsset(hit.asset, method);
       } catch (e) {
         this.$message.error(connectionErrorMessage(e));
       } finally {
-        this.busyKey = null;
+        this.busyKeys.delete(row.key);
       }
     },
     async removeRecentRecord(row) {

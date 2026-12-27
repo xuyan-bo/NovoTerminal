@@ -18,11 +18,6 @@ export function setDockTarget(tabId, beforeId, regionId, zone = 'center') {
   dockTarget = { tabId, beforeId, regionId: regionId || '', zone };
 }
 
-/** A rejected dock request must not leave a slot behind for some later merge to consume. */
-export function clearDockTarget(tabId) {
-  if (dockTarget && dockTarget.tabId === tabId) dockTarget = null;
-}
-
 /**
  * 独立窗口接收外来页签的落点：快照回推把新页签先放进主栏，这里记下拖放瞄准的区域与位置，
  * 下一帧快照消费一次把它挪过去；拖放取消（主进程拒绝）时由调用方清除。
@@ -31,10 +26,6 @@ let pendingRegionDrop = null;
 
 export function setPendingRegionDrop(tabId, regionId, beforeId, zone = 'center') {
   pendingRegionDrop = { tabId, regionId: regionId || '', beforeId: beforeId || null, zone };
-}
-
-export function clearPendingRegionDrop(tabId) {
-  if (pendingRegionDrop && pendingRegionDrop.tabId === tabId) pendingRegionDrop = null;
 }
 
 /**
@@ -109,7 +100,7 @@ export function applyGroupTabs(tabs) {
   const drop = pendingRegionDrop;
   reconcileLayout();
   if (!store.activeTab) store.activeTab = layoutMainRegion()?.active || '';
-  if (drop && list.some((tab) => tab.id === drop.tabId) && store.layout) {
+  if (drop && added.some((tab) => tab.id === drop.tabId) && store.layout) {
     pendingRegionDrop = null;
     placeDroppedTab(drop);
   }
@@ -207,13 +198,21 @@ export async function detachTab(tabId, fromDrag, fromSurface = false) {
 
 /** 丢到主窗口页签栏＝收回；丢到另一个独立窗口页签栏＝换宿主，beforeTabId 只对新宿主有意义。 */
 export async function moveTabToWindow(tabId, beforeTabId, toHost) {
-  unwrap(
-    await api.sessionTabMove({
+  const drop = toHost ? dockTarget : pendingRegionDrop;
+  let moved = false;
+  try {
+    const result = unwrap(await api.sessionTabMove({
       tabId,
       beforeTabId: beforeTabId === null || beforeTabId === undefined ? null : String(beforeTabId),
       to: toHost ? 'host' : 'self',
-    })
-  );
+    }));
+    moved = !!result?.ok && !result.same;
+  } finally {
+    if (!moved && drop?.tabId === tabId) {
+      if (toHost && dockTarget === drop) dockTarget = null;
+      if (!toHost && pendingRegionDrop === drop) pendingRegionDrop = null;
+    }
+  }
 }
 
 /**

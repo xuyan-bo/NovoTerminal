@@ -74,6 +74,10 @@ module.exports = function registerSessionIpc(ctx) {
 
   // ---- SSH terminal ----
   const pendingTerminalConnects = new Map();
+  function cancelPendingTerminal(sid, ownerId) {
+    const pending = pendingTerminalConnects.get(sid);
+    if (pending && (ownerId === undefined || pending.ownerId === ownerId)) pending.controller.abort();
+  }
   handle('ssh:connect', async (sender, req) => {
     const sid = req?.requestId;
     if (sid && pendingTerminalConnects.has(sid)) {
@@ -251,13 +255,13 @@ module.exports = function registerSessionIpc(ctx) {
     const mgr = terminalOf(sessionId);
     if (mgr?.owns(sessionId, sender.id)) mgr.acknowledgeOutput(sessionId, offset);
   }, true);
-  handle('ssh:disconnect', (sender, sid) => {
+  function disconnectTerminal(sender, sid) {
     const mgr = terminalOf(sid);
-    const pending = pendingTerminalConnects.get(sid);
     if (mgr) ownTerminal(sender, sid);
-    if (pending && (mgr || pending.ownerId === sender.id)) pending.controller.abort();
+    cancelPendingTerminal(sid, mgr ? undefined : sender.id);
     return mgr ? mgr.disconnect(sid) : { ok: true, existed: false };
-  }, true);
+  }
+  handle('ssh:disconnect', disconnectTerminal, true);
   handle('monitor:start', (sender, sessionId, intervalSec) => {
     ownSsh(sender, sessionId);
     if (sshSessions.sessions.get(sessionId)?.temporary) {
@@ -307,6 +311,7 @@ module.exports = function registerSessionIpc(ctx) {
     }
     const mgr = terminalOf(sid);
     if (!mgr) {
+      cancelPendingTerminal(sid, sender.id);
       throw Object.assign(new Error('Terminal session no longer exists'), { code: 'SSH_GONE' });
     }
     mgr.transferOwner(sid, sender.id);
@@ -314,14 +319,14 @@ module.exports = function registerSessionIpc(ctx) {
     // 回放与实时输出走同一通道，先前已转发的输出包含在快照中，后续输出排在回放之后。
     sender.send('ssh:data:' + sid, { replayId: req.replayId, chunks: tail.chunks, ready: tail.ready });
     const cols = Number(req.cols), rows = Number(req.rows);
-    mgr.resize(sid, cols, rows);
+    const resized = mgr.resize(sid, cols, rows);
     const ai = mgr === sshSessions ? aiAssistant?.handoffState(sid) : null;
     logger.info('ssh', 'terminal session re-hosted', {
       sessionId: sid, tabId, detached: groupOf(tabId) !== null, tailChunks: tail.chunks.length, aiPending: !!ai?.pending,
     });
-    return { ok: true, sessionId: sid, ...(ai ? { ai } : {}) };
+    return { ok: true, sessionId: sid, resized, ...(ai ? { ai } : {}) };
   }, true);
 
   registerDisplayIpc(ctx);
-  registerSessionWindowsIpc({ ...ctx, BrowserWindow, screen, terminalOf, monitorUi });
+  registerSessionWindowsIpc({ ...ctx, BrowserWindow, screen, terminalOf, monitorUi, cancelPendingTerminal, disconnectTerminal });
 };

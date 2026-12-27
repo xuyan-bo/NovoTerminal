@@ -3,6 +3,7 @@ import Module, { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { compileFunction } from 'node:vm';
+import { EventEmitter } from 'node:events';
 
 const require = createRequire(import.meta.url);
 const filename = require.resolve('@/electron/ipc/app');
@@ -13,10 +14,155 @@ let shell;
 let handlers;
 let logger;
 let sender;
+let browserWindow;
 
 function setPlatform(value) {
   Object.defineProperty(process, 'platform', { configurable: true, value });
 }
+
+function trayFixture({ failMenu = false, createMainWindow = vi.fn() } = {}) {
+  const file = require.resolve('@/electron/system/tray');
+  const instances = [];
+  class Tray extends EventEmitter {
+    constructor() {
+      super();
+      this.setToolTip = vi.fn();
+      this.setContextMenu = vi.fn(() => {
+        if (failMenu) throw new Error('menu unavailable');
+      });
+      this.destroy = vi.fn();
+      instances.push(this);
+    }
+  }
+  const mod = { exports: {} };
+  const quit = vi.fn();
+  compileFunction(fs.readFileSync(file, 'utf8'), ['require', 'module', '__dirname'], { filename: file })((id) => {
+    if (id === 'electron') return {
+      app: { quit }, Tray, Menu: { buildFromTemplate: (menu) => menu },
+      nativeImage: { createFromPath: () => ({ isEmpty: () => false }) },
+    };
+    return require(id);
+  }, mod, path.dirname(file));
+  const win = {
+    isDestroyed: () => false, isMinimized: () => false, minimize: vi.fn(), hide: vi.fn(), setSkipTaskbar: vi.fn(),
+    webContents: { isDestroyed: () => false, send: vi.fn() },
+  };
+  const tray = mod.exports({ getMainWindow: () => win, getStore: () => ({ getSettings: () => ({}) }), createMainWindow, logger });
+  return { instances, tray, win, quit };
+}
+
+it('重新创建主窗口时复用已有托盘，退出只销毁一个图标', () => {
+  const { instances, tray } = trayFixture();
+  tray.createTray();
+  tray.createTray();
+  tray.destroyTray();
+  expect(instances).toHaveLength(1);
+  expect(instances[0].destroy).toHaveBeenCalledOnce();
+});
+
+it('主窗口已关闭时，托盘菜单仍能重新打开主窗口', () => {
+  const createMainWindow = vi.fn();
+  const { instances, tray, win } = trayFixture({ createMainWindow });
+  tray.createTray();
+  win.isDestroyed = () => true;
+  instances[0].setContextMenu.mock.calls[0][0][0].click();
+  expect(createMainWindow).toHaveBeenCalledOnce();
+});
+
+it('等待保存退出偏好期间主窗口被替换时，不隐藏新窗口', async () => {
+  const pending = Promise.withResolvers();
+  const store = { updateSettings: () => pending.promise };
+  const doMinimizeToTray = vi.fn();
+  const visibleSender = { id: 'old' };
+  let current = visibleSender;
+  const localHandlers = new Map();
+  require('@/electron/ipc/app')({
+    handle: (channel, fn) => localHandlers.set(channel, fn),
+    store, logger, doMinimizeToTray, isMainWindow: (value) => value === current,
+  });
+  const resolving = localHandlers.get('app:resolve-close')(visibleSender, { action: 'minimize', remember: true });
+  current = { id: 'new' };
+  pending.resolve();
+  await expect(resolving).resolves.toBe(false);
+  expect(doMinimizeToTray).not.toHaveBeenCalled();
+});
+
+it('托盘菜单初始化失败时销毁已创建的图标，隐藏请求改用系统最小化', () => {
+  const { instances, tray, win } = trayFixture({ failMenu: true });
+  tray.createTray();
+  expect(tray.available).toBe(false);
+  expect(instances[0].destroy).toHaveBeenCalledOnce();
+  expect(logger.warn).toHaveBeenCalledWith('app', 'failed to create tray icon', expect.objectContaining({ message: 'menu unavailable' }));
+  tray.doMinimizeToTray();
+  expect(win.hide).not.toHaveBeenCalled();
+  expect(win.setSkipTaskbar).not.toHaveBeenCalled();
+  expect(win.minimize).toHaveBeenCalledOnce();
+});
+
+it('无法向渲染进程发出关窗询问时，仍可隐藏到可用托盘', () => {
+  const { tray, win, quit } = trayFixture();
+  tray.createTray();
+  win.webContents.send.mockImplementationOnce(() => { throw new Error('renderer unavailable'); });
+  expect(() => tray.handleCloseIntent()).not.toThrow();
+  expect(win.hide).toHaveBeenCalledOnce();
+  expect(quit).not.toHaveBeenCalled();
+});
+
+it('窗口切换按稳定顺序跳过隐藏窗口并恢复最小化窗口', async () => {
+  const mockWindow = (id, visible, minimized = false) => ({
+    id, isDestroyed: () => false, isVisible: () => visible, isMinimized: () => minimized,
+    focus: vi.fn(), restore: vi.fn(),
+  });
+  const first = mockWindow(1, true);
+  const hidden = { ...mockWindow(2, false, true), inTray: true };
+  const minimized = mockWindow(3, false, true);
+  const last = mockWindow(4, true);
+  browserWindow.getAllWindows = () => [first, last, hidden, minimized];
+  browserWindow.fromWebContents = () => first;
+  await expect(handlers.get('app:cycle-window')(sender, 1)).resolves.toEqual({ ok: true });
+  expect(minimized.restore).toHaveBeenCalledOnce();
+  expect(minimized.focus).toHaveBeenCalledOnce();
+  expect(last.focus).not.toHaveBeenCalled();
+  expect(hidden.focus).not.toHaveBeenCalled();
+});
+it('旧主窗口提前关闭时，其显示兜底不会提前显示新窗口', () => {
+  vi.useFakeTimers();
+  const mainPath = require.resolve('@/electron/main');
+  const source = fs.readFileSync(mainPath, 'utf8');
+  const start = source.indexOf('function createWindow()');
+  const end = source.indexOf('function isProgramPath(', start);
+  const windows = [];
+  class BrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.webContents = new EventEmitter();
+      this.show = vi.fn();
+      windows.push(this);
+    }
+    isDestroyed() { return !!this.closed; }
+    loadFile() {}
+    destroy() { this.closed = true; this.emit('closed'); }
+  }
+  const context = {
+    win: null, BrowserWindow, mainWinSize: () => ({}), resolveInitialTheme: () => 'dark',
+    windowIcon: null, windowChrome: {}, __dirname: path.dirname(mainPath), path, logger,
+    bindWindowChrome: vi.fn(), resetAuthCache: vi.fn(), isDev: false, INDEX_HTML_PATH: 'fixture',
+  };
+  const create = compileFunction(source.slice(start, end) + '\nreturn createWindow;', Object.keys(context), { filename: mainPath })(...Object.values(context));
+  try {
+    create();
+    vi.advanceTimersByTime(1000);
+    windows[0].destroy();
+    create();
+    vi.advanceTimersByTime(2000);
+    expect(windows[1].show).not.toHaveBeenCalled();
+    windows[1].emit('ready-to-show');
+    expect(windows[1].show).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 function quitHandler(overrides) {
   const mainPath = require.resolve('@/electron/main');
@@ -109,6 +255,7 @@ it('SFTP 清理超过等待上限且日志刷新失败时，仍完成退出', as
 
 beforeEach(() => {
   handlers = new Map();
+  browserWindow = {};
   sender = { id: 1 };
   app = {
     isPackaged: true,
@@ -120,7 +267,7 @@ beforeEach(() => {
   shell = { openExternal: vi.fn(async () => {}) };
   logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   Module._load = function (name, ...args) {
-    if (name === 'electron') return { app, shell, BrowserWindow: {}, clipboard: {}, ipcMain: { on: vi.fn() } };
+    if (name === 'electron') return { app, shell, BrowserWindow: browserWindow, clipboard: {}, ipcMain: { on: vi.fn() } };
     return load.call(this, name, ...args);
   };
   delete require.cache[filename];
@@ -129,6 +276,7 @@ beforeEach(() => {
     handle: (channel, fn) => handlers.set(channel, fn),
     logger,
     store: { getSettings: () => ({}) },
+    isHiddenToTray: (win) => !!win.inTray,
     isMainWindow: (s) => s === sender,
     untrustedSenderError: () => Object.assign(new Error('untrusted'), { code: 'UNTRUSTED' }),
   });

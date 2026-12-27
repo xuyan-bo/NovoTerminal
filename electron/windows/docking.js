@@ -68,7 +68,7 @@ module.exports = function createDocking({ getMainWindow, detachedGroups, tabGrou
     if (!dockRaise) return;
     const source = dockRaise.source;
     if (source.isDestroyed() || source.webContents.isDestroyed()) {
-      restoreDockTargets();
+      restoreDockTargets(null, false);
       return;
     }
     const point = screen.getCursorScreenPoint();
@@ -81,16 +81,29 @@ module.exports = function createDocking({ getMainWindow, detachedGroups, tabGrou
   }
 
   function raiseDockTargets(source) {
-    if (!source) return;
-    if (dockRaise) {
-      clearInterval(dockRaise.timer);
-      clearTimeout(dockRaise.abortTimer);
-    }
+    if (!source || source.isDestroyed() || source.webContents.isDestroyed()) return;
+    if (dockRaise) stopDockTracking(dockRaise);
     const useCursor = canQueryGlobalCursor();
-    dockRaise = {
+    const contents = source.webContents;
+    const held = {
       source, forward: null, focusBack: BrowserWindow.getFocusedWindow(),
       timer: useCursor ? setInterval(pollDockTarget, DOCK_POLL_MS) : null, abortTimer: null,
+      stopWatching() {
+        contents.removeListener('destroyed', onSourceGone);
+        contents.removeListener('render-process-gone', onSourceGone);
+        contents.removeListener('did-start-navigation', onNavigate);
+      },
     };
+    const onSourceGone = () => {
+      if (dockRaise === held) restoreDockTargets(null, false);
+    };
+    const onNavigate = (_event, _url, inPlace, mainFrame) => {
+      if (mainFrame && !inPlace) onSourceGone();
+    };
+    dockRaise = held;
+    contents.on('destroyed', onSourceGone);
+    contents.on('render-process-gone', onSourceGone);
+    contents.on('did-start-navigation', onNavigate);
     for (const w of hostWindows()) {
       if (!w.webContents.isDestroyed()) w.webContents.send('session:dock-start');
     }
@@ -106,6 +119,12 @@ module.exports = function createDocking({ getMainWindow, detachedGroups, tabGrou
     }, DOCK_ABORT_GRACE_MS);
   }
 
+  function stopDockTracking(held) {
+    clearInterval(held.timer);
+    clearTimeout(held.abortTimer);
+    held.stopWatching();
+  }
+
   /** 把窗口提到最前并交给它焦点——投放成功后用户要看的正是接收方。 */
   function raiseWindow(w) {
     if (!w || w.isDestroyed()) return;
@@ -116,29 +135,28 @@ module.exports = function createDocking({ getMainWindow, detachedGroups, tabGrou
   }
 
   /** 拖放结束时所有宿主窗口都可能还留着落点提示，统一收回（源窗口没了就不会发 dragleave）。 */
-  function clearDockGhosts() {
+  function clearDockGhosts(skipWindow) {
     for (const w of hostWindows()) {
-      if (!w.webContents.isDestroyed()) w.webContents.send('session:dock-clear', {});
+      if (w !== skipWindow && !w.webContents.isDestroyed()) w.webContents.send('session:dock-clear', {});
     }
   }
 
-  function restoreDockTargets(keepTop) {
+  function restoreDockTargets(keepTop, restoreSource = true) {
     const held = dockRaise;
     dockRaise = null;
     if (held) {
-      clearInterval(held.timer);
-      clearTimeout(held.abortTimer);
-      clearDockGhosts();
+      stopDockTracking(held);
+      clearDockGhosts(restoreSource ? null : held.source);
     }
     if (keepTop && !keepTop.isDestroyed()) {
       raiseWindow(keepTop);
       return;
     }
     if (!held) return;
-    if (held.timer && !held.source.isDestroyed()) held.source.moveTop();
+    if (restoreSource && held.timer && !held.source.isDestroyed()) held.source.moveTop();
     // 抬层不能把键盘从正在拖的窗口抢走。
     const back = held.focusBack;
-    if (back && !back.isDestroyed() && !back.isFocused()) back.focus();
+    if (back && (restoreSource || back !== held.source) && !back.isDestroyed() && !back.isFocused()) back.focus();
   }
 
   /** 主窗口可能正在关闭，回灌与广播都要先确认它还在。 */
@@ -170,7 +188,7 @@ module.exports = function createDocking({ getMainWindow, detachedGroups, tabGrou
 
   return {
     groupOf, sessionHostWindow, tabbarScreenRect, pollDockTarget, canQueryGlobalCursor,
-    raiseDockTargets, scheduleDockAbort, raiseWindow, restoreDockTargets, overBar, hostWindows,
+    raiseDockTargets, scheduleDockAbort, raiseWindow, restoreDockTargets, overBar,
     sendToHost, groupSnapshot, sendGroup, sendHostTabState,
     get activeDrag() { return dockRaise; },
   };

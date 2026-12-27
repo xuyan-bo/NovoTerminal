@@ -1,11 +1,17 @@
 import { expect, it, vi } from 'vitest';
-import { api, onStoreChanged, refresh, store, layoutSetSplitRatio, connectAsset, tabPayload } from '@/src/store';
+import { nextTick } from 'vue';
+import { api, dashboard, onStoreChanged, refresh, saveDashboard, store, layoutSetSplitRatio, connectAsset, tabPayload, takeSessionHandover, markSessionHandover } from '@/src/store';
+import { reconcileLayout, layoutMoveTab } from '@/src/store/tabs/layout';
+import { applyDetached, applyGroupTabs, moveTabToWindow, setDockTarget, setPendingRegionDrop } from '@/src/store/tabs/docking';
 import { collectRegionTabs, findRegion, layoutLeaves, pruneLayout, regionOfTab } from '@/src/lib/tabLayout';
+import SideBar from '@/src/components/panels/SideBar.vue';
 
 vi.mock('@/src/api', async (load) => ({
   ...await load(),
-  api: { getSnapshot: vi.fn() },
+  api: { getSnapshot: vi.fn(), sessionTabMove: vi.fn(), updateSettings: vi.fn(), updateGroup: vi.fn(), reorderAsset: vi.fn(), logWrite: vi.fn() },
 }));
+
+vi.mock('@/src/i18n', async (load) => ({ ...await load(), applySettings: vi.fn() }));
 
 it('外部临时会话只加入页签且搬运描述符不携带凭据，不改资产与最近记录', async () => {
   const previous = { tabs: store.tabs, layout: store.layout, activeTab: store.activeTab, workspaceMode: store.workspaceMode };
@@ -40,6 +46,63 @@ it('分屏比例只更新仍属于当前布局的节点，并限制有效范围'
   }
 });
 
+it.each(['ssh', 'telnet'])('分屏同步后未消费的 %s 交接标记不会留给下次重连', async (kind) => {
+  const previous = { tabs: store.tabs, layout: store.layout, activeTab: store.activeTab };
+  const id = kind + '-layout-fixture';
+  const moved = kind + '-host-fixture';
+  store.tabs = [{ id, kind, liveSessionId: 'ssh-1', closable: true }, { id: moved, kind, liveSessionId: 'ssh-2', closable: true }];
+  store.activeTab = id;
+  store.layout = null;
+  try {
+    reconcileLayout();
+    markSessionHandover(moved);
+    reconcileLayout();
+    await Promise.resolve();
+    await nextTick();
+    expect(takeSessionHandover(id)).toBe(false);
+    expect(takeSessionHandover(moved)).toBe(true);
+  } finally {
+    takeSessionHandover(id);
+    takeSessionHandover(moved);
+    Object.assign(store, previous);
+  }
+});
+
+it('栏内页签拖到自身前时不改变顺序', () => {
+  const previous = { tabs: store.tabs, layout: store.layout, activeTab: store.activeTab };
+  const tabs = ['home', 'first', 'second'];
+  store.tabs = tabs.map((id) => ({ id, closable: id !== 'home' }));
+  store.layout = { type: 'group', id: 'main', tabs: tabs.slice(), active: 'first' };
+  try {
+    layoutMoveTab('first', 'main', 'first');
+    expect(store.layout.tabs).toEqual(tabs);
+  } finally {
+    Object.assign(store, previous);
+  }
+});
+
+it.each(['host', 'group'])('跨窗请求返回原宿主时丢弃未消费的落点 (%s)', async (host) => {
+  const previous = { tabs: store.tabs, layout: store.layout, activeTab: store.activeTab, workspaceMode: store.workspaceMode };
+  const id = 'dock-fixture-' + host;
+  const tab = { id, kind: 'ssh', closable: true, detached: true };
+  const left = { type: 'group', id: 'left', tabs: ['home'], active: 'home' };
+  const right = { type: 'group', id: 'right', tabs: ['peer'], active: 'peer' };
+  store.tabs = [{ id: 'home' }, { id: 'peer' }, ...(host === 'host' ? [tab] : [])];
+  store.layout = { type: 'split', a: left, b: right };
+  store.activeTab = 'peer';
+  api.sessionTabMove.mockResolvedValueOnce({ ok: true, same: true });
+  try {
+    if (host === 'host') setDockTarget(id, null, right.id);
+    else setPendingRegionDrop(id, right.id, null);
+    await moveTabToWindow(id, null, host === 'host');
+    if (host === 'host') applyDetached(id, false);
+    else applyGroupTabs([...store.tabs, tab]);
+    expect(regionOfTab(store.layout, id)?.id).toBe(left.id);
+  } finally {
+    Object.assign(store, previous);
+  }
+});
+
 it('最近连接推送只更新记录，旧快照迟到时不会回退记录', async () => {
   const groups = [{ id: 'lab', nodes: [{ id: 'fixture' }] }];
   api.getSnapshot.mockResolvedValueOnce({ groups, recent: [] });
@@ -59,6 +122,125 @@ it('最近连接推送只更新记录，旧快照迟到时不会回退记录', a
   await refreshing;
   expect(store.snapshot.recent).toEqual(recent);
   expect(store.snapshot.groups).toBe(existingGroups);
+});
+
+it('资产移动后更新所在分组，删除后清除选中项和已推送的最近记录', async () => {
+  const previous = { snapshot: store.snapshot, activeAssetId: store.activeAssetId, activeGroupId: store.activeGroupId };
+  const asset = { id: 'selected' };
+  const source = { id: 'source', nodes: [] };
+  const destination = { id: 'destination', nodes: [] };
+  store.activeAssetId = asset.id;
+  store.activeGroupId = source.id;
+  try {
+    api.getSnapshot.mockResolvedValueOnce({ groups: [source, { ...destination, nodes: [asset] }], recent: [] });
+    await refresh();
+    expect(store.activeGroupId).toBe(destination.id);
+
+    const deletion = Promise.withResolvers();
+    api.getSnapshot.mockReturnValueOnce(deletion.promise);
+    const refreshing = refresh();
+    onStoreChanged({ reason: 'recent', recent: [{ id: asset.id, method: 'ssh' }] });
+    deletion.resolve({ groups: [source, destination], recent: [] });
+    await refreshing;
+    expect(store.snapshot.recent).toEqual([]);
+    expect(store.activeAssetId).toBeNull();
+    expect(store.activeGroupId).toBe(destination.id);
+
+    api.getSnapshot.mockResolvedValueOnce({ groups: [source], recent: [] });
+    await refresh();
+    expect(store.activeGroupId).toBeNull();
+  } finally {
+    Object.assign(store, previous);
+  }
+});
+
+it('保存后的看板不会被旧快照覆盖，之后的新快照仍可恢复看板设置', async () => {
+  const snapshot = store.snapshot;
+  const previousDashboard = { ...dashboard };
+  const config = (id, x) => ({
+    layout: [{ id: 'monitor', x, y: 0, w: 6, h: 5 }],
+    cfg: { monitor: [id] }, monitorIntervalSec: 4, carouselSec: 20,
+  });
+  const before = { groups: [], recent: [], settings: { dataPath: 'fixture', homeDashboard: config('old', 0) } };
+  const pending = Promise.withResolvers();
+  api.getSnapshot.mockReturnValueOnce(pending.promise);
+  store.snapshot = structuredClone(before);
+  try {
+    const refreshing = refresh();
+    const homeDashboard = config('new', 1);
+    api.updateSettings.mockResolvedValueOnce({ dataPath: 'fixture', homeDashboard });
+    await saveDashboard(homeDashboard);
+    pending.resolve(structuredClone(before));
+    await refreshing;
+    expect(dashboard).toMatchObject(homeDashboard);
+    expect(store.snapshot.settings.homeDashboard).toEqual(homeDashboard);
+
+    const restored = config('restored', 2);
+    api.getSnapshot.mockResolvedValueOnce({ ...before, settings: { ...before.settings, homeDashboard: restored } });
+    await refresh();
+    expect(dashboard).toMatchObject(restored);
+  } finally {
+    store.snapshot = snapshot;
+    Object.assign(dashboard, previousDashboard);
+  }
+});
+
+it('展开写入失败时恢复快照，较早的错误不会清掉后一次操作', async () => {
+  const snapshot = store.snapshot;
+  const group = { id: 'lab', open: true, nodes: [] };
+  const sidebar = {
+    ...SideBar.data(),
+    ...SideBar.methods,
+    get groups() { return store.snapshot.groups; },
+    syncExpansion: vi.fn(),
+  };
+  const old = Promise.withResolvers();
+  const latest = Promise.withResolvers();
+  const error = { __error: true, code: 'NO_GROUP', message: 'Group not found' };
+  api.updateGroup.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+  api.logWrite.mockResolvedValue();
+  store.snapshot = { groups: [group], recent: [] };
+  try {
+    SideBar.created.call(sidebar);
+    const expand = sidebar.persistOpen(group.id, true);
+    const collapse = sidebar.persistOpen(group.id, false);
+    expect(sidebar.buildExpandedKeys()).toEqual([]);
+    expect(store.snapshot.groups[0].open).toBe(true);
+    old.resolve(error);
+    await expand;
+    expect(sidebar.buildExpandedKeys()).toEqual([]);
+    expect(sidebar.syncExpansion).not.toHaveBeenCalled();
+
+    api.getSnapshot.mockResolvedValueOnce({ groups: [group], recent: [] });
+    latest.resolve(error);
+    await collapse;
+    expect(sidebar.buildExpandedKeys()).toEqual(['f:lab']);
+    expect(sidebar.syncExpansion).toHaveBeenCalledOnce();
+    expect(api.logWrite).toHaveBeenCalledWith(expect.objectContaining({ level: 'warn' }));
+  } finally {
+    store.snapshot = snapshot;
+  }
+});
+
+it('拖放后快照未变化时重建资产树', async () => {
+  const snapshot = store.snapshot;
+  const groups = [{ id: 'lab', nodes: [{ id: 'asset' }] }];
+  const sidebar = {
+    ...SideBar.data(),
+    ...SideBar.methods,
+    get groups() { return store.snapshot.groups; },
+    syncExpansion: vi.fn(),
+  };
+  store.snapshot = { groups, recent: [] };
+  api.reorderAsset.mockResolvedValueOnce({ ok: true });
+  api.getSnapshot.mockResolvedValueOnce({ groups: structuredClone(groups), recent: [] });
+  try {
+    await sidebar.onNodeDrop({ data: { kind: 'asset', id: 'asset' } }, { data: { kind: 'folder', gid: 'lab' } }, 'inner');
+    expect(api.reorderAsset).toHaveBeenCalledWith({ assetId: 'asset', toGid: 'lab', beforeAssetId: null });
+    expect(sidebar.treeRev).toBe(1);
+  } finally {
+    store.snapshot = snapshot;
+  }
 });
 
 it('collapses empty split panes without replacing live groups or changing tab order', () => {

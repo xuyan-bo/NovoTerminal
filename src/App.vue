@@ -218,7 +218,9 @@ export default {
       if (event?.type === 'library-changed') store.aiLibraryRevision += 1;
     });
     // 快捷键分发挂在这个根组件上：主窗口、独立会话窗口、SFTP 面板窗口都渲染 App
-    this._offShortcuts = installShortcuts(this.toggleWorkspaceMode);
+    this._offShortcuts = installShortcuts(this.toggleWorkspaceMode, {
+      isMainWindow: () => !this.isSftpRoute && !this.isGroupRoute,
+    });
     try {
       const saved = Number(localStorage.getItem(SIDEBAR_W_KEY));
       if (saved >= MIN_SIDEBAR_W && saved <= MAX_SIDEBAR_W) this.sidebarWidth = saved;

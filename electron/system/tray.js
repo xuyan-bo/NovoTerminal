@@ -1,24 +1,37 @@
 const { app, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 
-module.exports = function createTrayController({ getMainWindow, getStore }) {
+module.exports = function createTrayController({ getMainWindow, getStore, createMainWindow, isQuitting, logger }) {
   let tray = null;
   let trayDestroying = false;
+  let hiddenWindow = null;
 
   function showMainWindow() {
+    if (trayDestroying || isQuitting?.()) return;
     const win = getMainWindow();
-    if (!win || win.isDestroyed()) return;
+    if (!win || win.isDestroyed()) {
+      hiddenWindow = null;
+      createMainWindow();
+      return;
+    }
+    hiddenWindow = null;
+    win.setSkipTaskbar(false);
     if (win.isMinimized()) win.restore();
     win.show();
-    win.setSkipTaskbar(false);
     win.focus();
   }
 
   function doMinimizeToTray() {
     const win = getMainWindow();
     if (win && !win.isDestroyed()) {
+      if (!tray) {
+        logger.warn('app', 'tray unavailable, minimizing main window');
+        win.minimize();
+        return;
+      }
       win.setSkipTaskbar(true);
       win.hide();
+      hiddenWindow = win;
     }
   }
 
@@ -35,7 +48,7 @@ module.exports = function createTrayController({ getMainWindow, getStore }) {
     const prefs = settings.closeAction || 'ask'; // 'ask' | 'minimize' | 'quit'
 
     // 明确偏好：直接走
-    if (prefs === 'minimize' && useTray) {
+    if (prefs === 'minimize') {
       doMinimizeToTray();
       return;
     }
@@ -46,13 +59,18 @@ module.exports = function createTrayController({ getMainWindow, getStore }) {
 
     // ask（默认）：通知渲染进程弹自定义对话框
     if (win && !win.isDestroyed()) {
-      win.webContents.send('app:close-prompt');
-    } else {
-      doMinimizeToTray();
+      try {
+        win.webContents.send('app:close-prompt');
+        return;
+      } catch (error) {
+        logger.warn('app', 'close prompt unavailable', { code: error.code });
+      }
     }
+    doMinimizeToTray();
   }
 
   function createTray() {
+    if (tray || trayDestroying || isQuitting?.()) return;
     const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon-32.png';
     const iconPath = path.join(__dirname, '..', 'assets', iconFile);
     let trayIcon;
@@ -77,8 +95,8 @@ module.exports = function createTrayController({ getMainWindow, getStore }) {
       tray.on('click', () => showMainWindow());
       tray.on('double-click', () => showMainWindow());
     } catch (e) {
-      console.error('[tray] failed to create tray icon:', e.message);
-      tray = null;
+      logger.warn('app', 'failed to create tray icon', { code: e.code, message: e.message });
+      destroyTray();
     }
   }
 
@@ -102,6 +120,7 @@ module.exports = function createTrayController({ getMainWindow, getStore }) {
 
   return {
     showMainWindow, doMinimizeToTray, doQuit, handleCloseIntent, createTray, rebuildTrayMenu, destroyTray,
+    isHiddenToTray: (win) => hiddenWindow === win,
     get destroying() { return trayDestroying; },
     get available() { return !!tray; },
   };

@@ -94,6 +94,8 @@ import {
   api,
   connectAsset,
   connectionErrorMessage,
+  refresh,
+  updateGroup,
   reorderGroups,
   reorderAsset,
   deleteGroup,
@@ -193,8 +195,6 @@ export default {
     this._filterTimer = null;
     // treeData 的重建缓存，见 treeData 注释
     this._treeCache = null;
-    // persistOpen 是先改本地再异步写主进程，期间的 refresh() 快照仍带旧 open 值，
-    // 这里记录尚未被快照确认的本地值，防止刚点的展开/收起被旧快照翻回去
     this._pendingOpen = new Map();
     // 首帧就带上当前展开集合，避免挂载后才由 watcher 展开造成整树闪一下
     this.expandedKeys.push(...this.buildExpandedKeys());
@@ -204,6 +204,7 @@ export default {
   },
   beforeUnmount() {
     clearTimeout(this._filterTimer);
+    this._pendingOpen.clear();
   },
   methods: {
     openSettingsDialog() {
@@ -233,17 +234,12 @@ export default {
     },
     shortProto: protocolLabel,
 
-    /** 当前应当展开的分组 key：以持久化的 folder.open 为准，搜索时命中分支全部展开 */
     buildExpandedKeys() {
-      const open = this.groups.filter((g) => g.open !== false).map((g) => 'f:' + g.id);
+      const open = this.groups.filter((g) => (this._pendingOpen.get(g.id)?.open ?? g.open) !== false).map((g) => 'f:' + g.id);
       return this.appliedFilter.trim() ? Array.from(new Set(open.concat(folderKeys(this.treeData)))) : open;
     },
 
-    /**
-     * 展开状态以持久化的 folder.open 为唯一来源：搜索时命中分支强制展开，但写回仍只在用户操作时发生。
-     */
     syncExpansion() {
-      this.reconcilePendingOpen();
       const keys = this.buildExpandedKeys();
       // 原地更新同一条数组：换新引用会触发 el-tree 的 defaultExpandedKeys watcher 在旧节点上重新展开，
       // 整树重建前先弹开一次再收回。重建后的新节点直接读这份数组初始化展开态，最终态由下面兜底。
@@ -304,6 +300,7 @@ export default {
     async onNodeDrop(dragNode, dropNode, type) {
       const d = dragNode.data;
       const t = dropNode.data;
+      const groups = this.groups;
       try {
         if (d.kind === 'asset') {
           // 文件夹节点的 gid 是自身、资产节点的 gid 是所属文件夹，两者都是落点文件夹
@@ -322,9 +319,10 @@ export default {
           });
         }
       } catch (err) {
-        this.treeRev++;
         this.$message.error(connectionErrorMessage(err));
       }
+      // el-tree 已移动本地节点。同一份快照意味着需要显式重建树来恢复权威位置。
+      if (this.groups === groups) this.treeRev++;
       this.syncExpansion();
     },
 
@@ -338,40 +336,25 @@ export default {
     },
 
     // ---------- 展开状态持久化 ----------
-    persistOpen(gid, open) {
-      const g = this.groups.find((x) => x.id === gid);
-      if (g) g.open = open;
-      const entry = { open, done: false };
+    async persistOpen(gid, open) {
+      const entry = { open };
       this._pendingOpen.set(gid, entry);
-      api.updateGroup(gid, { open }).then(() => {
-        entry.done = true;
-      }).catch((e) => {
-        // 写失败时不再坚持本地值，让下一次快照按主进程的真实状态恢复 UI
-        this._pendingOpen.delete(gid);
+      try {
+        await updateGroup(gid, { open });
+      } catch (e) {
         if (api.logWrite) {
           api.logWrite({
             level: 'warn', source: 'store', message: 'update group open failed',
             meta: { gid, open, message: e.message || String(e) },
           }).catch(() => {});
         }
-      });
-    },
-    /**
-     * 快照与 persistOpen 的写入并发时，快照里可能是写之前的旧 open；
-     * 未确认（写入完成且快照已带上相同值）前以本地为准，防止刚点的展开/收起被旧快照翻回去。
-     */
-    reconcilePendingOpen() {
-      if (!this._pendingOpen.size) return;
-      this._pendingOpen.forEach((entry, gid) => {
-        const g = this.groups.find((x) => x.id === gid);
-        if (!g) {
+        if (this._pendingOpen.get(gid) === entry) await refresh().catch(() => {});
+      } finally {
+        if (this._pendingOpen.get(gid) === entry) {
           this._pendingOpen.delete(gid);
-        } else if (g.open === entry.open) {
-          if (entry.done) this._pendingOpen.delete(gid);
-        } else {
-          g.open = entry.open;
+          this.syncExpansion();
         }
-      });
+      }
     },
     onNodeExpand(data) {
       if (this.appliedFilter.trim()) return;
@@ -409,7 +392,7 @@ export default {
         this.folderMenu(e, data);
         return;
       }
-      store.activeAssetId = data.id;
+      this.onNodeClick(data);
       const methods = enabledMethods(data.raw);
       const items = [{ label: `${t('ctx.asset')} · ${data.name}`, title: true }];
       methods.forEach((m) => {

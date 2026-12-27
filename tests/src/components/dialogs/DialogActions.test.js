@@ -4,6 +4,8 @@ import AssetDialog from '@/src/components/dialogs/AssetDialog.vue';
 import BackupDialog from '@/src/components/dialogs/BackupDialog.vue';
 import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
 import CredentialDialog from '@/src/components/dialogs/CredentialDialog.vue';
+import ClosePromptDialog from '@/src/components/dialogs/ClosePromptDialog.vue';
+import SettingsShortcuts from '@/src/components/dialogs/settings/SettingsShortcuts.vue';
 import SettingsGeneral from '@/src/components/dialogs/settings/SettingsGeneral.vue';
 import SettingsData from '@/src/components/dialogs/settings/SettingsData.vue';
 import SettingsAbout from '@/src/components/dialogs/settings/SettingsAbout.vue';
@@ -25,6 +27,7 @@ vi.mock('@/src/store', () => ({
     proxyTest: vi.fn(), clipboardWriteText: vi.fn(), rdpPickClientBinary: vi.fn(), rdpProbeClient: vi.fn(),
     aiModels: vi.fn(), aiSearchTest: vi.fn(), browseFileEditor: vi.fn(), uploadBackgroundImage: vi.fn(), onSessionGroup: vi.fn(), sessionGroupTabs: vi.fn(),
     sshDefaultStatus: vi.fn(), setSshDefault: vi.fn(),
+    onClosePrompt: vi.fn(), resolveClose: vi.fn(),
   },
   store: {},
   unwrap: (value) => value,
@@ -42,6 +45,53 @@ vi.mock('@/src/store', () => ({
 function makeView(component, fields) {
   return { ...component.methods, $message: { error: vi.fn(), warning: vi.fn(), success: vi.fn() }, ...fields };
 }
+
+it('关窗询问重复到达时保留用户选项，确认动画期间不重新打开', async () => {
+  const response = Promise.withResolvers();
+  api.onClosePrompt.mockClear();
+  api.resolveClose.mockClear().mockReturnValueOnce(response.promise);
+  const view = makeView(ClosePromptDialog, ClosePromptDialog.data());
+  ClosePromptDialog.created?.call(view);
+  ClosePromptDialog.mounted.call(view);
+  const prompt = api.onClosePrompt.mock.calls[0][0];
+  prompt();
+  view.choice = 'quit';
+  view.remember = true;
+  prompt();
+  expect(view.choice).toBe('quit');
+  expect(view.remember).toBe(true);
+  view.confirm();
+  prompt();
+  expect(view.visible).toBe(false);
+  const closing = view.onCloseFinished();
+  prompt();
+  expect(view.visible).toBe(false);
+  response.resolve(true);
+  await closing;
+  expect(api.resolveClose).toHaveBeenCalledExactlyOnceWith('quit', true);
+  prompt();
+  expect(view.visible).toBe(true);
+  expect(view.choice).toBe('minimize');
+});
+
+it('快捷键录制在设置窗口失焦时取消，不接收返回窗口后的按键', () => {
+  const window = new EventTarget();
+  const document = new EventTarget();
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('document', document);
+  const view = makeView(SettingsShortcuts, { shortcuts: {}, $emit: vi.fn() });
+  try {
+    view.startScRecord('app.settings', 0);
+    expect(view.scRecorder).toMatchObject({ id: 'app.settings' });
+    window.dispatchEvent(new Event('blur'));
+    expect(view.scRecorder).toBeNull();
+    window.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyQ', ctrlKey: true, key: 'q' }));
+    expect(view.$emit).not.toHaveBeenCalled();
+  } finally {
+    view.stopScRecord();
+    vi.unstubAllGlobals();
+  }
+});
 
 it('递归分屏只让根实例深度监听整棵布局树', () => {
   const previous = store.layout;

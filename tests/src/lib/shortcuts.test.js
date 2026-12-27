@@ -14,10 +14,11 @@ vi.mock('@/src/api', () => ({
 
 let uninstall;
 let keydown;
-function press(code, shiftKey = false, altKey = false) {
+function press(code, shiftKey = false, altKey = false, overrides = {}) {
   keydown({
     code, shiftKey, altKey, ctrlKey: !altKey && !IS_MAC, metaKey: !altKey && IS_MAC,
     preventDefault() {}, stopPropagation() {},
+    ...overrides,
   });
 }
 
@@ -50,6 +51,47 @@ it('关闭中间页签后快捷键只关闭当前可见的下一枚', () => {
   expect(store.activeTab).toBe('c');
   press('KeyW', true);
   expect(api.sshDisconnect.mock.calls).toEqual([['b'], ['c']]);
+});
+
+it('按住强制关闭组合键时只关闭一条页签', () => {
+  openTab(ssh('first'));
+  openTab(ssh('second'));
+  press('KeyW', true);
+  press('KeyW', true, false, { repeat: true });
+  expect(api.sshDisconnect.mock.calls).toEqual([['second']]);
+  expect(store.activeTab).toBe('first');
+});
+
+it('子窗口的设置快捷键不会阻止后续页签快捷键', () => {
+  uninstall();
+  uninstall = installShortcuts(undefined, { isMainWindow: () => false });
+  const previous = store.settingsDialog;
+  store.settingsDialog = false;
+  try {
+    setHostedGroup('group');
+    applyGroupTabs([ssh('first')]);
+    press('KeyS', false, true, { ctrlKey: !IS_MAC, metaKey: IS_MAC });
+    expect(store.settingsDialog).toBe(false);
+    press('KeyW', true);
+    expect(api.sshDisconnect.mock.calls).toEqual([['first']]);
+  } finally {
+    store.settingsDialog = previous;
+  }
+});
+
+it('AltGr 输入不触发配置中的 Ctrl+Alt 组合键', () => {
+  const settings = store.snapshot.settings;
+  const hidden = store.treeHidden;
+  try {
+    store.snapshot.settings = { shortcuts: { 'sidebar.toggle': ['Ctrl+Alt+Q'] } };
+    press('KeyQ', false, true, { ctrlKey: true, getModifierState: (key) => key === 'AltGraph' });
+    expect(store.treeHidden).toBe(hidden);
+    press('KeyQ', false, true, { ctrlKey: true, getModifierState: () => false });
+    expect(store.treeHidden).toBe(!hidden);
+  } finally {
+    store.snapshot.settings = settings;
+    store.treeHidden = hidden;
+  }
 });
 
 it('快捷键配置未变化时复用解析结果，嵌套编辑和整体替换后立即生效', () => {

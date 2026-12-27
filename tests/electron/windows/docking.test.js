@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import Module from 'node:module';
+import { EventEmitter } from 'node:events';
 
 const require = Module.createRequire(import.meta.url);
 
@@ -12,7 +13,7 @@ function mockWindow(id, x) {
     moveTop: vi.fn(),
     focus: vi.fn(),
     getContentBounds: () => ({ x, y: 50 }),
-    webContents: { id, isDestroyed: () => false, getZoomFactor: () => 1.5, send: vi.fn() },
+    webContents: Object.assign(new EventEmitter(), { id, isDestroyed: () => false, getZoomFactor: () => 1.5, send: vi.fn() }),
   };
 }
 
@@ -94,4 +95,21 @@ it('stops polling and discards a destroyed host', () => {
   expect(docking.sessionHostWindow('tab')).toBe(source);
   expect(docking.activeDrag).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['reload', 'renderer gone'])('拖拽源窗口 %s 时立即停止轮询并清除落点提示', (reason) => {
+  const { source, target, docking } = setup();
+  docking.raiseDockTargets(source);
+  if (reason === 'reload') {
+    source.webContents.emit('did-start-navigation', {}, 'file:///fixture#anchor', true, true);
+    expect(docking.activeDrag).not.toBeNull();
+    source.webContents.emit('did-start-navigation', {}, 'file:///fixture', false, true);
+  } else {
+    source.webContents.emit('render-process-gone');
+  }
+  expect(docking.activeDrag).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(target.webContents.send).toHaveBeenCalledWith('session:dock-clear', {});
+  expect(source.focus).not.toHaveBeenCalled();
+  expect(source.webContents.listenerCount('did-start-navigation')).toBe(0);
 });

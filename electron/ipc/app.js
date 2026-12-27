@@ -58,7 +58,7 @@ function protocolError(code, message) {
 module.exports = function registerAppIpc(ctx) {
   const {
     handle, logger, store, logStore, updater, publishTheme, resolveInitialTheme, isMainWindow,
-    untrustedSenderError, mainWindowHwnd, doMinimizeToTray, doQuit, applyZoom, clampedZoom,
+    untrustedSenderError, mainWindowHwnd, doMinimizeToTray, isHiddenToTray, doQuit, applyZoom, clampedZoom,
   } = ctx;
   let uploadingBackground = false;
   let updateCheckSequence = 0;
@@ -290,9 +290,12 @@ module.exports = function registerAppIpc(ctx) {
   handle('app:resolve-close', async (sender, payload) => {
     // 这条通道能直接退出整个应用，只认主窗口：关闭确认对话框只可能来自主窗口
     if (!isMainWindow(sender)) throw untrustedSenderError();
-    const action = payload && payload.action === 'quit' ? 'quit' : 'minimize';
-    if (payload && payload.remember) {
-      try { await store.updateSettings({ closeAction: action }); } catch (_) {}
+    const action = payload?.action;
+    if (action !== 'quit' && action !== 'minimize') return false;
+    if (payload.remember) {
+      try { await store.updateSettings({ closeAction: action }); }
+      catch (error) { logger.warn('settings', 'close preference could not be saved', { code: error.code }); }
+      if (!isMainWindow(sender)) return false;
     }
     if (action === 'quit') {
       doQuit();
@@ -337,12 +340,15 @@ module.exports = function registerAppIpc(ctx) {
     else w.maximize();
     return { ok: true, maximized: w.isMaximized() };
   }, true);
-  /** 快捷键：在主窗口与各独立窗口之间循环，按创建顺序取下一个可见窗口 */
+  /** 快捷键按稳定的窗口 ID 顺序循环，包含系统最小化的窗口，跳过收进托盘的窗口。 */
   handle('app:cycle-window', async (sender, dir) => {
-    const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.isVisible());
+    const wins = BrowserWindow.getAllWindows()
+      .filter((w) => !w.isDestroyed() && !isHiddenToTray?.(w) && (w.isVisible() || w.isMinimized()))
+      .sort((a, b) => a.id - b.id);
     if (wins.length < 2) return { ok: false };
     const current = BrowserWindow.fromWebContents(sender) || BrowserWindow.getFocusedWindow();
-    const at = Math.max(0, wins.indexOf(current));
+    const at = wins.indexOf(current);
+    if (at < 0) return { ok: false };
     const step = Number(dir) < 0 ? -1 : 1;
     const next = wins[(at + step + wins.length) % wins.length];
     if (!next || next.isDestroyed()) return { ok: false };

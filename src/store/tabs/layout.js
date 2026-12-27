@@ -1,7 +1,7 @@
 import { toRaw } from 'vue';
 import { api } from '@/src/api';
 import { layoutLeaves, findRegion, regionOfTab, collectRegionTabs, pruneLayout } from '@/src/lib/tabLayout';
-import { findTab, markSessionHandover } from '@/src/store/tabs/handover';
+import { findTab, markLayoutHandover } from '@/src/store/tabs/handover';
 import { store } from '@/src/store/state';
 import { hostedGroupId } from '@/src/store/tabs/host';
 
@@ -32,7 +32,7 @@ export function layoutMainRegion() {
 /** 区域间搬动会重建 ssh/telnet 视图：先登记交接，卸载侧不断开主进程连接，重挂载时按 tail 回放画面。 */
 function handoverIfLive(tabId) {
   const tab = findTab(tabId);
-  if (tab && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId) markSessionHandover(tabId);
+  if (tab && (tab.kind === 'ssh' || tab.kind === 'telnet') && tab.liveSessionId) markLayoutHandover(tabId);
 }
 
 /**
@@ -166,10 +166,11 @@ export function placeDroppedTab({ tabId, regionId, beforeId, zone }) {
 export function layoutMoveTab(tabId, toRegionId, beforeTabId) {
   if (!store.layout) return;
   if (isFixedTab(tabId)) return;
-  handoverAllLive();
   const from = regionOfTab(store.layout, tabId);
   const target = findRegion(store.layout, toRegionId);
   if (!target) return;
+  if (from === target && beforeTabId === tabId) return;
+  handoverAllLive();
   if (from && from.id !== toRegionId) {
     removeRegionTab(from, tabId);
   }
@@ -190,9 +191,9 @@ export function layoutSplitTab(tabId, regionId, zone) {
   if (isFixedTab(tabId)) return;
   const target = findRegion(store.layout, regionId);
   if (!target) return;
-  handoverAllLive();
   const from = regionOfTab(store.layout, tabId);
   if (from && from.id === regionId && from.tabs.length === 1) return;
+  handoverAllLive();
   if (from) {
     removeRegionTab(from, tabId);
   }

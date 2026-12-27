@@ -102,6 +102,89 @@ it('独立窗口重排拒绝重复页签并保留原成员', () => {
   expect(group.tabIds).toEqual(['two', 'one']);
 });
 
+it('关闭中的独立窗口不接收外来页签，原连接保持归属', () => {
+  const register = require('@/electron/ipc/sessionWindows');
+  const handlers = new Map();
+  const src = { id: 1, send: vi.fn() };
+  const dst = { id: 2 };
+  const windowOf = (webContents) => ({ isDestroyed: () => false, webContents });
+  const source = { id: 'source', tabIds: ['tab', 'other'], window: windowOf(src) };
+  const target = { id: 'target', tabIds: [], window: windowOf(dst), reason: 'window' };
+  const tab = { id: 'tab', kind: 'telnet', liveSessionId: 'ssh-live' };
+  const membership = new Map([['tab', source.id]]);
+  const transferOwner = vi.fn();
+  register({
+    handle: (name, fn) => handlers.set(name, fn),
+    BrowserWindow: { fromWebContents: () => target.window },
+    detachedGroups: new Map([[source.id, source], [target.id, target]]),
+    detachedTabs: new Map([['tab', tab]]), tabGroup: membership, groupOf: () => source,
+    liveState: {}, logger: { info: vi.fn() }, restoreDockTargets: vi.fn(), sendGroup: vi.fn(),
+    terminalOf: () => ({ owns: () => true, transferOwner }),
+  });
+  expect(() => handlers.get('session:tab-move')(dst, { tabId: 'tab', to: 'self' }))
+    .toThrow(expect.objectContaining({ code: 'SSH_OWNER' }));
+  expect(transferOwner).not.toHaveBeenCalled();
+  expect(membership.get(tab.id)).toBe(source.id);
+  expect(target.tabIds).toEqual([]);
+});
+
+it('独立窗口关闭一条页签时，主进程释放归属该页签的终端', () => {
+  const registerSessionIpc = require('@/electron/ipc/session');
+  const handlers = new Map();
+  const sender = { id: 11 };
+  const sid = 'ssh-closing';
+  const group = { id: 'group', tabIds: ['tab', 'other'], window: { isDestroyed: () => false, webContents: sender } };
+  const disconnect = vi.fn();
+  const manager = { sessions: new Map([[sid, {}]]), owns: (id, owner) => id === sid && owner === sender.id, disconnect };
+  registerSessionIpc({
+    externalSsh: new ExternalSsh(),
+    handle: (name, fn) => handlers.set(name, fn),
+    telnetSessions: manager, tabGroup: new Map([['tab', group.id]]),
+    detachedGroups: new Map([[group.id, group]]),
+    detachedTabs: new Map([['tab', { id: 'tab', kind: 'telnet', liveSessionId: sid }]]),
+    sendGroup: vi.fn(), sendToHost: vi.fn(), logger: { info: vi.fn() },
+  });
+  expect(handlers.get('session:tab-close')(sender, { tabId: 'tab' })).toEqual({ ok: true });
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith(sid);
+  expect(group.tabIds).toEqual(['other']);
+});
+
+it.each(['ssh', 'telnet'])('跨窗口交接等待凭证的 %s 页签时取消原请求', async (kind) => {
+  const registerSessionIpc = require('@/electron/ipc/session');
+  const handlers = new Map();
+  const auth = Promise.withResolvers();
+  const sender = { id: 11, isDestroyed: () => false, send: vi.fn() };
+  const win = { isDestroyed: () => false, webContents: sender };
+  const next = { id: 12 };
+  const target = { isDestroyed: () => false, webContents: next };
+  const first = { id: 'first', tabIds: ['tab', 'remaining'], window: win };
+  const second = { id: 'second', tabIds: [], window: target };
+  const groups = new Map([[first.id, first], [second.id, second]]);
+  const membership = new Map([['tab', first.id]]);
+  const sid = 'ssh-waiting';
+  const manager = { sessions: new Map(), connect: vi.fn(async () => ({ sessionId: sid })) };
+  const resolveAuthForWindow = vi.fn(() => auth.promise);
+  registerSessionIpc({
+    externalSsh: new ExternalSsh(),
+    handle: (channel, fn) => handlers.set(channel, fn),
+    detachedGroups: groups, tabGroup: membership, groupOf: (tabId) => groups.get(membership.get(tabId)),
+    detachedTabs: new Map([['tab', { id: 'tab', kind, liveSessionId: sid }]]),
+    sshSessions: kind === 'ssh' ? manager : undefined, telnetSessions: kind === 'telnet' ? manager : undefined,
+    store: { findAsset: () => ({ asset: { id: 'fixture', host: 'fixture.invalid', methods: { [kind]: {} } } }) },
+    resolveAuthForWindow, sshRequestContext: () => ({}), recordRecent: vi.fn(),
+    liveState: { win: target }, sendGroup: vi.fn(), sendToHost: vi.fn(), restoreDockTargets: vi.fn(),
+    logger: { info: vi.fn() },
+  });
+  const connecting = handlers.get('ssh:connect')(sender, { requestId: sid, assetId: 'fixture', methodId: kind });
+  const settled = connecting.catch((error) => error);
+  expect(handlers.get('session:tab-move')(sender, { tabId: 'tab', to: 'host' })).toEqual({ ok: true });
+  auth.resolve({ auth: {} });
+  expect(await settled).toMatchObject({ code: kind.toUpperCase() + '_CANCELED' });
+  expect(resolveAuthForWindow.mock.calls[0][5].aborted).toBe(true);
+  expect(manager.connect).not.toHaveBeenCalled();
+  expect(win.isDestroyed()).toBe(false);
+});
+
 it.each([
   ['AuthRequests', '@/electron/session/AuthRequests', 'request', {}],
   ['SshPrompts', '@/electron/ssh/SshPrompts', 'prompt', { prompts: [{ prompt: 'Fixture' }] }],
@@ -298,7 +381,7 @@ it('退出发生在写凭证期间时，写入完成后回收临时凭证并取�
 
 it.each([
   ['ssh', 'success'], ['telnet', 'success'], ['ssh', 'load failure'], ['ssh', 'concurrent'],
-  ['ssh', 'load retry'], ['ssh', 'renderer crash'],
+  ['ssh', 'load retry'], ['ssh', 'renderer crash'], ['ssh', 'source bar'], ['telnet', 'other bar'],
 ])('独立窗口拆分的归属与连接交接 (%s, %s)', async (kind, scenario) => {
   let windowId = 0;
   class FakeWindow extends EventEmitter {
@@ -317,11 +400,12 @@ it.each([
 
   const modulePath = require.resolve('@/electron/ipc/session');
   const cached = require.cache[modulePath];
+  const screen = { getCursorScreenPoint: () => ({ x: 120, y: 90 }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 900 } }) };
   let register;
   try {
     delete require.cache[modulePath];
     Module._load = function (name, parent, ...args) {
-      if (name === 'electron' && parent?.filename === modulePath) return { BrowserWindow: FakeWindow };
+      if (name === 'electron' && parent?.filename === modulePath) return { BrowserWindow: FakeWindow, screen };
       return load.call(this, name, parent, ...args);
     };
     register = require(modulePath);
@@ -332,11 +416,12 @@ it.each([
 
   const tab = { id: 'tab', kind, liveSessionId: 'ssh-fixture', connState: 'ready' };
   const source = new FakeWindow();
+  const other = new FakeWindow();
   const sessions = new Map([[tab.liveSessionId, source.webContents.id]]);
   const manager = {
     sessions, owns: (id, ownerId) => sessions.get(id) === ownerId,
     transferOwner: (id, ownerId) => sessions.set(id, ownerId),
-    tail: () => ({ chunks: ['original output'], ready: true }), resize: vi.fn(),
+    tail: () => ({ chunks: ['original output'], ready: true }), resize: vi.fn(() => kind === 'ssh'),
   };
   source.webContents.on('destroyed', () => {
     if (manager.owns(tab.liveSessionId, source.webContents.id)) sessions.delete(tab.liveSessionId);
@@ -360,11 +445,18 @@ it.each([
     mainWinSize: () => ({}), sizedTo: () => ({ width: 800, height: 600 }),
     bindWindowChrome: vi.fn(), loadIndexWithRetry: () => opening.promise, sendGroup: vi.fn(), restoreDockTargets: vi.fn(),
     sendToHost,
+    canQueryGlobalCursor: () => true,
+    overBar: (win) => win === (scenario === 'source bar' ? source : other),
   });
 
-  const detach = () => handlers.get('session:detach')(source.webContents, { tab });
+  const detach = () => handlers.get('session:detach')(source.webContents, { tab, fromDrag: scenario.endsWith(' bar') });
   const first = detach();
   expect(membership.get(tab.id)).toBe('old');
+  if (scenario === 'source bar') {
+    await expect(first).resolves.toEqual({ ok: true, cancelled: true });
+    expect(groups.size).toBe(1);
+    return;
+  }
   const targetGroup = [...groups.values()].find((group) => group.id !== 'old');
   expect(targetGroup.tabIds).toEqual([]);
   if (scenario === 'load failure') {
@@ -390,7 +482,7 @@ it.each([
   expect(source.webContents.send).toHaveBeenCalledWith('session:handover', { tabId: tab.id });
   const attached = handlers.get('ssh:attach')(target, { tabId: tab.id, sessionId: tab.liveSessionId });
   expect(attached).toEqual({
-    ok: true, sessionId: tab.liveSessionId, ...(kind === 'ssh' ? { ai: { pending: true } } : {}),
+    ok: true, sessionId: tab.liveSessionId, resized: kind === 'ssh', ...(kind === 'ssh' ? { ai: { pending: true } } : {}),
   });
   expect(target.send).toHaveBeenCalledWith('ssh:data:ssh-fixture', expect.objectContaining({ chunks: ['original output'] }));
   if (scenario === 'renderer crash') {

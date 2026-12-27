@@ -25,7 +25,7 @@
 </template>
 
 <script>
-import { api } from '@/src/store';
+import { api, unwrap, connectionErrorMessage } from '@/src/store';
 
 export default {
   name: 'ClosePromptDialog',
@@ -41,30 +41,45 @@ export default {
       return this.$t('closePrompt.title');
     },
   },
+  created() {
+    this._pending = null;
+    this._resolving = false;
+    this._disposed = false;
+  },
   mounted() {
     this._off = api.onClosePrompt && api.onClosePrompt(() => {
+      if (this.visible || this._pending || this._resolving) return;
       this.choice = 'minimize';
       this.remember = false;
       this.visible = true;
     });
   },
   beforeUnmount() {
+    this._disposed = true;
     if (this._off) this._off();
   },
   methods: {
     confirm() {
+      if (this._pending || this._resolving) return;
       // store the intent but delay IPC until the dialog close animation has fully
       // finished (@closed). Otherwise win.hide() interrupts the fade-out and the
       // half-closed dialog flashes on the next tray show.
       this._pending = { action: this.choice === 'quit' ? 'quit' : 'minimize', remember: this.remember };
       this.visible = false;
     },
-    onCloseFinished() {
+    async onCloseFinished() {
       // fires after both Confirm AND the user clicking the X (cancel) — respect it
       const p = this._pending;
       this._pending = null;
-      if (!p) return; // user cancelled via X
-      if (api.resolveClose) api.resolveClose(p.action, p.remember);
+      if (!p || !api.resolveClose) return;
+      this._resolving = true;
+      try {
+        unwrap(await api.resolveClose(p.action, p.remember));
+      } catch (error) {
+        if (!this._disposed) this.$message.error(connectionErrorMessage(error));
+      } finally {
+        this._resolving = false;
+      }
     },
   },
 };

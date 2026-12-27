@@ -91,9 +91,7 @@ import {
   moveTabToWindow,
   detachTab,
   setDockTarget,
-  clearDockTarget,
   setPendingRegionDrop,
-  clearPendingRegionDrop,
   layoutMoveTab,
   layoutSplitTab,
   layoutMainRegionId,
@@ -374,7 +372,6 @@ export default {
         try {
           await moveTabToWindow(tabId, null, false);
         } catch (e) {
-          clearPendingRegionDrop(tabId);
           this.$message.error(e.code === 'DOCK_TAB' ? t('tab.dockFail') : e.message || t('tab.dockFail'));
         }
         return;
@@ -385,7 +382,6 @@ export default {
       try {
         await moveTabToWindow(tabId, null, true);
       } catch (e) {
-        clearDockTarget(tabId);
         this.$message.error(e.code === 'DOCK_TAB' ? t('tab.dockFail') : e.message || t('tab.dockFail'));
       }
     },

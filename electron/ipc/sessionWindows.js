@@ -11,9 +11,9 @@ module.exports = function registerSessionWindowsIpc(ctx) {
   const {
     handle, logger, externalSsh, externalSshLog, liveState, sendToHost, sendGroup, sendHostTabState,
     groupSnapshot, groupOf, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort,
-    restoreDockTargets, canQueryGlobalCursor, overBar, hostWindows, mainWinSize, sizedTo,
+    restoreDockTargets, canQueryGlobalCursor, overBar, mainWinSize, sizedTo,
     SESSION_WIN, isDev, detachedGroups, detachedTabs, tabGroup, tabbarRects, windowChrome,
-    bindWindowChrome, BrowserWindow, screen, terminalOf, monitorUi, isMainWindow,
+    bindWindowChrome, BrowserWindow, screen, terminalOf, monitorUi, isMainWindow, cancelPendingTerminal, disconnectTerminal,
   } = ctx;
   // ---- Detached session windows ----
   const DETACHABLE_KINDS = ['ssh', 'telnet', 'vnc', 'rdp'];
@@ -93,6 +93,7 @@ module.exports = function registerSessionWindowsIpc(ctx) {
     const holder = sid ? terminalOf(sid) : null;
     const owned = sid && fromId !== null && holder && holder.owns(sid, fromId);
     if (owned) holder.transferOwner(sid, toWindow.webContents.id);
+    if (sid && fromId !== null && !holder) cancelPendingTerminal(sid, fromId);
     if (fromWindow && !fromWindow.isDestroyed() && fromWindow !== toWindow) {
       // 交出的那一侧销毁视图时必须不断开连接，VNC/RDP 由新宿主重新握手。
       fromWindow.webContents.send('session:handover', { tabId: tab.id });
@@ -249,9 +250,8 @@ module.exports = function registerSessionWindowsIpc(ctx) {
       }
       if (req?.fromDrag && canQueryGlobalCursor()) {
         const point = screen.getCursorScreenPoint();
-        // 只有 dragend 兜底需要避开宿主页签栏，等待目标窗口提交 drop。
-        // 源窗口已收到有效的空闲区 drop 时，下层窗口的页签栏矩形不能拦截这次拆出。
-        if (!req.fromSurface && hostWindows().some((w) => overBar(w, point))) return { ok: true, cancelled: true };
+        // dragend 落回源窗口的栏内仍是栏内操作，其它窗口的矩形不能拦截拆出。
+        if (!req.fromSurface && overBar(fromWindow, point)) return { ok: true, cancelled: true };
         dropAt = point;
         // getDisplayMatching requires a full rect (x/y/width/height) in Electron 33.
         dropArea = screen.getDisplayMatching({ x: point.x, y: point.y, width: 1, height: 1 }).workArea;
@@ -263,7 +263,7 @@ module.exports = function registerSessionWindowsIpc(ctx) {
       const group = dropInto
         ? detachedGroups.get(dropInto)
         : await createGroup(tab, dropAt, dropArea);
-      if (!group || group.dead || group.reason || group.window.isDestroyed()) {
+      if (!group || group.dead || group.reason || group.confirming || group.window.isDestroyed()) {
         if (dropInto) throw Object.assign(new Error('Unknown target group'), { code: 'SSH_OWNER' });
         return { ok: true, cancelled: true };
       }
@@ -374,6 +374,11 @@ module.exports = function registerSessionWindowsIpc(ctx) {
     const tabId = String((req && req.tabId) || '');
     // 页签刚被别的窗口接走时这条会晚到，重复关闭按已完成处理；否则会误删归属别组的状态。
     if (!group || !group.tabIds.includes(tabId)) return { ok: true, same: true };
+    const tab = detachedTabs.get(tabId);
+    if ((tab?.kind === 'ssh' || tab?.kind === 'telnet') && tab.liveSessionId) {
+      const holder = terminalOf(tab.liveSessionId);
+      if (!holder || holder.owns(tab.liveSessionId, sender.id)) disconnectTerminal(sender, tab.liveSessionId);
+    }
     group.tabIds = group.tabIds.filter((id) => id !== tabId);
     tabGroup.delete(tabId);
     detachedTabs.delete(tabId);
@@ -500,7 +505,9 @@ module.exports = function registerSessionWindowsIpc(ctx) {
       return result;
     }
     const toGroup = senderGroup(sender);
-    if (!toGroup) throw Object.assign(new Error('Unknown target window'), { code: 'SSH_OWNER' });
+    if (!toGroup || toGroup.dead || toGroup.reason || toGroup.confirming) {
+      throw Object.assign(new Error('Target window is closing or unavailable'), { code: 'SSH_OWNER' });
+    }
     const fromGroup = groupOf(tabId);
     if (fromGroup === toGroup) {
       restoreDockTargets(toWindow);

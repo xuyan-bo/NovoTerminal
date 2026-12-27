@@ -111,17 +111,25 @@ export default {
       const cols = this.term.cols;
       const rows = this.term.rows;
       if (!cols || !rows) return;
-      if (this._sentCols === cols && this._sentRows === rows) return;
+      const previous = this._pendingRemoteResize;
+      if (previous ? previous.cols === cols && previous.rows === rows : this._sentCols === cols && this._sentRows === rows) return;
+      const pending = { cols, rows };
+      this._pendingRemoteResize = pending;
+      const current = () => this._pendingRemoteResize === pending && this.liveSessionId === sid && !this._disposed;
       try {
         const resized = unwrap(await api.sshResize(sid, cols, rows));
-        if (resized && this.liveSessionId === sid && !this._disposed) {
-          this._sentCols = cols;
-          this._sentRows = rows;
+        if (current()) {
+          this._sentCols = resized ? cols : 0;
+          this._sentRows = resized ? rows : 0;
         }
       } catch (error) {
-        if (this.liveSessionId === sid && this.status === 'ready' && !this._disposed) {
+        if (current() && this.status === 'ready') {
+          this._sentCols = 0;
+          this._sentRows = 0;
           this.statusDetail = connectionErrorMessage(error);
         }
+      } finally {
+        if (current()) this._pendingRemoteResize = null;
       }
     }, REMOTE_RESIZE_DEBOUNCE_MS);
   },

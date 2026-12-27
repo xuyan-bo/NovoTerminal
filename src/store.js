@@ -20,7 +20,6 @@ export {
 export {
   dashboard,
   loadDashboard,
-  saveDashboard,
 } from '@/src/store/dashboard';
 export {
   retainWorkspaceTargetTransport,
@@ -36,6 +35,7 @@ export {
 export {
   onStoreChanged,
   refresh,
+  saveDashboard,
 } from '@/src/store/sync';
 export {
   checkForUpdates,
@@ -59,9 +59,7 @@ export {
 } from '@/src/store/tabs/handover';
 export {
   setDockTarget,
-  clearDockTarget,
   setPendingRegionDrop,
-  clearPendingRegionDrop,
   applyDetached,
   tabPayload,
   applyGroupTabs,

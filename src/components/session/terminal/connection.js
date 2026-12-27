@@ -22,8 +22,9 @@ export default {
       // 没在显示的终端才需要分辨「有没有新内容」：写之前记一份指纹，解析完再比
       const mark = this.isWatched() || store.tabs.find((tab) => tab.id === this.sessionId)?.activity ? null : this.activityMark();
       if (mark || ack !== null) this.term.write(chunk, () => {
+        if (!isCurrent()) return;
         if (mark) this.commitActivity(mark);
-        if (ack !== null && isCurrent()) api.sshAcknowledgeOutput(sid, ack).catch(() => {});
+        if (ack !== null) api.sshAcknowledgeOutput(sid, ack).catch(() => {});
       });
       else this.term.write(chunk);
     });
@@ -32,6 +33,7 @@ export default {
       if (ev.type === 'ready') {
         this.status = 'ready';
         this.statusDetail = '';
+        this.scheduleRemoteResize();
       } else if (ev.type === 'ended' || ev.type === 'error') {
         this.disconnectNow(true);
         this.status = ev.type === 'error' ? 'error' : 'ended';
@@ -79,8 +81,9 @@ export default {
           this.scheduleFit();
         }
       }
-      this._sentCols = cols;
-      this._sentRows = rows;
+      this._sentCols = rehosted.resized === false ? 0 : cols;
+      this._sentRows = rehosted.resized === false ? 0 : rows;
+      this.scheduleRemoteResize();
       // 换宿主不换 runner：它的 client 还是同一个，广播目标 ownerId 已随 ssh:attach 转移
       await this.applyMonitorUi();
       if (!isCurrent()) return;
@@ -107,6 +110,7 @@ export default {
     this._connectVersion += 1;
     this._handedOff = true;
     this._replayPending = 0;
+    this._pendingRemoteResize = null;
     if (this._rsTimer) clearTimeout(this._rsTimer);
     if (this.offData) {
       this.offData();
@@ -201,6 +205,7 @@ export default {
     this._connectVersion += 1;
     // 断连时把回放闸门清零：分片回调可能再也不会来，留着会把后续输入全吞掉
     this._replayPending = 0;
+    this._pendingRemoteResize = null;
     if (this._rsTimer) clearTimeout(this._rsTimer);
     const sid = this.liveSessionId;
     // 监控要先停：sid 置空后 status 监听与 beforeUnmount 都拿不到会话，runner 只能空转到下一轮

@@ -441,7 +441,6 @@ export default {
       this.saving = true;
       try {
         await saveDashboard(config);
-        Object.assign(dashboard, config);
         return true;
       } catch (e) {
         this.$message.error(e.message);

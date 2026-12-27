@@ -180,7 +180,9 @@ export default {
   writeReplay(chunks) {
     const term = this.term;
     if (!term || !chunks || !chunks.length) return;
+    const version = this._connectVersion;
     const done = () => {
+      if (this._connectVersion !== version || this.term !== term) return;
       this._replayPending = Math.max(0, (this._replayPending || 0) - 1);
     };
     this._replayPending = (this._replayPending || 0) + chunks.length;

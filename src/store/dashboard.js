@@ -1,5 +1,4 @@
 import { reactive } from 'vue';
-import { api, unwrap } from '@/src/api';
 import { normalizeDashboard } from '@/src/lib/dashGrid.js';
 
 /* ---- 首页可编辑仪表盘 ----
@@ -21,15 +20,4 @@ export function loadDashboard(settings) {
   dashboard.cfg = n.cfg;
   dashboard.monitorIntervalSec = n.monitorIntervalSec;
   dashboard.carouselSec = n.carouselSec;
-}
-
-export async function saveDashboard(config = dashboard) {
-  unwrap(await api.updateSettings({
-    homeDashboard: {
-      layout: config.layout.map(({ id, x, y, w, h }) => ({ id, x, y, w, h })),
-      cfg: { monitor: config.cfg.monitor.slice() },
-      monitorIntervalSec: config.monitorIntervalSec,
-      carouselSec: config.carouselSec,
-    },
-  }));
 }

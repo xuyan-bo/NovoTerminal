@@ -160,10 +160,7 @@ export default {
   },
   computed: {
     selectedIds() {
-      const out = new Set();
-      this.list.forEach((row) => out.add(row.id));
-      this.selected.forEach((id) => out.add(id));
-      return out;
+      return new Set(this.list.map((row) => row.id));
     },
     /** 只列配了 SSH 方式的资产；没有可用资产的分组整枝裁掉 */
     treeData() {

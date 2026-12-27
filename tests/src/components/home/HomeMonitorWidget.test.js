@@ -100,3 +100,25 @@ it('重新分页时允许卡片在 mounted 前卸载', () => {
   HomeMonitorCard.beforeUnmount.call(card);
   expect(card._chart).toBeNull();
 });
+
+it.each([true, false])('配置回包保留更新的在线状态并清除已移除资产的样本 (visible=%s)', async (visible) => {
+  const widget = {
+    ...HomeMonitorWidget.methods, visible,
+    ids: ['a', 'b'], idSet: new Set(['a', 'b']), states: {}, skipped: {},
+    snapshots: { b: { uptimeSec: 5 } }, hist: { b: { rx: [1], tx: [2] } },
+  };
+  HomeMonitorWidget.created.call(widget);
+  const pending = Promise.withResolvers();
+  api.homeMonitorSet.mockReturnValueOnce(pending.promise);
+  const configuring = widget.applyConfig();
+
+  widget.onMonitorEvent({ type: 'state', assetId: 'a', status: 'ok' });
+  widget.onMonitorEvent({ type: 'state', assetId: 'b', status: 'ok' });
+  pending.resolve({ ok: true, states: [{ assetId: 'a', status: 'connecting' }] });
+  await configuring;
+  widget.flushPending();
+  expect(widget.states.a.status).toBe('ok');
+  expect(widget.states.b).toBeUndefined();
+  expect(widget.snapshots.b).toBeUndefined();
+  expect(widget.hist.b).toBeUndefined();
+});

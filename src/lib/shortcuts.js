@@ -522,6 +522,11 @@ const ACTIONS = {
 
 /** 允许直接在输入框内执行的单键动作。 */
 const EDITABLE_ALLOWED = new Set(['content.dismiss']);
+const MAIN_WINDOW_ACTIONS = new Set(['app.settings', 'sidebar.toggle']);
+const SINGLE_PRESS_ACTIONS = new Set([
+  'app.settings', 'app.minimize', 'app.maximize', 'sidebar.toggle', 'win.prev', 'win.next',
+  'tab.close', 'tab.closeForce', 'tab.duplicate', 'layout.splitRight', 'layout.splitDown', 'layout.unsplit',
+]);
 
 /**
  * 这些动作在任何上下文中都应该有结果，做不到时必须给提示，不能静默吞键。
@@ -543,11 +548,11 @@ let installed = false;
  * 挂在 window 捕获阶段。设置弹窗打开时整体让行：那里有自己的录制器，
  * 快捷键在配置界面里生效只会让用户改不动键位。
  */
-export function installShortcuts(toggleWorkspaceMode) {
+export function installShortcuts(toggleWorkspaceMode, { isMainWindow = () => true } = {}) {
   if (installed) return () => {};
   installed = true;
   const onKeydown = (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229 || e.getModifierState?.('AltGraph')) return;
     if (store.settingsDialog) return;
     const combo = comboFromEvent(e);
     if (!combo) return;
@@ -557,11 +562,15 @@ export function installShortcuts(toggleWorkspaceMode) {
     const togglesMode = hit.actionId === 'app.toggleMode';
     const run = ACTIONS[hit.actionId];
     if (!run && !togglesMode) return;
-    const modeChord = togglesMode && (e.ctrlKey || e.metaKey || e.altKey) && !e.getModifierState?.('AltGraph');
+    const modeChord = togglesMode && (e.ctrlKey || e.metaKey || e.altKey);
     if (isEditableTarget(e.target) && !EDITABLE_ALLOWED.has(hit.actionId) && !modeChord) return;
     let consumed = false;
     try {
-      consumed = togglesMode ? toggleWorkspaceMode(e.repeat) : run(hit.slot) !== false;
+      if (e.repeat && SINGLE_PRESS_ACTIONS.has(hit.actionId)) consumed = true;
+      else if (MAIN_WINDOW_ACTIONS.has(hit.actionId) && !isMainWindow()) {
+        notifyUnavailable();
+        consumed = true;
+      } else consumed = togglesMode ? toggleWorkspaceMode(e.repeat) : run(hit.slot) !== false;
     } catch (_) {
       consumed = false;
     }

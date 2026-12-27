@@ -204,6 +204,7 @@ export default {
     },
     async applyConfig(refresh = false) {
       const request = ++this._configRequest;
+      const previous = { ...(this._pending || this).states };
       try {
         const res = unwrap(await api.homeMonitorSet({
           assetIds: this.ids.slice(), intervalSec: dashboard.monitorIntervalSec, refresh,
@@ -212,7 +213,12 @@ export default {
         if (!res.ok) throw new Error(res.message || res.code);
         const target = this._pending || this;
         target.skipped = Object.fromEntries((res.skipped || []).map(({ assetId }) => [assetId, true]));
-        target.states = Object.fromEntries((res.states || []).filter(({ assetId }) => this.ids.includes(assetId)).map((s) => [s.assetId, s]));
+        const states = Object.fromEntries((res.states || []).filter(({ assetId }) => this.ids.includes(assetId)).map((state) => [state.assetId, state]));
+        for (const id of Object.keys(states)) {
+          const current = target.states[id];
+          if (current && toRaw(current) !== toRaw(previous[id])) states[id] = current;
+        }
+        target.states = states;
         for (const id of Object.keys(target.hist)) {
           if (!target.states[id]) this.clearSamples(target, id);
         }
