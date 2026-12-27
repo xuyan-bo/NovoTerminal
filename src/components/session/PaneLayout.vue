@@ -214,6 +214,8 @@ export default {
       const rootEl = this.$el;
       if (!rootEl || !rootEl.getBoundingClientRect) return;
       const rootRect = rootEl.getBoundingClientRect();
+      // 模式切换隐藏布局时，保留标题栏上次测得的页签位置。
+      if (!rootRect.width) return;
       const els = [];
       if (rootEl.matches && rootEl.matches('.pane-region')) els.push(rootEl);
       if (rootEl.querySelectorAll) rootEl.querySelectorAll('.pane-region').forEach((el) => els.push(el));

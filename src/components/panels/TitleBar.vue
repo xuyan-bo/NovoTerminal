@@ -2,9 +2,9 @@
   <header
     class="titlebar"
     :class="[`is-${platform}`, { 'is-fullscreen': fullscreen, 'is-blurred': !focused, 'is-resizing-sidebar': resizingSidebar, 'is-secondary': !mode }]"
+    :style="{ '--asset-tree-width': sidebarWidth + 'px' }"
   >
-    <div v-if="mode" ref="leadingEl" class="titlebar-leading" :class="{ 'is-aligned': alignSidebar }"
-      :style="{ '--asset-tree-width': sidebarWidth + 'px' }">
+    <div v-if="mode" ref="leadingEl" class="titlebar-leading">
       <div class="titlebar-mode" :class="{ 'is-ai': mode === 'ai' }" role="group" :aria-label="$t('nav.workMode')">
         <button type="button" :aria-pressed="mode === 'traditional'" :aria-label="$t('nav.terminalMode')"
           :title="$t('nav.terminalMode')" @click="$emit('change-mode', 'traditional')">
@@ -17,7 +17,13 @@
       </div>
     </div>
     <transition name="titlebar-tabs">
-      <div v-show="mode !== 'ai'" id="main-titlebar-tabs" class="titlebar-tabs" :inert="mode === 'ai'">
+      <div
+        v-show="mode !== 'ai'"
+        id="main-titlebar-tabs"
+        class="titlebar-tabs"
+        :class="{ 'is-tree-open': mode && !treeHidden }"
+        :inert="mode === 'ai'"
+      >
         <div
           v-for="seg in titleSegments"
           :key="seg.id"
@@ -107,9 +113,6 @@ export default {
     };
   },
   computed: {
-    alignSidebar() {
-      return this.mode === 'traditional' && !this.treeHidden;
-    },
     /** macOS 的窗口按钮由系统画，自绘按钮组只在另外两个平台出现 */
     showControls() {
       return this.platform !== 'darwin';
@@ -171,7 +174,7 @@ export default {
     if (this._leadingResizeObs) this._leadingResizeObs.disconnect();
   },
   methods: {
-    /** 标题栏左侧让位（侧栏/模式开关）的真实右边界，分段页签内容要让过它；实测而非按 props 猜，侧栏收起时它仍可能占位。 */
+    /** 页签段始终避开模式开关占用的拖窗区域，包括侧栏收起时。 */
     measureLeading() {
       const el = this.$refs.leadingEl;
       const right = el && el.getBoundingClientRect ? el.getBoundingClientRect().right : 0;

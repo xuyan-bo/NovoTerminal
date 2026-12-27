@@ -1,4 +1,5 @@
 .app-root {
+  --window-motion: 200ms var(--ease);
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -18,7 +19,6 @@
    底色跟侧栏一样用 --bg-panel：全局不透明度与背景图都会透过来，不会在顶上压一块死色。 */
 .titlebar {
   --titlebar-inset: 12px;
-  --window-motion: 200ms var(--ease);
   position: relative;
   flex: 0 0 36px;
   height: 36px;
@@ -39,16 +39,8 @@
   position: relative;
   z-index: 1;
   width: calc(var(--titlebar-inset) + 72px);
-  border-right: 1px solid transparent;
-  transition: width var(--window-motion), border-color var(--window-motion);
 }
 
-.titlebar-leading.is-aligned {
-  width: var(--asset-tree-width);
-  border-right-color: var(--border);
-}
-
-.titlebar.is-resizing-sidebar .titlebar-leading { transition: none; }
 .titlebar.is-darwin:not(.is-fullscreen) { --titlebar-inset: 84px; }
 .titlebar.is-secondary { padding-left: var(--titlebar-inset); }
 
@@ -106,6 +98,24 @@
   display: flex;
 }
 
+.titlebar-tabs::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: var(--border);
+  opacity: 0;
+  pointer-events: none;
+  transition: left var(--window-motion), opacity var(--window-motion);
+}
+
+.titlebar-tabs.is-tree-open::before {
+  left: calc(var(--asset-tree-width) - 1px);
+  opacity: 1;
+}
+
+.titlebar.is-resizing-sidebar .titlebar-tabs::before { transition: none; }
+
 /* 分屏后各区域页签条按内容区实测列位绝对定位在标题栏同一行：左边落在左格上方，右边落在右格上方 */
 .titlebar-seg {
   position: absolute;
@@ -138,12 +148,8 @@
 
 .titlebar-tabs-enter-active,
 .titlebar-tabs-leave-active { transition: opacity var(--window-motion); }
-.titlebar-tabs-enter-active :is(.tab-arrow, .tabbar-wrap),
-.titlebar-tabs-leave-active :is(.tab-arrow, .tabbar-wrap) { transition: transform var(--window-motion); }
 .titlebar-tabs-enter-from,
 .titlebar-tabs-leave-to { opacity: 0; }
-.titlebar-tabs-enter-from :is(.tab-arrow, .tabbar-wrap),
-.titlebar-tabs-leave-to :is(.tab-arrow, .tabbar-wrap) { transform: translateX(-12px); }
 
 .titlebar-context {
   position: absolute;
@@ -277,20 +283,22 @@
 .mode-stage { position: relative; flex: 1; min-height: 0; }
 .mode-surface { position: absolute; inset: 0; }
 .mode-view-enter-active,
-.mode-view-leave-active { transition: opacity 180ms var(--ease), transform 220ms var(--ease); }
+.mode-view-leave-active { transition: opacity var(--window-motion); }
+.ai-workspace-view.mode-view-enter-active,
+.ai-workspace-view.mode-view-leave-active { transition: opacity var(--window-motion), transform 220ms var(--ease); }
 .mode-view-enter-active { z-index: 1; }
 .mode-view-leave-active { pointer-events: none; }
 .mode-view-enter-from,
-.mode-view-leave-to { opacity: 0; transform: translateX(-10px); }
+.mode-view-leave-to { opacity: 0; }
 .ai-workspace-view.mode-view-enter-from,
 .ai-workspace-view.mode-view-leave-to { transform: translateX(10px); }
 
 @media (prefers-reduced-motion: reduce) {
   .mode-view-enter-active, .mode-view-leave-active,
+  .ai-workspace-view.mode-view-enter-active, .ai-workspace-view.mode-view-leave-active,
   .titlebar-tabs-enter-active, .titlebar-tabs-leave-active,
-  .titlebar-tabs-enter-active :is(.tab-arrow, .tabbar-wrap),
-  .titlebar-tabs-leave-active :is(.tab-arrow, .tabbar-wrap),
-  .asset-tree-slot, .asset-tree-slot > .sidebar, .sidebar-resizer, .titlebar-leading,
+  .titlebar-tabs::before,
+  .asset-tree-slot, .asset-tree-slot > .sidebar, .sidebar-resizer,
   .titlebar-mode::before, .titlebar-btn, .titlebar-icon, .titlebar-size-icon,
   .titlebar-size-icon > .titlebar-icon { transition: none; }
 }
