@@ -13,6 +13,7 @@ export default {
   'nav.workMode': 'Workspace mode',
   'nav.terminalMode': 'Terminal mode',
   'nav.aiMode': 'AI mode',
+  'nav.aiLoadFailed': 'Could not load the AI workspace',
   'nav.settings': 'Settings',
   'nav.logs': 'Logs',
   'nav.credentials': 'Credentials',

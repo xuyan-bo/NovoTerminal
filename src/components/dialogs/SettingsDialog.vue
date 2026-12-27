@@ -27,11 +27,16 @@
           <span>{{ $t('settings.' + sec.id) }}</span>
         </button>
       </div>
-      <div class="settings-body">
+      <div
+        v-loading="settingsLoading"
+        class="settings-body"
+        :aria-busy="settingsLoading && activeMenu !== 'about'"
+      >
         <el-form
           ref="form"
           :model="form"
           :rules="rules"
+          :inert="!settingsLoaded && activeMenu !== 'about'"
           label-width="150px"
           @submit.prevent
         >
@@ -211,6 +216,7 @@ export default {
       saving: false,
       browsingDataPath: false,
       settingsLoaded: false,
+      settingsLoading: false,
       activeMenu: 'general',
       /** 已落盘 settings.ai 的快照：每次读设置换新引用，AI 分区据此重建 */
       aiSeed: null,
@@ -285,7 +291,7 @@ export default {
         store.settingsDialog = v;
         if (!v) {
           this._settingsLoadId++;
-          this.settingsLoaded = false;
+          this.settingsLoading = false;
           this.resetTransient();
           // 没保存就不该留下预览效果：按已落盘的设置重新应用一遍（保存路径里 snapshot 已刷新，等于保持新外观）
           const saved = (store.snapshot && store.snapshot.settings) || {};
@@ -388,12 +394,16 @@ export default {
     async load() {
       const loadId = ++this._settingsLoadId;
       this.settingsLoaded = false;
+      this.settingsLoading = true;
       let s;
       try {
         s = unwrap(await api.getSettings());
       } catch (e) {
+        api.logWrite?.({ level: 'error', source: 'settings', message: 'settings load failed', meta: { code: e.code } }).catch(() => {});
         if (this._settingsLoadId === loadId) this.$message.error(connectionErrorMessage(e));
         return;
+      } finally {
+        if (this._settingsLoadId === loadId) this.settingsLoading = false;
       }
       if (!s || this._settingsLoadId !== loadId) return;
       this.form = {
@@ -583,7 +593,7 @@ export default {
       if (this.$refs.about) this.$refs.about.reset();
     },
     async save() {
-      if (!this.settingsLoaded || this.browsingDataPath || this.saving) return;
+      if (!this.visible || !this.settingsLoaded || this.browsingDataPath || this.saving) return;
       const form = this.form;
       const loadId = this._settingsLoadId;
       const current = () => this.visible && this.form === form && loadId === this._settingsLoadId;
@@ -715,6 +725,15 @@ export default {
   padding-left: 20px;
   height: 100%;
   overflow-y: auto;
+}
+.settings-body > :deep(.el-loading-mask) {
+  pointer-events: none;
+}
+.settings-body[aria-busy='false'] > :deep(.el-loading-mask) {
+  visibility: hidden;
+}
+.settings-body > .el-form[inert] {
+  visibility: hidden;
 }
 .settings-body::-webkit-scrollbar {
   width: 6px;

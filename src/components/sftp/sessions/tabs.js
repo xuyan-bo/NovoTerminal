@@ -112,7 +112,8 @@ export default {
     const wrap = this.$refs.tabbar;
     if (!wrap) return;
     const max = wrap.scrollWidth - wrap.clientWidth;
-    this.tabOverflow = max > 1;
+    const arrowsWidth = this.$refs.tabLeftArrow.offsetWidth + this.$refs.tabRightArrow.offsetWidth;
+    this.tabOverflow = max - arrowsWidth > 1;
     this.tabScrollLeft = wrap.scrollLeft > 0;
     this.tabScrollRight = wrap.scrollLeft < max - 1;
   },
@@ -137,7 +138,10 @@ export default {
     this.tabDropHint = this.tabDropTargetAt(this._tabDragX);
     this._tabScrollFrame = requestAnimationFrame(this.scrollTabsForDrag);
   },
-  scrollTabIntoView(id) {
+  async scrollTabIntoView(id) {
+    this.updateTabArrows();
+    await this.$nextTick();
+    if (this.activeId !== id) return;
     const wrap = this.$refs.tabbar;
     const el = wrap && this.tabEl(id);
     if (!wrap || !el) return;

@@ -43,14 +43,21 @@
         </div>
       </transition>
       <transition name="mode-view">
-        <ai-workspace-view
-          v-if="aiOpened"
-          :key="aiLibraryRevision"
+        <div
+          v-if="aiWorkspace || workspaceMode === 'ai'"
           v-show="workspaceMode === 'ai'"
-          class="mode-surface"
+          v-loading="aiLoading"
+          class="mode-surface ai-mode-surface"
+          :aria-busy="aiLoading"
           :inert="workspaceMode !== 'ai'"
-          :default-side-width="sidebarWidth"
-        />
+        >
+          <component
+            v-if="aiWorkspace"
+            :is="aiWorkspace"
+            :key="aiLibraryRevision"
+            :default-side-width="sidebarWidth"
+          />
+        </div>
       </transition>
     </div>
 
@@ -74,7 +81,7 @@
 </template>
 
 <script>
-import { defineAsyncComponent } from 'vue';
+import { defineAsyncComponent, markRaw } from 'vue';
 import SideBar from '@/src/components/panels/SideBar.vue';
 import TitleBar from '@/src/components/panels/TitleBar.vue';
 import PaneLayout from '@/src/components/session/PaneLayout.vue';
@@ -145,14 +152,14 @@ export default {
     ClosePromptDialog,
     UpdateDialog,
     SshAuthDialog,
-    AiWorkspaceView: defineAsyncComponent(() => import('@/src/components/views/AiWorkspaceView.vue')),
     SftpPage: defineAsyncComponent(() => import('@/src/components/views/SftpPage.vue')),
     SessionWindow: defineAsyncComponent(() => import('@/src/components/views/SessionWindow.vue')),
   },
   data() {
     const defaultSideWidth = defaultSidebarWidth();
     return {
-      aiOpened: store.workspaceMode === 'ai',
+      aiWorkspace: null,
+      aiLoading: false,
       defaultSideWidth,
       sidebarWidth: defaultSideWidth,
       resizing: false,
@@ -199,13 +206,14 @@ export default {
   },
   watch: {
     workspaceMode(mode) {
-      if (mode === 'ai') this.aiOpened = true;
+      if (mode === 'ai') this.loadAiWorkspace();
     },
   },
   created() {
     this._externalReading = false;
     this._externalDirty = false;
-    this._externalDisposed = false;
+    this._disposed = false;
+    if (this.workspaceMode === 'ai') this.loadAiWorkspace();
     this._onHash = () => {
       const q = parseHashRoute('sftp');
       this.isSftpRoute = !!q;
@@ -285,7 +293,7 @@ export default {
     });
   },
   beforeUnmount() {
-    this._externalDisposed = true;
+    this._disposed = true;
     if (this._offExternalSsh) this._offExternalSsh();
     if (this._onHash) window.removeEventListener('hashchange', this._onHash);
     if (this._offShortcuts) this._offShortcuts();
@@ -302,8 +310,30 @@ export default {
     if (this._offSystemTheme) this._offSystemTheme();
   },
   methods: {
+    async loadAiWorkspace() {
+      if (this.aiWorkspace || this.aiLoading) return;
+      this.aiLoading = true;
+      try {
+        const { default: view } = await import('@/src/components/views/AiWorkspaceView.vue');
+        if (!this._disposed && this.workspaceMode === 'ai') this.aiWorkspace = markRaw(view);
+      } catch (error) {
+        if (this._disposed) return;
+        api.logWrite?.({
+          level: 'error',
+          source: 'renderer',
+          message: 'AI workspace load failed',
+          meta: { message: error.message },
+        }).catch(() => {});
+        if (this.workspaceMode === 'ai') {
+          this.workspaceMode = 'traditional';
+          this.$message.error(t('nav.aiLoadFailed'));
+        }
+      } finally {
+        if (!this._disposed) this.aiLoading = false;
+      }
+    },
     async consumeExternalSsh() {
-      if (this._externalDisposed) return;
+      if (this._disposed) return;
       this._externalDirty = true;
       if (this._externalReading) return;
       this._externalReading = true;
@@ -311,7 +341,7 @@ export default {
         while (this._externalDirty) {
           this._externalDirty = false;
           const result = unwrap(await api.externalSshTake());
-          if (this._externalDisposed) return;
+          if (this._disposed) return;
           for (const code of result.errors) this.$message.error(connectionErrorMessage({ code }));
           for (const asset of result.assets) {
             store.workspaceMode = 'traditional';
@@ -319,7 +349,7 @@ export default {
           }
         }
       } catch (error) {
-        if (!this._externalDisposed) this.$message.error(connectionErrorMessage(error));
+        if (!this._disposed) this.$message.error(connectionErrorMessage(error));
       } finally {
         this._externalReading = false;
       }

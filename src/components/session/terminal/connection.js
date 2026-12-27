@@ -90,7 +90,7 @@ export default {
       // The previous host may have left a monitor runner polling for its now-dead window.
       if (!this.monitorOpen) this.stopMonitor();
       if (!this.temporary) refresh().catch(() => {});
-      if (this.active && this.term) this.term.focus();
+      this.focusTerminal({ onlyIfIdle: true });
     } catch (e) {
       if (!isCurrent()) return;
       if (e.code === 'SSH_GONE') {
@@ -174,7 +174,7 @@ export default {
       this.scheduleRemoteResize();
       // 视图实例被「刷新」重建时同样要复原面板：偏好按 tabId 存在主进程，不该因为换实例而丢失
       this.applyMonitorUi();
-      if (this.active && this.term) this.term.focus();
+      this.focusTerminal({ onlyIfIdle: true });
     } catch (e) {
       if (!isCurrent()) return;
       this.disconnectNow(true);
@@ -186,6 +186,7 @@ export default {
 
   reconnect() {
     this.connect();
+    this.focusTerminal();
   },
 
   /** Single toggle: disconnected → reconnect; otherwise disconnect */

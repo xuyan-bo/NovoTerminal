@@ -44,11 +44,6 @@ export default {
     this._lastW = 0;
     this._lastH = 0;
     this.scheduleFit();
-    // Grab focus so typing works immediately (open() does not focus)
-    try {
-      term.focus();
-    } catch (_) {}
-
     this._inputSubscriptions.push(term.onData((data) => this.sendInput(data)));
     this._inputSubscriptions.push(term.onBinary((data) => this.sendInput(data, true)));
 
@@ -60,6 +55,7 @@ export default {
       term.textarea.addEventListener('focus', this._onTaFocus);
       term.textarea.addEventListener('blur', this._onTaBlur);
     }
+    this.focusTerminal({ onlyIfIdle: true });
 
     // 终端区右键弹操作面板（复制/粘贴/全选/清屏/查找）
     this._onTermCtx = (e) => this.onTermContextmenu(e);
@@ -93,6 +89,13 @@ export default {
       this.roTerm = new ResizeObserver(() => this.scheduleFit());
       if (this.$refs.termEl) this.roTerm.observe(this.$refs.termEl);
     }
+  },
+
+  focusTerminal({ onlyIfIdle = false } = {}) {
+    if (this._disposed || !this.active || !this.term) return;
+    // 加载视图或等待握手期间，用户可能已经把焦点移到其他控件。
+    if (onlyIfIdle && document.activeElement !== document.body) return;
+    this.term.focus();
   },
 
   teardownTerm() {

@@ -357,6 +357,7 @@ export default {
         this._lastW = 0;
         this._lastH = 0;
         this.$nextTick(() => {
+          if (!this.active || this._disposed) return;
           // 隐藏期间容器是 display:none，尺寸为 0，doFit 一律跳过，终端还停在旧列宽上。
           // 切回来这一帧必须先按真实尺寸对齐再交给浏览器绘制：走 scheduleFit 的防抖会晚一拍，
           // 用户看到的就是先按旧尺寸画一帧、随后整体跳一下。
@@ -365,12 +366,7 @@ export default {
           // 尺寸缓存又会压住后续重算，于是只能靠手动再切一次页签修好。这里自己收敛几帧。
           this.settleFit();
           this.scheduleFit();
-          // xterm only receives keystrokes while focused; tab switches can steal it
-          if (this.term) {
-            try {
-              this.term.focus();
-            } catch (_) {}
-          }
+          this.focusTerminal();
         });
       }
     },

@@ -41,6 +41,7 @@
         <div class="sftp-tabbar-row">
           <button
             v-show="tabOverflow"
+            ref="tabLeftArrow"
             type="button"
             class="tab-arrow"
             :disabled="!tabScrollLeft"
@@ -80,6 +81,7 @@
           </div>
           <button
             v-show="tabOverflow"
+            ref="tabRightArrow"
             type="button"
             class="tab-arrow"
             :disabled="!tabScrollRight"

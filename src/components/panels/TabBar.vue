@@ -16,6 +16,7 @@
     ><svg-icon name="sidebar" size="1em" /></button>
     <button
       v-show="tabOverflow"
+      ref="tabLeftArrow"
       class="tab-arrow"
       :disabled="!tabScrollLeft"
       :aria-label="$t('tab.scrollLeft')"
@@ -70,6 +71,7 @@
     </div>
     <button
       v-show="tabOverflow"
+      ref="tabRightArrow"
       class="tab-arrow"
       :disabled="!tabScrollRight"
       :aria-label="$t('tab.scrollRight')"
@@ -157,9 +159,9 @@ export default {
       this.scheduleReportBounds();
     },
     visible() {
-      this.$nextTick(() => {
-        this.updateTabArrows();
-        if (this.visible) this.scrollActiveTabIntoView();
+      this.$nextTick(async () => {
+        if (this.visible) await this.scrollActiveTabIntoView();
+        else this.updateTabArrows();
         this.reportTabbarBounds();
       });
     },
@@ -453,7 +455,9 @@ export default {
         return;
       }
       const max = wrap.scrollWidth - wrap.clientWidth;
-      this.tabOverflow = max > 1;
+      // 箭头本身占用的宽度不能算作页签溢出，否则扩宽后会多保留一段距离。
+      const arrowsWidth = this.$refs.tabLeftArrow.offsetWidth + this.$refs.tabRightArrow.offsetWidth;
+      this.tabOverflow = max - arrowsWidth > 1;
       this.tabScrollLeft = wrap.scrollLeft > 0;
       this.tabScrollRight = wrap.scrollLeft < max - 1;
     },
@@ -465,9 +469,12 @@ export default {
       const target = Math.max(0, Math.min(max, wrap.scrollLeft + dir * step));
       wrap.scrollTo({ left: target, behavior: 'smooth' });
     },
-    scrollActiveTabIntoView() {
+    async scrollActiveTabIntoView() {
+      this.updateTabArrows();
+      // 首次溢出时，左右箭头渲染后才是页签实际可用的宽度。
+      await this.$nextTick();
       const wrap = this.$refs.tabbarWrap;
-      if (!wrap) return;
+      if (!this.visible || !wrap?.clientWidth) return;
       const target = Array.from(wrap.querySelectorAll('.tab')).find(
         (el) => el.dataset.tabId === this.node.active
       );

@@ -13,6 +13,7 @@ export default {
   'nav.workMode': '工作模式',
   'nav.terminalMode': '终端模式',
   'nav.aiMode': 'AI 模式',
+  'nav.aiLoadFailed': 'AI 工作区加载失败',
   'nav.settings': '设置',
   'nav.logs': '日志',
   'nav.credentials': '凭证管理',
