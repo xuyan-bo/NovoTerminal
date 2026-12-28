@@ -5,6 +5,7 @@ const { WebSocketServer, WebSocket, createWebSocketStream } = require('ws');
 
 /** RDCleanPath 首帧、TCP 与 TLS 握手各自的截止。 */
 const HANDSHAKE_TIMEOUT_MS = 15000;
+const TCP_CONNECT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH']);
 
 /**
  * RDCleanPath WebSocket-to-RDP proxy for IronRDP-WASM sessions.
@@ -137,7 +138,7 @@ class RdpProxy {
         this._setupRelay(ws, tlsSocket);
       } catch (err) {
         if (this._closed) return;
-        this.onState('error', { message: err.message || String(err), code: 'RDCLEANPATH_FAILED' });
+        this.onState('error', { message: err.message || String(err), code: err.code || 'RDCLEANPATH_FAILED' });
         try {
           ws.send(buildRDCleanPathError(1));
         } catch (_) {}
@@ -370,16 +371,25 @@ function performRDPHandshake(host, port, x224Request, register) {
 
 function tryRDPHandshake(host, port, x224Request, tls12only, register) {
   return new Promise((resolve, reject) => {
+    let tcpConnected = false;
     const tcpSocket = net.createConnection({ host, port }, () => {
+      tcpConnected = true;
       tcpSocket.write(x224Request);
     });
     if (register) register(tcpSocket);
     tcpSocket.once('error', (err) => {
-      reject(new Error(`TCP connection failed: ${err.message}`));
+      const error = new Error(`TCP socket failed: ${err.message}`, { cause: err });
+      if (!tcpConnected) {
+        if (err.code === 'ETIMEDOUT') error.code = 'RDP_TCP_TIMEOUT';
+        else error.code = TCP_CONNECT_CODES.has(err.code) ? err.code : 'RDP_TCP_ERROR';
+      }
+      reject(error);
     });
     tcpSocket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => {
       tcpSocket.destroy();
-      reject(new Error('Connection timed out'));
+      const error = new Error(tcpConnected ? 'RDP X.224 handshake timed out' : 'TCP connection timed out');
+      if (!tcpConnected) error.code = 'RDP_TCP_TIMEOUT';
+      reject(error);
     });
     const onTcpClose = () => reject(new Error('RDP server closed during X.224 handshake'));
     tcpSocket.once('close', onTcpClose);

@@ -10,7 +10,7 @@ export default {
     if (this.term) return;
     this._replayPending = 0;
     const term = new Terminal({
-      fontSize: 13,
+      fontSize: 15,
       fontFamily: 'Consolas, "Courier New", monospace',
       cursorBlink: true,
       convertEol: false,

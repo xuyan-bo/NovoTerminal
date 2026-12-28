@@ -47,6 +47,7 @@ export default {
       this.formOpen = true;
     } catch (e) {
       if (seq !== this._revealSeq) return;
+      if (e.code === 'Canceled' || e.code === 'UserCanceled') return;
       this.$message.error(authErrorMessage(e));
     } finally {
       if (seq === this._revealSeq) this.revealing = false;

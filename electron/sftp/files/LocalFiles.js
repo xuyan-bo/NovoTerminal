@@ -57,7 +57,9 @@ class LocalFiles {
       return { path: dir, items, home: os.homedir() };
     } catch (e) {
       this.log && this.log.error('sftp', 'local list failed', { path: dir, code: e.code, message: e.message });
-      throw Object.assign(new Error('local list failed'), { code: 'LOCAL_LIST' });
+      throw Object.assign(new Error('local list failed'), {
+        code: e.code === 'ENOENT' ? 'SFTP_DIR_NOT_FOUND' : 'LOCAL_LIST',
+      });
     }
   }
 

@@ -24,7 +24,10 @@ export default {
       this.localSel = [];
       this.localAnchor = '';
     } catch (e) {
-      if (!this._destroyed && this._localListRequest === request) this.$message.error(connectionErrorMessage(e));
+      if (!this._destroyed && this._localListRequest === request) {
+        if (!background) this.localPathInput = this.localPath;
+        this.$message.error(connectionErrorMessage(e));
+      }
     } finally {
       if (this._localListRequest === request) {
         this._localListRequest = null;
@@ -47,7 +50,10 @@ export default {
       this.localSel = [];
       this.localAnchor = '';
     } catch (e) {
-      if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
+      if (!this._destroyed) {
+        this.localPathInput = this.localPath;
+        this.$message.error(connectionErrorMessage(e));
+      }
     } finally {
       this.localLoading = false;
     }
@@ -81,6 +87,7 @@ export default {
         s.remoteLoading = false;
         return this.goRemote(s, fallback);
       }
+      if (!background) s.remotePathInput = s.remotePath;
       this.$message.error(connectionErrorMessage(e));
     } finally {
       if (s.remoteListRequest === request) {

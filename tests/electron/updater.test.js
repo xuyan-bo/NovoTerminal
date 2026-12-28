@@ -296,3 +296,19 @@ it('falls back to GitHub and selects the newest stable release', async () => {
   expect(result.best).toMatchObject({ source: 'github', version: [2, 1, 0] });
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it.each([true, false])('GitHub 返回 403 时保留可用镜像或报告 HTTP 状态 (镜像可用 %s)', async (mirrorAvailable) => {
+  const fetch = vi.fn(async (url) => {
+    if (url.includes('gitee.com')) {
+      return mirrorAvailable ? Response.json([{ tag_name: 'v1.0.0' }]) : new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 403 });
+  });
+  const updater = loadUpdater(os.tmpdir(), { app: { getVersion: () => '1.0.0' }, net: { fetch } });
+  const result = await updater.probeReleases();
+  if (mirrorAvailable) {
+    expect(result).toMatchObject({ best: { source: 'gitee', githubUnavailable: true }, failure: '' });
+  } else {
+    expect(result).toMatchObject({ best: null, status: 403, failure: 'GitHub releases HTTP 403' });
+  }
+});

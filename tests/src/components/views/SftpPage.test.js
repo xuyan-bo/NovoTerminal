@@ -88,15 +88,35 @@ it.each(['local', 'remote'])('切换目录关闭所属文件菜单，列表解�
   const navigate = () => side === 'local' ? view.goLocal('/new') : view.goRemote(session, '/new');
   const panel = side === 'local' ? view : session;
   const oldPath = panel[side + 'Path'];
+  panel[side + 'PathInput'] = '/new';
   listing.mockResolvedValueOnce({ path: '/new', rows: new TextEncoder().encode('{') });
   await navigate();
   expect(panel[side + 'Path']).toBe(oldPath);
+  expect(panel[side + 'PathInput']).toBe(oldPath);
   expect(view.closeCtx).not.toHaveBeenCalled();
 
   listing.mockResolvedValueOnce({ path: '/new', items: [] });
   await navigate();
   expect(panel[side + 'Path']).toBe('/new');
   expect(view.closeCtx).toHaveBeenCalledOnce();
+});
+
+it.each(['local', 'remote'])('输入不存在的目录时地址栏恢复到当前列表的目录 (%s)', async (side) => {
+  view.goLocal = SftpPage.methods.goLocal;
+  const panel = side === 'local' ? view : session;
+  const oldPath = panel[side + 'Path'];
+  const items = [{ name: 'current.txt' }];
+  panel[side + 'Items'] = items;
+  panel[side + 'PathInput'] = '/missing';
+  const listing = side === 'local' ? api.sftpLocalList : api.sftpList;
+  listing.mockRejectedValueOnce(new Error('Directory does not exist'));
+
+  await (side === 'local' ? view.goLocal('/missing') : view.goRemote(session, '/missing'));
+
+  expect(panel[side + 'PathInput']).toBe(oldPath);
+  expect(panel[side + 'Items']).toBe(items);
+  expect(panel[side + 'Loading']).toBe(false);
+  expect(view.$message.error).toHaveBeenCalledExactlyOnceWith('Directory does not exist');
 });
 
 it('保留打开文件菜单时的多选目标，列表刷新后仍按原批次操作', async () => {

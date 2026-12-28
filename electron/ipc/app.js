@@ -205,12 +205,14 @@ module.exports = function registerAppIpc(ctx) {
     const cur = updater.parseVersion(current);
     const probed = await updater.probeReleases();
     if (probed.failure) {
+      const blocked = probed.status === 403 || probed.status === 429;
       logger.warn('update', 'update check failed', {
         current,
         timing: probed.timing,
+        status: probed.status,
         failure: probed.failure,
       });
-      throw Object.assign(new Error(probed.failure || 'no releases found'), { code: 'UPDATE_UNAVAILABLE' });
+      throw Object.assign(new Error(probed.failure), { code: blocked ? 'UPDATE_SOURCE_BLOCKED' : 'UPDATE_UNAVAILABLE' });
     }
     const best = probed.best;
     // 被忽略的版本按数值比较，避免标签大小写/前缀差异（V1.0.0 与 1.0.0 视为同一版本）
@@ -220,6 +222,11 @@ module.exports = function registerAppIpc(ctx) {
     // hasUpdate 只看版本是否更新；是否因忽略而不打扰用户交给渲染端按启动/手动区分
     const hasUpdate = !!(cur && best && updater.isNewerVersion(best.version, cur));
     const version = hasUpdate ? best.version.join('.') : '';
+    let reason = '';
+    if (!hasUpdate) {
+      if (best?.githubUnavailable) reason = 'mirror_only';
+      else reason = best ? 'up_to_date' : 'no_release';
+    }
     if (sequence === updateCheckSequence) updater.selectVersion(version);
     logger.info('update', 'update checked', {
       current,
@@ -227,7 +234,8 @@ module.exports = function registerAppIpc(ctx) {
       skipped,
       ignored,
       timing: probed.timing,
-      failure: probed.failure,
+      source: best?.source,
+      reason,
       hasUpdate,
     });
     return {
@@ -238,8 +246,7 @@ module.exports = function registerAppIpc(ctx) {
       version,
       notes: hasUpdate ? best.notes : '',
       url: best ? best.url : updater.RELEASES_PAGE,
-      // 「还没有发行版」和「已是最新」两种情况给不同反馈；ignored 由渲染端决定是否打扰
-      reason: hasUpdate ? '' : best ? 'up_to_date' : 'no_release',
+      reason,
       // 更新形态决定渲染端给什么按钮：auto 可直接下载并重启安装，dmg 只下载安装器，manual 只能去发布页
       mode: updater.mode(),
       // 命中的下载源：gitee / github，仅用于日志与排障，两个源走同一条下载路径

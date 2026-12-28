@@ -440,7 +440,9 @@ export default {
         } else if (it.act === 'edit-group') {
           store.groupDialog = { visible: true, editId: it.gid, pid: null };
         } else if (it.act === 'del-group') {
-          await this.$confirm(t('msg.confirmDeleteGroup'), t('msg.confirm'), { type: 'warning' });
+          const group = this.groups.find((item) => item.id === it.gid);
+          if (!group) return;
+          await this.$confirm(t('msg.confirmDeleteGroup', { name: group.name }), t('msg.confirm'), { type: 'warning' });
           await deleteGroup(it.gid);
           this.syncExpansion();
         } else if (it.act === 'connect') {
@@ -451,7 +453,9 @@ export default {
         } else if (it.act === 'clone') {
           store.assetDialog = { visible: true, editId: null, gid: null, cloneId: it.aid };
         } else if (it.act === 'del') {
-          await this.$confirm(t('msg.confirmDeleteAsset'), t('msg.confirm'), { type: 'warning' });
+          const hit = findAsset(it.aid);
+          if (!hit) return;
+          await this.$confirm(t('msg.confirmDeleteAsset', { name: hit.asset.name || hit.asset.host }), t('msg.confirm'), { type: 'warning' });
           await deleteAsset(it.aid);
           this.syncExpansion();
         }

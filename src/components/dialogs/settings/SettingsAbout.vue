@@ -104,7 +104,6 @@ export default {
     openUrl(url) {
       if (api.openExternal) api.openExternal(url).catch(() => {});
     },
-    /** 手动检查必须给结果；有新版本时弹窗已由 store 打开，这里只补「没有更新」「还没有发行版」两种反馈。 */
     async checkUpdate() {
       if (this.checkingUpdate) return;
       const request = ++this._updateCheckId;
@@ -114,10 +113,12 @@ export default {
         const r = await checkForUpdates();
         if (!current() || !r || r.hasUpdate) return;
         if (r.reason === 'no_release') this.$message.info(t('update.noRelease'));
+        else if (r.reason === 'mirror_only') this.$message.warning(t('update.mirrorOnly'));
         else this.$message.success(t('update.latest', { version: r.current }));
       } catch (e) {
-        // 具体失败原因（哪一路、HTTP 状态）已经落在运行日志里，界面只给可操作的通用提示
-        if (current()) this.$message.error(t('update.checkFailed'));
+        if (current()) {
+          this.$message.error(t(e.code === 'UPDATE_SOURCE_BLOCKED' ? 'update.sourceBlocked' : 'update.checkFailed'));
+        }
       } finally {
         if (current()) this.checkingUpdate = false;
       }

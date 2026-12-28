@@ -25,7 +25,7 @@
     </div>
 
     <!-- 落点按光标与卡片几何计算，监听挂在整个可视区上：卡片下方的空白也算末尾 -->
-    <div v-loading="revealing" class="cred-body" @dragover="onDragOver" @drop="onDrop">
+    <div v-loading="revealing" :aria-busy="revealing" class="cred-body" @dragover="onDragOver" @drop="onDrop">
       <el-scrollbar class="cred-scroll">
         <div ref="grid" class="cred-grid" @click="confirmId = null">
           <div

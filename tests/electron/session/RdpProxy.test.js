@@ -76,6 +76,14 @@ it('RDP 代理等待 X.224 时对端关闭会结束握手', async () => {
   await pending;
 });
 
+it('RDP 代理保留目标拒绝 TCP 连接的错误码', async () => {
+  const { tcp, connect, handshake } = handshakeFixture();
+  const pending = handshake('fixture.invalid', 3389, Buffer.from('fixture'), false);
+  tcp.emit('error', Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' }));
+  await expect(pending).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+  expect(connect).not.toHaveBeenCalled();
+});
+
 it('RDP 代理在 TLS 建立时立即登记资源，关闭时释放超时计时器', async () => {
   vi.useFakeTimers();
   const { tcp, secure, handshake } = handshakeFixture();

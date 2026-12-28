@@ -61,9 +61,10 @@ class RemoteFiles {
         clearTimeout(timer);
         fn(value);
       };
-      const failed = (err) => this.remoteError('LIST', err, 'sftp list failed', {
-        ...meta, ms: Date.now() - started,
-      });
+      const failed = (err) => this.remoteError(
+        err?.code === 2 || err?.code === 'ENOENT' ? 'DIR_NOT_FOUND' : 'LIST',
+        err, 'sftp list failed', { ...meta, ms: Date.now() - started },
+      );
       timer = setTimeout(() => {
         if (settled) return;
         this.log &&

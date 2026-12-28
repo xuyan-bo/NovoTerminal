@@ -6,13 +6,18 @@
       :placeholder="$t('shortcuts.search')"
       clearable
     />
-    <el-tag v-if="scErrorCount" type="danger" size="small" effect="dark">
-      {{ $t('shortcuts.conflictCount', { n: scErrorCount }) }}
-    </el-tag>
     <div class="sc-toolbar-right">
       <el-button @click="detectScConflicts">{{ $t('shortcuts.detect') }}</el-button>
       <el-button @click="resetScAll">{{ $t('shortcuts.resetAll') }}</el-button>
     </div>
+  </div>
+  <div role="status">
+    <el-tag v-if="scErrorCount" class="sc-result" type="danger" size="small" effect="dark">
+      {{ $t('shortcuts.conflictCount', { n: scErrorCount }) }}
+    </el-tag>
+    <el-tag v-else-if="scChecked" class="sc-result" size="small" :type="scWarningCount ? 'warning' : 'success'">
+      {{ $t(scWarningCount ? 'shortcuts.conflictSoftOnly' : 'shortcuts.conflictNone', { n: scWarningCount }) }}
+    </el-tag>
   </div>
 
   <div v-for="group in scGroups" :key="group.id" class="sc-group">
@@ -125,6 +130,7 @@ export default {
       /** 快捷键分区的临时状态：搜索词与「正在录制」的键位位置 */
       scSearch: '',
       scRecorder: null,
+      scChecked: false,
     };
   },
   computed: {
@@ -148,9 +154,21 @@ export default {
     scErrorCount() {
       return this.scConflicts.errors;
     },
+    scWarningCount() {
+      let count = 0;
+      this.scConflicts.byItem.forEach((bucket) => {
+        count += bucket.warn.length;
+      });
+      return count;
+    },
     /** 「第 N 个页签」只暴露修饰键前缀，数字 1–9 是固定的 */
     scGridPrefix() {
       return prefixOfBindings(this.shortcuts['tab.switchTo']);
+    },
+  },
+  watch: {
+    shortcuts() {
+      this.scChecked = false;
     },
   },
   beforeUnmount() {
@@ -297,20 +315,12 @@ export default {
       this.$message.success(t('shortcuts.resetDone'));
     },
     detectScConflicts() {
-      const result = detectConflicts(this.shortcuts);
-      if (result.errors) {
-        this.$message.error(t('shortcuts.conflictCount', { n: result.errors }));
-        return;
-      }
-      let soft = 0;
-      result.byItem.forEach((bucket) => {
-        soft += bucket.warn.length;
-      });
-      this.$message.success(t(soft ? 'shortcuts.conflictSoftOnly' : 'shortcuts.conflictNone', { n: soft }));
+      this.scChecked = true;
     },
     reset() {
       this.stopScRecord();
       this.scSearch = '';
+      this.scChecked = false;
     },
   },
 };
@@ -327,6 +337,9 @@ export default {
 }
 .sc-search {
   max-width: 260px;
+}
+.sc-result {
+  margin-top: 8px;
 }
 /* 相邻按钮沿用 Element Plus 默认的 12px 间距，不再叠加 gap */
 .sc-toolbar-right {

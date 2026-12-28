@@ -307,7 +307,7 @@ async function fetchGithubRelease() {
     signal: AbortSignal.timeout(RELEASES_TIMEOUT_MS),
   });
   if (!res.ok) {
-    throw new Error('GitHub releases HTTP ' + res.status);
+    throw Object.assign(new Error('GitHub releases HTTP ' + res.status), { status: res.status });
   }
   const picked = newestRelease(await res.json(), (r) => r.draft);
   if (!picked) return null;
@@ -364,10 +364,9 @@ async function resolveLatestRelease() {
     if (github && (!cur || isNewerVersion(github.version, cur))) return github;
     return github || gitee;
   } catch (e) {
-    // Gitee 能通就还能给出「已是最新」的结论，不因 GitHub 不可达而整次检查失败
     if (gitee) {
-      logger?.warn('update', 'github probe failed', { message: e && e.message ? e.message : String(e) });
-      return gitee;
+      logger?.warn('update', 'github probe failed', { status: e.status, message: e.message });
+      return { ...gitee, githubUnavailable: true };
     }
     throw e;
   }
@@ -380,7 +379,12 @@ async function probeReleases() {
     const hit = await resolveLatestRelease();
     return { best: hit, failure: '', timing: (Date.now() - startedAt) + 'ms' };
   } catch (e) {
-    return { best: null, failure: (e && e.message ? e.message : String(e)), timing: (Date.now() - startedAt) + 'ms' };
+    return {
+      best: null,
+      failure: e.message || String(e),
+      status: e.status,
+      timing: (Date.now() - startedAt) + 'ms',
+    };
   }
 }
 
