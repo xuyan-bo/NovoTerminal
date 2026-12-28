@@ -2,6 +2,7 @@
   <div
     class="tabbar-row"
     :class="{ 'is-titlebar': titlebar, 'is-docking': docking }"
+    @dragenter="onTabDragOver"
     @dragover="onTabDragOver"
     @dragleave="onRowDragLeave"
     @drop="onTabDrop"
@@ -26,7 +27,6 @@
       ref="tabbarWrap"
       class="tabbar-wrap"
       @scroll.passive="updateTabArrows"
-      @dragleave="onTabDragLeave"
     >
       <div class="tabbar">
         <template v-for="(t, index) in tabs" :key="t.id">
@@ -61,12 +61,8 @@
               @dragstart.stop.prevent
               @click.stop="closeTabById(t.id)"><Close /></el-icon>
           </div>
-          <div
-            v-if="dockGhostIndex === tabs.length && index === tabs.length - 1"
-            :key="'dock-ghost-last'"
-            class="tab tab-dock-ghost"
-          ></div>
         </template>
+        <div v-if="!titlebar && dockGhostIndex === tabs.length" class="tab tab-dock-ghost"></div>
       </div>
     </div>
     <button
@@ -77,7 +73,9 @@
       :aria-label="$t('tab.scrollRight')"
       @click="scrollTabs(1)"
     ><el-icon><ArrowRight /></el-icon></button>
-    <div v-if="titlebar" class="tabbar-tail" aria-hidden="true"></div>
+    <div v-if="titlebar" class="tabbar-tail" aria-hidden="true">
+      <div v-if="dockGhostIndex === tabs.length" class="tab tab-dock-ghost"></div>
+    </div>
     <ctx-menu ref="tabCtxMenu" @select="onTabCtxSelect" />
   </div>
 </template>
@@ -175,6 +173,8 @@ export default {
     this._boundsTimer = 0;
     this._offDockClear = null;
     this._offDockStart = null;
+    this._offDockHover = null;
+    this._dockHovering = false;
   },
   mounted() {
     this.observeTabbar();
@@ -185,17 +185,22 @@ export default {
     if (api.onSessionDockClear) {
       this._offDockClear = api.onSessionDockClear(() => {
         this.docking = false;
+        this._dockHovering = false;
         this.clearDockGhost();
       });
     }
     if (this.titlebar && api.onSessionDockStart) {
       this._offDockStart = api.onSessionDockStart(() => { this.docking = true; });
     }
+    if (this.titlebar && api.onSessionDockHover) {
+      this._offDockHover = api.onSessionDockHover(this.onDockHover);
+    }
   },
   beforeUnmount() {
     if (this._tabResizeObs) this._tabResizeObs.disconnect();
     if (this._offDockClear) this._offDockClear();
     if (this._offDockStart) this._offDockStart();
+    if (this._offDockHover) this._offDockHover();
     if (this._boundsTimer) clearTimeout(this._boundsTimer);
     if (this.main) window.removeEventListener('resize', this.scheduleReportBounds);
   },
@@ -229,6 +234,13 @@ export default {
       tabDrag.show = false;
       const protocol = getProtocol(tab.kind);
       tabDrag.detachable = !!(protocol && protocol.component);
+      if (tabDrag.detachable) {
+        // 继续拖着原页签走，将系统缩略图放在鼠标下方，给目标页签栏留出位置。
+        const tabEl = event.currentTarget;
+        const tabRect = tabEl.getBoundingClientRect();
+        const barHeight = this.$el.getBoundingClientRect().height;
+        event.dataTransfer.setDragImage(tabEl, Math.round(event.clientX - tabRect.left), -Math.ceil(barHeight));
+      }
       // Chromium 只把拖放交给光标下最上层的窗口：先交描述符给主进程并抬起其他宿主窗口，
       // 别的窗口才可能收到这次 drop；落在本窗口区域内由 TabBar/PaneLayout 的 drop 处理。
       if (tabDrag.detachable && api.sessionDockPrepare) {
@@ -237,7 +249,8 @@ export default {
       }
     },
     onTabDragOver(event) {
-      if (!event.dataTransfer || !Array.from(event.dataTransfer.types).includes(TAB_DRAG_TYPE)) return;
+      // 跨窗刚进入时 Chromium 可能尚未暴露 MIME。准备事件已确认这是应用内的页签拖放。
+      if (!event.dataTransfer || (!this.docking && !Array.from(event.dataTransfer.types).includes(TAB_DRAG_TYPE))) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
       if (!tabDrag.tabId) {
@@ -248,13 +261,6 @@ export default {
       this._tabDragX = event.clientX;
       this.updateTabDropTarget();
       if (!this._tabScrollFrame) this._tabScrollFrame = requestAnimationFrame(this.scrollTabsForDrag);
-    },
-    onTabDragLeave(event) {
-      if (event.currentTarget.contains(event.relatedTarget)) return;
-      this.tabDragOver = false;
-      // 落点提示不在这儿清：`.tabbar-wrap` 只是整条栏的一部分，跨到滚动按钮上仍算瞄准中。
-      cancelAnimationFrame(this._tabScrollFrame);
-      this._tabScrollFrame = 0;
     },
     onTabDrop(event) {
       if (!event.dataTransfer || !Array.from(event.dataTransfer.types).includes(TAB_DRAG_TYPE)) return;
@@ -272,9 +278,26 @@ export default {
       this.endTabDrag();
     },
     onRowDragLeave(event) {
+      if (this._dockHovering) return;
       if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return;
-      this.onTabDragLeave(event);
+      if (!event.relatedTarget) {
+        // Chromium 跨子元素时可能不给 relatedTarget，仍在整条栏内就保留落点。
+        if (this.isInTabbar(event.clientX, event.clientY)) return;
+      }
+      this.tabDragOver = false;
+      if (this._tabScrollFrame) cancelAnimationFrame(this._tabScrollFrame);
+      this._tabScrollFrame = 0;
       this.clearDockGhost();
+    },
+    isInTabbar(clientX, clientY) {
+      const { left, right, top, bottom } = this.$el.getBoundingClientRect();
+      return clientX >= left && clientX < right && clientY >= top && clientY < bottom;
+    },
+    onDockHover(point) {
+      const hovering = this.docking && this.visible && point && this.isInTabbar(point.clientX, point.clientY);
+      if (hovering) this.updateDockGhost(point.clientX);
+      else if (this._dockHovering) this.clearDockGhost();
+      this._dockHovering = Boolean(hovering);
     },
     updateTabDropTarget() {
       const tabs = this.$refs.tabbarWrap.querySelectorAll('.tab[draggable="true"]');
@@ -330,6 +353,17 @@ export default {
         this.clearDockGhost();
         return null;
       }
+      // 标题栏右侧空白是末尾落点，即使滚动区还藏着未显示的页签。
+      if (this.titlebar && clientX >= wrap.getBoundingClientRect().right) {
+        this.dockGhostIndex = this.tabs.length;
+        return null;
+      }
+      // 占位会推开真实页签。光标落在占位上时沿用当前插入位置，避免反复换位。
+      const ghost = this.dockGhostIndex >= 0 && wrap.querySelector('.tab-dock-ghost');
+      if (ghost) {
+        const { left, right } = ghost.getBoundingClientRect();
+        if (clientX >= left && clientX < right) return this.tabs[this.dockGhostIndex]?.id ?? null;
+      }
       const slots = wrap.querySelectorAll('.tab[data-tab-id]');
       let index = this.tabs.length;
       for (let i = 0; i < slots.length; i += 1) {
@@ -350,6 +384,8 @@ export default {
     },
     async acceptForeignTab(tabId, clientX) {
       const beforeId = this.updateDockGhost(clientX);
+      this.docking = false;
+      this._dockHovering = false;
       this.clearDockGhost();
       if (!tabId) return;
       if (this.detachedHost) {

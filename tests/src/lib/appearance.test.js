@@ -4,10 +4,10 @@ import {
   BG_PRESETS,
   FONT_SCALES,
   UI_OPACITY_MIN,
-  adaptAccentToMode,
   applyAppearance,
   backgroundImageSrc,
   buildCustomPreset,
+  defaultAccentColor,
   defaultPresetId,
   findBgPreset,
   hexToRgb,
@@ -47,25 +47,17 @@ describe('外观预设表', () => {
     expect(light).toHaveLength(9);
     expect(new Set(BG_PRESETS.map((p) => p.id)).size).toBe(BG_PRESETS.length);
     for (const p of BG_PRESETS) {
-      for (const key of ['accent', 'bgApp', 'bgPanel', 'bgElevated', 'bgHover', 'border']) {
+      expect(p).not.toHaveProperty('accent');
+      for (const key of ['bgApp', 'bgPanel', 'bgElevated', 'bgHover', 'border']) {
         expect(p[key], `${p.id}.${key}`).toMatch(HEX6);
       }
     }
   });
 
-  it('主题色候选深色与浅色各 8 个，不超过两行色块网格', () => {
-    expect(ACCENT_PRESETS.filter((a) => a.mode === 'dark')).toHaveLength(8);
-    expect(ACCENT_PRESETS.filter((a) => a.mode === 'light')).toHaveLength(8);
+  it('主题色候选保留全部 16 种预设，色值唯一', () => {
+    expect(ACCENT_PRESETS).toHaveLength(16);
+    expect(new Set(ACCENT_PRESETS.map((preset) => preset.hex)).size).toBe(16);
     for (const a of ACCENT_PRESETS) expect(a.hex, a.zh).toMatch(HEX6);
-    expect(ACCENT_PRESETS.some((a) => a.zh === '暖灰')).toBe(false);
-  });
-
-  it('切换明暗时把内置推荐主题色映射到新明暗的同槽位色值，默认色与自定义色原样保留', () => {
-    expect(adaptAccentToMode('', true)).toBe('');
-    expect(adaptAccentToMode('#3fb950', true)).toBe('#2f9e44');
-    expect(adaptAccentToMode('#2563eb', false)).toBe('#3b82f6');
-    expect(adaptAccentToMode('#123456', true)).toBe('#123456');
-    expect(adaptAccentToMode('garbage', false)).toBe('garbage');
   });
 
   it('默认预设与默认明暗归属一致，避免回退时套错主题', () => {
@@ -78,11 +70,9 @@ describe('外观预设表', () => {
 });
 
 describe('自定义背景预设', () => {
-  it('按底色亮度决定明暗，分界在 140 与 141 之间', () => {
-    expect(buildCustomPreset('#8c8c8c').mode).toBe('dark');
-    expect(buildCustomPreset('#8d8d8d').mode).toBe('light');
-    expect(buildCustomPreset('#ffffff').mode).toBe('light');
-    expect(buildCustomPreset('#000000').mode).toBe('dark');
+  it('由 UI 主题决定明暗，即使自定义底色属于相反明暗', () => {
+    expect(buildCustomPreset('#ffffff', false).mode).toBe('dark');
+    expect(buildCustomPreset('#000000', true).mode).toBe('light');
   });
 
   it('非法色值回落到默认底色而不是抛出', () => {
@@ -100,7 +90,7 @@ describe('自定义背景预设', () => {
   it('面板与描边由底色混出来，深色更亮、浅色更亮', () => {
     const dark = buildCustomPreset('#101010');
     expect(dark.bgPanel).not.toBe(dark.bgApp);
-    const light = buildCustomPreset('#f0f0f0');
+    const light = buildCustomPreset('#f0f0f0', true);
     expect(light.bgHover).not.toBe(light.bgApp);
   });
 });
@@ -170,7 +160,7 @@ describe('applyAppearance', () => {
     expect(dom.vars.get('--bg-app-solid')).toBe('#0a0b0d');
   });
 
-  it('非法不透明度回落 1，非法主题色回落预设色', () => {
+  it('非法不透明度回落 1，非法主题色回落固定默认色', () => {
     const dom = fakeDom(false);
     const r = applyAppearance({ theme: 'dark', bgPreset: 'night', uiOpacity: 'abc', accentColor: 'red' });
     expect(dom.vars.get('--bg-app')).toMatch(/, 1\)$/);
@@ -178,12 +168,29 @@ describe('applyAppearance', () => {
     expect(dom.vars.get('--el-color-primary')).toBe('#5b8cff');
   });
 
-  it('自定义背景自己决定明暗，文本色跟着底色走', () => {
+  it.each(['', '#3fb950', '#123456'])('同一 UI 主题下切换背景不改变主题色及其状态色 (%s)', (accentColor) => {
+    const { vars } = fakeDom(false);
+    applyAppearance({ theme: 'dark', bgPreset: 'teal', accentColor });
+    const accentVars = () => [...vars].filter(([name]) => name.startsWith('--accent') || name.startsWith('--el-color-primary'));
+    const before = accentVars();
+    for (const bg of [
+      { theme: 'dark', bgPreset: 'ink' },
+      { theme: 'dark', bgPreset: 'custom', bgCustom: '#dadbea' },
+      { theme: 'dark', bgPreset: 'custom', bgCustom: '#142138' },
+    ]) {
+      expect(applyAppearance({ ...bg, accentColor }).accent).toBe(accentColor || defaultAccentColor(false));
+      expect(accentVars()).toEqual(before);
+    }
+  });
+
+  it('自定义背景保留底色，文本色和默认主题色由 UI 主题决定', () => {
     const dom = fakeDom(false);
     const r = applyAppearance({ theme: 'dark', bgPreset: 'custom', bgCustom: '#ffffff' });
     expect(r.preset.id).toBe('custom');
-    expect(r.preset.mode).toBe('light');
-    expect(dom.vars.get('--text')).toBe('#171a1f');
+    expect(r.preset.mode).toBe('dark');
+    expect(dom.vars.get('--bg-app-solid')).toBe('#ffffff');
+    expect(dom.vars.get('--text')).toBe('#eceef1');
+    expect(r.accent).toBe('#5b8cff');
   });
 
   it('字体档位写成 CSS 变量，未知档位回落标准', () => {
@@ -208,5 +215,6 @@ describe('applyAppearance', () => {
     reapplyAppearance();
     expect(dom.vars.get('--bg-app-solid')).toBe(findBgPreset('bright').bgApp);
     expect(dom.vars.get('--text')).toBe('#171a1f');
+    expect(dom.vars.get('--accent')).toBe('#3b6fe0');
   });
 });

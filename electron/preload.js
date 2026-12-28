@@ -359,6 +359,11 @@ const api = {
     ipcRenderer.on('session:dock-start', handler);
     return () => ipcRenderer.removeListener('session:dock-start', handler);
   },
+  onSessionDockHover: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('session:dock-hover', handler);
+    return () => ipcRenderer.removeListener('session:dock-hover', handler);
+  },
   onSessionDockClear: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('session:dock-clear', handler);

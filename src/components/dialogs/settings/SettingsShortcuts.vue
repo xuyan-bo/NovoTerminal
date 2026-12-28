@@ -23,7 +23,6 @@
   <div v-for="group in scGroups" :key="group.id" class="sc-group">
     <div class="sc-group-head">
       <span class="sc-group-title">{{ $t('shortcuts.group.' + group.id) }}</span>
-      <span class="sc-group-count">{{ group.items.length }}</span>
       <span class="sc-group-scope">{{ $t('shortcuts.scope.' + group.id) }}</span>
     </div>
 
@@ -358,17 +357,6 @@ export default {
   font-size: calc(12px * var(--fs-scale));
   font-weight: 600;
   color: var(--text-2);
-}
-.sc-group-count {
-  min-width: 16px;
-  padding: 0 5px;
-  border-radius: var(--r-pill);
-  background: var(--bg-elevated);
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: calc(11px * var(--fs-scale));
-  line-height: 16px;
-  text-align: center;
 }
 .sc-group-scope {
   margin-left: auto;

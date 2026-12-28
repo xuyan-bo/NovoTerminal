@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { api, store, updateGroup, updateCredential, applyGroupTabs, layoutSetSplitRatio } from '@/src/store';
+import { api, store, findAsset, updateGroup, updateCredential, applyGroupTabs, layoutSetSplitRatio } from '@/src/store';
 import AssetDialog from '@/src/components/dialogs/AssetDialog.vue';
 import BackupDialog from '@/src/components/dialogs/BackupDialog.vue';
 import ConnectAuthDialog from '@/src/components/dialogs/ConnectAuthDialog.vue';
@@ -28,8 +28,10 @@ vi.mock('@/src/store', () => ({
     aiModels: vi.fn(), aiSearchTest: vi.fn(), browseFileEditor: vi.fn(), uploadBackgroundImage: vi.fn(), onSessionGroup: vi.fn(), sessionGroupTabs: vi.fn(),
     sshDefaultStatus: vi.fn(), setSshDefault: vi.fn(),
     onClosePrompt: vi.fn(), resolveClose: vi.fn(),
+    sessionTest: vi.fn(),
   },
   store: {},
+  findAsset: vi.fn(),
   findTab: vi.fn(),
   unwrap: (value) => value,
   refresh: vi.fn(),
@@ -46,6 +48,67 @@ vi.mock('@/src/store', () => ({
 function makeView(component, fields) {
   return { ...component.methods, $message: { error: vi.fn(), warning: vi.fn(), success: vi.fn() }, ...fields };
 }
+
+it('新建资产默认允许 AI 控制，编辑或复制沿用原值', async () => {
+  const previous = store.assetDialog;
+  const group = { id: 'group' };
+  const asset = { id: 'asset', name: 'Fixture', aiAccess: 'deny' };
+  const view = makeView(AssetDialog, { ...AssetDialog.data(), groups: [group], $nextTick: vi.fn() });
+  try {
+    expect(view.form.aiAccess).toBe('allow');
+    for (const key of ['editId', 'cloneId']) {
+      store.assetDialog = { visible: true, [key]: asset.id };
+      findAsset.mockReturnValueOnce({ group, asset });
+      await view.load();
+      expect(view.form.aiAccess).toBe('deny');
+    }
+    store.assetDialog = { visible: true };
+    await view.load();
+    expect(view.form.aiAccess).toBe('allow');
+  } finally {
+    store.assetDialog = previous;
+  }
+});
+
+it('资产弹窗重开后忽略旧探测结果，保留新请求的加载状态', async () => {
+  const previous = store.assetDialog;
+  store.assetDialog = { visible: true };
+  const first = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  api.sessionTest.mockImplementationOnce(() => {
+    started.resolve();
+    return first.promise;
+  }).mockReturnValueOnce(second.promise);
+  const view = makeView(AssetDialog, {
+    visible: true, form: { host: 'fixture.invalid', auth: { mode: 'none' } }, draft: {},
+    $refs: { form: { validateField: vi.fn().mockResolvedValue(true) } },
+  });
+  const row = { id: 'telnet', conf: { port: 23 }, meta: { nameKey: 'asset.test' } };
+  try {
+    const pending = view.testMethod(row);
+    await view.testMethod(row);
+    await started.promise;
+    expect(api.sessionTest).toHaveBeenCalledOnce();
+
+    view.visible = false;
+    AssetDialog.watch.visible.call(view, false);
+    store.assetDialog = { visible: true };
+    view.visible = true;
+    const next = view.testMethod(row);
+    first.resolve({ ok: false, code: 'ECONNREFUSED' });
+    await pending;
+    expect(view.$message.error).not.toHaveBeenCalled();
+    expect(view.testing).toBe(true);
+
+    second.resolve({ ok: true, latencyMs: 10 });
+    await next;
+    expect(view.$message.success).toHaveBeenCalledOnce();
+    expect(view.testing).toBe(false);
+  } finally {
+    store.assetDialog = previous;
+  }
+});
 
 it('关窗询问重复到达时保留用户选项，确认动画期间不重新打开', async () => {
   const response = Promise.withResolvers();
@@ -755,8 +818,10 @@ it('SSH 默认终端开关按主进程回执显示真实状态', async () => {
   expect(view.sshDefault).toBe(true);
 });
 
-it('缩放与透明度滑块的悬浮提示统一显示百分比', () => {
-  expect(SettingsAppearance.methods.formatZoom(100)).toBe('100%');
-  expect(SettingsAppearance.methods.formatOpacity(1)).toBe('100%');
-  expect(SettingsAppearance.methods.formatOpacity(0.75)).toBe('75%');
+it.each([[1, 0], [0.75, 25], [0, 100]])('不透明度 %s 对应透明度百分比 %s', (uiOpacity, percent) => {
+  const view = makeView(SettingsAppearance, { uiOpacity, $emit: vi.fn() });
+  expect(SettingsAppearance.computed.transparencyPercent.call(view)).toBe(percent);
+  expect(SettingsAppearance.methods.formatPercent(percent)).toBe(`${percent}%`);
+  SettingsAppearance.methods.onTransparencyInput.call(view, percent);
+  expect(view.$emit).toHaveBeenCalledWith('opacity-input', uiOpacity);
 });

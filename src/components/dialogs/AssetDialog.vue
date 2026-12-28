@@ -161,7 +161,7 @@ export default {
         path: [],
         host: '',
         note: '',
-        aiAccess: '',
+        aiAccess: 'allow',
         auth: emptyMainAuth(),
       },
       cascaderProps: {
@@ -349,6 +349,8 @@ export default {
       else {
         this.passVisible = false;
         this.authChecking = false;
+        this.testing = false;
+        this.testingId = null;
       }
     },
     methodAdvancedResult(r) {

@@ -26,7 +26,9 @@ class RdpSessionManager {
       host: (payload && payload.host) || (rec && rec.host),
       port: (payload && payload.port) || (rec && rec.port),
     };
-    if (type === 'error') {
+    if (type === 'connected') {
+      this.log.info('rdp', 'rdp channel established', { ...meta, transportMs: payload.transportMs });
+    } else if (type === 'error') {
       this.log.error('rdp', 'rdp error', {
         ...meta,
         code: payload && payload.code,

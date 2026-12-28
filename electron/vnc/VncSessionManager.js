@@ -61,7 +61,7 @@ class VncSessionManager {
     };
     // 代理的 'ready' 只代表本机 TCP 通了，RFB 认证结果只有渲染端知道，成功日志交给 noteHandshake
     if (type === 'ready') {
-      this.log.info('vnc', 'vnc channel established', meta);
+      this.log.info('vnc', 'vnc channel established', { ...meta, transportMs: payload.transportMs });
     } else if (type === 'error') {
       this.log.error('vnc', 'vnc error', {
         ...meta,

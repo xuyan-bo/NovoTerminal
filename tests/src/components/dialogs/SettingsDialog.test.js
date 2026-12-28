@@ -160,32 +160,53 @@ it('关闭设置后忽略尚未完成的加载，不重新应用临时外观', a
   expect(dialog.settingsLoaded).toBe(false);
 });
 
-it('切换深浅主题时背景回该明暗的默认首项，内置主题色切到新明暗同槽位色值', () => {
+it('切换深浅主题时背景和主题色都回到对应明暗的第一项', () => {
   const dialog = makeDialog();
   dialog.form.theme = 'dark';
   dialog.form.bgPreset = 'ink';
   dialog.form.accentColor = '#3b82f6';
+  dialog.form.accentCustom = '#123456';
+  dialog.form.bgCustom = '#efe9dd';
   dialog.previewAppearance = vi.fn();
   SettingsDialog.methods.onTheme.call(dialog, 'light');
   expect(dialog.form.theme).toBe('light');
   expect(dialog.form.bgPreset).toBe('bright');
-  expect(dialog.form.accentColor).toBe('#2563eb');
+  expect(dialog.form.accentColor).toBe('');
   expect(dialog.previewAppearance).toHaveBeenCalledOnce();
 
   dialog.form.accentColor = '#123456';
   SettingsDialog.methods.onTheme.call(dialog, 'dark');
   expect(dialog.form.bgPreset).toBe('night');
-  expect(dialog.form.accentColor).toBe('#123456');
+  expect(dialog.form.accentColor).toBe('');
+  expect(dialog.form.accentCustom).toBe('#123456');
+  expect(dialog.form.bgCustom).toBe('#efe9dd');
 });
 
-it('选择跨明暗的背景预设时保留所选预设，只同步推荐主题色', () => {
+it('切换预设或自定义背景时保留已选 UI 主题及主题色', () => {
   const dialog = makeDialog();
   dialog.form.theme = 'dark';
   dialog.form.bgPreset = 'night';
   dialog.form.accentColor = '#3fb950';
   dialog.previewAppearance = vi.fn();
-  SettingsDialog.methods.onBgPreset.call(dialog, 'gold');
-  expect(dialog.form.theme).toBe('light');
-  expect(dialog.form.bgPreset).toBe('gold');
-  expect(dialog.form.accentColor).toBe('#2f9e44');
+  dialog.onBgPreset('teal');
+  expect(dialog.form.theme).toBe('dark');
+  expect(dialog.form.bgPreset).toBe('teal');
+  expect(dialog.form.accentColor).toBe('#3fb950');
+  dialog.onBgCustom('#ffffff');
+  expect(dialog.form.theme).toBe('dark');
+  expect(dialog.form.bgPreset).toBe('custom');
+  expect(dialog.form.bgCustom).toBe('#ffffff');
+  expect(dialog.form.accentColor).toBe('#3fb950');
+});
+
+it('切换预设或自定义主题色时保留背景', () => {
+  const dialog = makeDialog();
+  dialog.form.bgPreset = 'custom';
+  dialog.form.bgCustom = '#122233';
+  dialog.previewAppearance = vi.fn();
+  dialog.onAccent('#2f9e44');
+  dialog.onAccentCustomPick('#123456');
+  dialog.onAccent('');
+  expect(dialog.form.bgPreset).toBe('custom');
+  expect(dialog.form.bgCustom).toBe('#122233');
 });

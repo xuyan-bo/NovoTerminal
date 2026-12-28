@@ -235,6 +235,9 @@ const mockBridge = new Proxy({
       onSessionDockStart() {
         return () => {};
       },
+      onSessionDockHover() {
+        return () => {};
+      },
       onSessionDockClear() {
         return () => {};
       },

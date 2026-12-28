@@ -64,6 +64,25 @@ module.exports = function createDocking({ getMainWindow, detachedGroups, tabGrou
       && (process.env.XDG_SESSION_TYPE === 'x11' || !process.env.WAYLAND_DISPLAY);
   }
 
+  function updateDockHover(held, window, point) {
+    const previous = held.hover;
+    if (previous && previous.window !== window && !previous.window.isDestroyed()
+      && !previous.window.webContents.isDestroyed()) {
+      previous.window.webContents.send('session:dock-hover', null);
+    }
+    if (!window) {
+      held.hover = null;
+      return;
+    }
+    const { x, y } = window.getContentBounds();
+    const zoom = window.webContents.getZoomFactor();
+    const clientX = (point.x - x) / zoom;
+    const clientY = (point.y - y) / zoom;
+    if (previous?.window === window && previous.clientX === clientX && previous.clientY === clientY) return;
+    held.hover = { window, clientX, clientY };
+    window.webContents.send('session:dock-hover', { clientX, clientY });
+  }
+
   function pollDockTarget() {
     if (!dockRaise) return;
     const source = dockRaise.source;
@@ -75,18 +94,24 @@ module.exports = function createDocking({ getMainWindow, detachedGroups, tabGrou
     const hit = overBar(source, point)
       ? source
       : hostWindows().find((w) => w !== source && overBar(w, point));
-    if (!hit || hit === dockRaise.forward) return;
-    hit.moveTop();
-    dockRaise.forward = hit;
+    if (hit && hit !== dockRaise.forward) {
+      hit.moveTop();
+      dockRaise.forward = hit;
+    }
+    // 抬层后 Chromium 可能还没向接收窗口派发 dragover。用屏幕光标位置给它补插入预览。
+    updateDockHover(dockRaise, hit && hit !== source ? hit : null, point);
   }
 
   function raiseDockTargets(source) {
     if (!source || source.isDestroyed() || source.webContents.isDestroyed()) return;
-    if (dockRaise) stopDockTracking(dockRaise);
+    if (dockRaise) {
+      updateDockHover(dockRaise, null);
+      stopDockTracking(dockRaise);
+    }
     const useCursor = canQueryGlobalCursor();
     const contents = source.webContents;
     const held = {
-      source, forward: null, focusBack: BrowserWindow.getFocusedWindow(),
+      source, forward: null, hover: null, focusBack: BrowserWindow.getFocusedWindow(),
       timer: useCursor ? setInterval(pollDockTarget, DOCK_POLL_MS) : null, abortTimer: null,
       stopWatching() {
         contents.removeListener('destroyed', onSourceGone);

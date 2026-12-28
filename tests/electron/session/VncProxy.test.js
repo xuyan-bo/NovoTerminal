@@ -84,7 +84,7 @@ it.each([false, true])('VNC 只在渲染端确认握手后解除超时 (%s)', as
     expect(manager.sessions.has(sessionId)).toBe(acknowledged);
     const states = send.mock.calls.map(([, event]) => event.type);
     expect(states).toEqual(acknowledged ? ['connecting', 'ready'] : ['connecting', 'ready', 'error', 'ended']);
-    if (!acknowledged) expect(send).toHaveBeenCalledWith('vnc:state', expect.objectContaining({ code: 'VNC_TIMEOUT' }));
+    if (!acknowledged) expect(send).toHaveBeenCalledWith('vnc:state', expect.objectContaining({ code: 'VNC_HANDSHAKE_TIMEOUT' }));
   } finally {
     ws?.terminate();
     manager.destroyAll();

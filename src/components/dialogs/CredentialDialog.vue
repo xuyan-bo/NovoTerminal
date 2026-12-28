@@ -95,7 +95,7 @@
               :class="{ 'is-up': index === rows.length - 1 }"
               @click.stop
             >
-              <span class="confirm-text">{{ $t('msg.confirmDeleteCredential') }}</span>
+              <span class="confirm-text">{{ $t('msg.confirmDeleteCredential', { name: row.name }) }}</span>
               <div class="confirm-acts">
                 <el-button size="small" @click="confirmId = null">{{ $t('settings.cancel') }}</el-button>
                 <el-button size="small" type="danger" @click="confirmRemove(row)">

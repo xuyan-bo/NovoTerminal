@@ -132,6 +132,7 @@
               :cwd="oscCwd"
               :read-screen="readScreenText"
               :open="aiOpen"
+              :popup-container="isFullscreen ? $refs.wrapEl : undefined"
               @close="closeAi"
               @need-input="onAiNeedInput"
               @running-change="aiRunning = $event"

@@ -96,7 +96,7 @@ it('监控图表只在当前轮播页更新，回到该页使用最新历史数�
   expect(chart.resize).toHaveBeenCalledOnce();
 });
 
-it('资产监控首个样本显示采样点，后续样本连成折线', () => {
+it('资产监控首个样本画成水平线，后续按真实采样画折线', () => {
   const chart = { setOption: vi.fn() };
   const card = {
     ...HomeMonitorCard.methods, _chart: chart, _chartWidth: 200, _chartHeight: 60,
@@ -104,11 +104,17 @@ it('资产监控首个样本显示采样点，后续样本连成折线', () => {
     chartVisible: true, palette: () => ({}),
   };
   card.renderNetChart();
+  expect(card.history).toEqual({ rx: [4], tx: [9] });
   card.history.rx.push(5);
   card.history.tx.push(8);
   card.renderNetChart();
-  expect(chart.setOption.mock.calls.map(([option]) => option.series.map(({ symbol }) => symbol)))
-    .toEqual([['circle', 'circle'], ['none', 'none']]);
+  const [[first], [next]] = chart.setOption.mock.calls;
+  expect(first.xAxis.data).toEqual([0, 1]);
+  expect(first.series.map(({ data, symbol }) => ({ data, symbol }))).toEqual([
+    { data: [4, 4], symbol: 'none' },
+    { data: [9, 9], symbol: 'none' },
+  ]);
+  expect(next.series.map(({ data }) => data)).toEqual([[4, 5], [9, 8]]);
 });
 
 it('keeps metric thresholds and handles missing monitor samples', () => {

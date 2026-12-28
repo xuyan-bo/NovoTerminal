@@ -29,11 +29,6 @@
       </el-button>
     </div>
 
-    <div class="rules-meta">
-      <span>{{ $t('settings.ai.rulesMeta', { n: draft.length }) }}</span>
-      <span>{{ $t('settings.ai.rulesLimit', { n: maxRules }) }}</span>
-    </div>
-
     <div class="rule-cols">
       <span>{{ $t('settings.ai.ruleColEffect') }}</span>
       <span>{{ $t('settings.ai.ruleColAction') }}</span>
@@ -72,10 +67,15 @@
             </el-select>
           </el-form-item>
           <el-form-item
-            :label="$t('settings.ai.ruleFieldResource')"
             prop="resource"
             :class="{ 'rule-field-wide': !pathAction }"
           >
+            <template #label>
+              {{ $t('settings.ai.ruleFieldResource') }}
+              <el-tooltip :content="fieldHint" placement="top">
+                <el-icon class="resource-help" tabindex="0" :aria-label="fieldHint"><InfoFilled /></el-icon>
+              </el-tooltip>
+            </template>
             <el-input
               ref="resourceInput"
               v-model="editing.resource"
@@ -87,10 +87,7 @@
           </el-form-item>
         </div>
         <div class="editor-foot">
-          <div class="editor-hints">
-            <div class="hint">{{ fieldHint }}</div>
-            <div v-if="allowWarning" class="hint warn">{{ allowWarning }}</div>
-          </div>
+          <div v-if="allowWarning" class="editor-warning">{{ allowWarning }}</div>
           <div class="editor-btns">
             <el-button @click="cancelEdit">{{ $t('settings.cancel') }}</el-button>
             <el-button type="primary" @click="saveEditor">
@@ -130,7 +127,6 @@
       <button class="builtin-head" type="button" @click="builtinOpen = !builtinOpen">
         <el-icon class="chev"><ArrowRight /></el-icon>
         <span>{{ $t('settings.ai.rulesBuiltin', { n: builtinRules.length }) }}</span>
-        <span class="builtin-note">{{ $t('settings.ai.rulesBuiltinNote') }}</span>
       </button>
       <div v-if="builtinOpen" class="builtin-list">
         <div v-for="(rule, i) in builtinRules" :key="i" class="rule-row is-builtin">
@@ -450,7 +446,6 @@ export default {
 .mono { font-family: var(--font-mono); }
 .rules-toolbar { flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .rules-search { flex: 1; min-width: 0; }
-.rules-meta { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); margin-bottom: 5px; }
 .rule-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px; }
 .rule-cols,
 .rule-row {
@@ -515,14 +510,13 @@ export default {
 .editor-grid :deep(.el-form-item__content) { line-height: 32px; min-height: 32px; flex-wrap: wrap; }
 .editor-grid :deep(.el-form-item__error) { position: static; flex-basis: 100%; padding-top: 2px; font-size: calc(11px * var(--fs-scale)); line-height: 1.5; }
 .rule-field-wide { grid-column: 1 / -1; }
+.resource-help { vertical-align: middle; cursor: help; }
 .rule-select { width: 100%; }
 .editor-radio { display: inline-flex; flex-direction: row; align-items: center; gap: 18px; height: 32px; flex-wrap: nowrap; }
 .editor-radio :deep(.el-radio) { margin-right: 0; }
 .editor-foot { display: flex; align-items: flex-end; gap: 12px; margin-top: 8px; }
-.editor-hints { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.hint { font-size: calc(11px * var(--fs-scale)); color: var(--text-3); line-height: 1.55; }
-.hint.warn { color: var(--warning); }
-.editor-btns { flex: none; display: flex; align-items: center; }
+.editor-warning { min-width: 0; font-size: calc(11px * var(--fs-scale)); line-height: 1.55; color: var(--warning); }
+.editor-btns { flex: none; display: flex; align-items: center; margin-left: auto; }
 .builtin { flex: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
 .builtin-head {
   display: flex;
@@ -541,7 +535,6 @@ export default {
 .builtin-head:hover { color: var(--text-2); }
 .builtin-head .chev { transition: transform var(--dur-1) var(--ease); }
 .builtin.open .builtin-head .chev { transform: rotate(90deg); }
-.builtin-note { margin-left: auto; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
 .builtin-list { padding-top: 2px; }
 .ft-btns { flex: none; display: flex; align-items: center; }
 </style>

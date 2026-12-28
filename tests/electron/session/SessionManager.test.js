@@ -58,6 +58,22 @@ it.each([undefined, 2323])('Telnet 连接测试保留 TCP 探测并使用正确�
   }
 });
 
+it.each(['telnet', 'vnc', 'rdp'])('%s 端口拒绝连接时保留拒连错误码', async (protocol) => {
+  const connect = vi.spyOn(net.Socket.prototype, 'connect').mockImplementation(function () {
+    queueMicrotask(() => this.emit('error', Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' })));
+    return this;
+  });
+  const log = { warn: vi.fn() };
+  try {
+    const manager = new SessionManager({ log });
+    await expect(manager.testConnection({ asset: request.asset, method: { protocol } }))
+      .resolves.toMatchObject({ ok: false, code: 'ECONNREFUSED' });
+    expect(log.warn).toHaveBeenCalledWith(protocol, expect.any(String), expect.objectContaining({ code: 'ECONNREFUSED' }));
+  } finally {
+    connect.mockRestore();
+  }
+});
+
 it('Wayland 上未收到真实落点的拖拽不会查询屏幕坐标或创建会话窗', async () => {
   const screen = { getCursorScreenPoint: vi.fn() };
   let registerSessionIpc;

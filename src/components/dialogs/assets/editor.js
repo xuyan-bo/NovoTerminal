@@ -89,7 +89,7 @@ export default {
         path: fallbackGid ? folderIdPath(this.groups, fallbackGid) : [],
         host: '',
         note: '',
-        aiAccess: '',
+        aiAccess: 'allow',
         auth: emptyMainAuth(),
       };
       this.draft = {};

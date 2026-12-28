@@ -74,6 +74,25 @@ it('uses zoomed tab bounds and changes stacking only when the cursor changes bar
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('按接收窗口缩放转换光标坐标，只把悬停交给接收窗口', () => {
+  const { source, target, docking, cursor } = setup();
+  docking.raiseDockTargets(source);
+  expect(target.webContents.send).toHaveBeenCalledWith('session:dock-hover', { clientX: 80, clientY: 40 / 1.5 });
+  vi.advanceTimersByTime(180);
+  expect(target.webContents.send.mock.calls.filter(([channel]) => channel === 'session:dock-hover')).toHaveLength(1);
+
+  cursor.x = 750;
+  vi.advanceTimersByTime(90);
+  expect(target.webContents.send).toHaveBeenLastCalledWith('session:dock-hover', { clientX: 100, clientY: 40 / 1.5 });
+  expect(target.moveTop).toHaveBeenCalledOnce();
+
+  cursor.y = 130;
+  vi.advanceTimersByTime(90);
+  expect(target.webContents.send).toHaveBeenLastCalledWith('session:dock-hover', null);
+  expect(source.webContents.send).not.toHaveBeenCalledWith('session:dock-hover', expect.anything());
+  docking.restoreDockTargets();
+});
+
 it('keeps focus on the receiver when drop wins the dragend race', () => {
   const { source, target, docking } = setup();
   docking.raiseDockTargets(source);

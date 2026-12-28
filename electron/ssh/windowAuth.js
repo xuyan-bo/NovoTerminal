@@ -6,24 +6,45 @@ module.exports = function createWindowAuth({
   logger, store, sshPrompts, externalSshLog, sshTests, externalSsh, authRequests, send,
 }) {
   function sshRequestContext(sender, log = logger) {
+    async function confirmHostKey({ host, port, fingerprint, keyType, previousFingerprint, signal }) {
+      if (sender.isDestroyed() || signal?.aborted) return false;
+      const parent = BrowserWindow.fromWebContents(sender);
+      if (!parent || parent.isDestroyed()) return false;
+      const en = store.getSettings().lang === 'en';
+      const changed = Boolean(previousFingerprint);
+      const address = host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
+      const fingerprints = changed
+        ? (en
+          ? `Saved fingerprint: SHA256:${previousFingerprint}\nReceived fingerprint: SHA256:${fingerprint}`
+          : `已记录的指纹：SHA256:${previousFingerprint}\n收到的指纹：SHA256:${fingerprint}`)
+        : `SHA256:${fingerprint}`;
+      const message = changed
+        ? (en ? 'The SSH host key has changed' : 'SSH 主机密钥已变更')
+        : (en ? 'Trust this new SSH host key?' : '是否信任此 SSH 主机的新密钥？');
+      const guidance = changed
+        ? (en
+          ? 'This could indicate a man-in-the-middle attack. Verify the received fingerprint through the server console or with the administrator before updating.'
+          : '这可能是中间人攻击。请先通过服务器控制台或管理员核对收到的指纹，确认一致后再更新。')
+        : (en ? 'Verify this fingerprint with the server administrator before accepting.' : '请先与服务器管理员核对指纹，再接受并保存。');
+      const accept = changed
+        ? (en ? 'Verified, update key' : '已核对，更新密钥')
+        : (en ? 'Accept and save' : '接受并保存');
+      const response = await dialog.showMessageBox(parent, {
+        type: 'warning', title: en ? 'SSH host identity' : 'SSH 主机身份确认',
+        message,
+        detail: `${address}\n${keyType}\n${fingerprints}\n\n${guidance}`,
+        buttons: [en ? 'Cancel' : '取消', accept],
+        defaultId: 0, cancelId: 0, noLink: true, signal,
+      });
+      return !sender.isDestroyed() && !parent.isDestroyed() && !signal?.aborted && response.response === 1;
+    }
+
     return {
       ownerId: sender.id,
       verifyHostKey: createHostKeyVerifier({
         log,
-        confirm: async ({ host, port, fingerprint, keyType, signal }) => {
-          if (sender.isDestroyed() || signal?.aborted) return false;
-          const parent = BrowserWindow.fromWebContents(sender);
-          if (!parent || parent.isDestroyed()) return false;
-          const en = store.getSettings().lang === 'en';
-          const response = await dialog.showMessageBox(parent, {
-            type: 'warning', title: en ? 'SSH host identity' : 'SSH 主机身份确认',
-            message: en ? 'Trust this new SSH host key?' : '是否信任此 SSH 主机的新密钥？',
-            detail: `${host}:${port}\n${keyType}\nSHA256:${fingerprint}\n\n` + (en ? 'Verify this fingerprint with the server administrator before accepting.' : '请先与服务器管理员核对指纹，再接受并保存。'),
-            buttons: en ? ['Cancel', 'Accept and save'] : ['取消', '接受并保存'],
-            defaultId: 0, cancelId: 0, noLink: true, signal,
-          });
-          return !sender.isDestroyed() && !signal?.aborted && response.response === 1;
-        },
+        confirm: confirmHostKey,
+        confirmChanged: confirmHostKey,
       }),
       promptKeyboard: (details) => sshPrompts.request(sender, {
         ...details, origin: log === externalSshLog ? 'external-ssh' : undefined,

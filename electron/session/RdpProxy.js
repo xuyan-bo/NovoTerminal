@@ -1,6 +1,7 @@
 const net = require('net');
 const tls = require('tls');
 const http = require('http');
+const { performance } = require('node:perf_hooks');
 const { WebSocketServer, WebSocket, createWebSocketStream } = require('ws');
 
 /** RDCleanPath 首帧、TCP 与 TLS 握手各自的截止。 */
@@ -110,6 +111,7 @@ class RdpProxy {
             return;
           }
         }
+        const startedAt = performance.now();
         const { x224Response, certChain, tlsSocket } = await performRDPHandshake(
           host,
           port,
@@ -134,7 +136,7 @@ class RdpProxy {
           tlsSocket.destroy();
           return;
         }
-        this.onState('connected', { host, port });
+        this.onState('connected', { host, port, transportMs: Math.round(performance.now() - startedAt) });
         this._setupRelay(ws, tlsSocket);
       } catch (err) {
         if (this._closed) return;
@@ -372,7 +374,7 @@ function performRDPHandshake(host, port, x224Request, register) {
 function tryRDPHandshake(host, port, x224Request, tls12only, register) {
   return new Promise((resolve, reject) => {
     let tcpConnected = false;
-    const tcpSocket = net.createConnection({ host, port }, () => {
+    const tcpSocket = net.createConnection({ host, port, noDelay: true }, () => {
       tcpConnected = true;
       tcpSocket.write(x224Request);
     });

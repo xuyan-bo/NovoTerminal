@@ -46,7 +46,7 @@ function getKeyType(key) {
 }
 
 function createHostKeyVerifier({ file = path.join(os.homedir(), '.novoterminal', 'ssh_known_hosts.json'),
-  confirm, log } = {}) {
+  confirm, confirmChanged, log } = {}) {
   file = path.resolve(file);
 
   function writeLog(level, message, meta) {
@@ -57,20 +57,15 @@ function createHostKeyVerifier({ file = path.join(os.homedir(), '.novoterminal',
     }
   }
 
-  function matchKnown(known, id, fp, meta) {
-    if (!Object.prototype.hasOwnProperty.call(known, id)) return false;
-    if (known[id].fp !== fp) {
-      writeLog('warn', 'ssh host key mismatch', meta);
-      throw hostKeyError('SSH_HOST_KEY_MISMATCH', 'SSH host key changed');
-    }
-    return true;
-  }
-
-  function save(id, record, meta, isActive, signal) {
+  function save(id, record, previousFingerprint, meta, isActive, signal) {
     // Keep reread/merge/rename synchronous: concurrent verifiers cannot lose updates.
     checkActive(isActive, signal);
     const known = readKnownHosts(file);
-    if (matchKnown(known, id, record.fp, meta)) return;
+    const currentFingerprint = known[id]?.fp;
+    if (currentFingerprint === record.fp) return;
+    if (currentFingerprint !== previousFingerprint) {
+      throw hostKeyError('SSH_HOST_KEY_MISMATCH', 'SSH host key record changed during confirmation');
+    }
     Object.defineProperty(known, id, { value: record, enumerable: true, configurable: true, writable: true });
     const temporary = `${file}.${process.pid}.${crypto.randomBytes(12).toString('hex')}.tmp`;
     let created = false;
@@ -100,7 +95,7 @@ function createHostKeyVerifier({ file = path.join(os.homedir(), '.novoterminal',
         }
       }
     }
-    writeLog('info', 'ssh host key saved', meta);
+    writeLog('info', previousFingerprint ? 'ssh host key replaced' : 'ssh host key saved', meta);
   }
 
   return async function verifyHostKey({ host, port, key, policy = 'ask', isActive, signal }) {
@@ -117,21 +112,31 @@ function createHostKeyVerifier({ file = path.join(os.homedir(), '.novoterminal',
       const fingerprint = crypto.createHash('sha256').update(key).digest('base64');
       Object.assign(meta, { fingerprint, keyType });
       const id = `${host}:${port}`;
-      if (matchKnown(readKnownHosts(file), id, fingerprint, meta)) {
+      const previousFingerprint = readKnownHosts(file)[id]?.fp;
+      if (previousFingerprint === fingerprint) {
         checkActive(isActive, signal);
         return true;
       }
-      if (policy === 'strict') throw hostKeyError('SSH_HOST_KEY_UNKNOWN', 'SSH host key is not trusted');
+      if (previousFingerprint) {
+        meta.previousFingerprint = previousFingerprint;
+        writeLog('warn', 'ssh host key mismatch', meta);
+        if (policy !== 'ask' || typeof confirmChanged !== 'function') {
+          throw hostKeyError('SSH_HOST_KEY_MISMATCH', 'SSH host key changed');
+        }
+      } else if (policy === 'strict') {
+        throw hostKeyError('SSH_HOST_KEY_UNKNOWN', 'SSH host key is not trusted');
+      }
       if (policy === 'ask') {
-        if (typeof confirm !== 'function') {
+        const requestConfirmation = previousFingerprint ? confirmChanged : confirm;
+        if (typeof requestConfirmation !== 'function') {
           throw hostKeyError('SSH_HOST_KEY_CONFIRM_REQUIRED', 'SSH host key requires confirmation');
         }
-        const accepted = await confirm({ host, port, fingerprint, keyType, signal });
+        const accepted = await requestConfirmation({ ...meta, signal });
         checkActive(isActive, signal);
         if (accepted !== true) throw hostKeyError('SSH_HOST_KEY_REJECTED', 'SSH host key was rejected');
       }
       checkActive(isActive, signal);
-      save(id, { fp: fingerprint, type: keyType, savedAt: Date.now() }, meta, isActive, signal);
+      save(id, { fp: fingerprint, type: keyType, savedAt: Date.now() }, previousFingerprint, meta, isActive, signal);
       return true;
     } catch (error) {
       writeLog('warn', 'ssh host verification failed', { ...meta, code: error.code });

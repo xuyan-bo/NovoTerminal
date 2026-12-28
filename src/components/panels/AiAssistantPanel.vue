@@ -258,6 +258,7 @@
       :attachments="attachments"
       :workspace="workspace"
       :workspace-loading="workspaceLoading"
+      :popup-container="popupContainer"
       :running="running"
       :picking="picking"
       :permissions="permissions"
@@ -337,6 +338,7 @@ export default {
     defaultSideWidth: { type: Number, default: 0 },
     /** 面板此刻是否可见：审批/反问到达时据此决定要不要留一行「面板已自动展开」。 */
     open: { type: Boolean, default: true },
+    popupContainer: Object,
   },
   data() {
     return {

@@ -1,5 +1,5 @@
 import { normalizeHost, toPlain } from '@/src/components/dialogs/assets/draft';
-import { connectionErrorMessage, api, unwrap } from '@/src/store';
+import { connectionErrorMessage, api, store, unwrap } from '@/src/store';
 import { t } from '@/src/i18n';
 
 export default {
@@ -12,37 +12,24 @@ export default {
     };
   },
   async testMethod(row) {
-    if (this.testing) return;
-    // 只校验真正渲染出来的字段：el-form-item 在 v-if 下不注册，validateField 对未注册的 prop
-    // 只打一句 warning 就返回，回调永远不触发，等待它的 Promise 会把整个探测挂死
+    if (!this.visible || this.testing) return;
+    const dialog = store.assetDialog;
+    const form = this.form;
+    const current = () => this.visible && store.assetDialog === dialog && this.form === form;
     const props = ['name', 'host'];
-    if (this.form.auth.mode === 'inline') props.push('auth.user', 'auth.pass');
-    else if (this.form.auth.mode === 'credential') props.push('auth.credentialId');
-    let failed = 0;
-    let done = 0;
-    const valid = await new Promise((resolve) => {
-      props.forEach((prop) => {
-        this.$refs.form.validateField(prop, (ok) => {
-          if (!ok) failed += 1;
-          done += 1;
-          if (done === props.length) resolve(!failed);
-        });
-      });
-    });
-    if (!valid) return;
+    if (form.auth.mode === 'inline') props.push('auth.user', 'auth.pass');
+    else if (form.auth.mode === 'credential') props.push('auth.credentialId');
     this.testing = true;
     this.testingId = row.id;
-    const method = { protocol: row.id, port: row.conf.port, advanced: row.conf.advanced || {} };
-    if (row.id === 'sftp') {
-      // SFTP 会话沿用同资产 SSH 行的跳板机与主机密钥策略，探测也要按同一条合并配置发起；
-      // 资产没配 SSH 行时不合并，否则探测结论和真实连接不一致
-      const sshRow = this.draft.ssh;
+    try {
+      const valid = await this.$refs.form.validateField(props).catch(() => false);
+      if (!valid || !current()) return;
+      const method = { protocol: row.id, port: row.conf.port, advanced: row.conf.advanced || {} };
+      const sshRow = row.id === 'sftp' && this.draft.ssh;
       if (sshRow) {
         method.advanced = { ...(sshRow.advanced || {}), ...(row.conf.advanced || {}) };
         method.port = row.conf.port || sshRow.port || 22;
       }
-    }
-    try {
       const r = unwrap(
         await api.sessionTest(
           toPlain({
@@ -52,6 +39,7 @@ export default {
           })
         )
       );
+      if (!current()) return;
       if (r && r.ok) {
         const parts = [`${t(row.meta.nameKey)} · ${r.latencyMs ?? '-'} ms`];
         if (r.nla) parts.push(t('asset.testNla'));
@@ -61,10 +49,12 @@ export default {
         this.$message.error(this.testFailureMessage(r));
       }
     } catch (e) {
-      this.$message.error(connectionErrorMessage(e));
+      if (current()) this.$message.error(connectionErrorMessage(e));
     } finally {
-      this.testing = false;
-      this.testingId = null;
+      if (current()) {
+        this.testing = false;
+        this.testingId = null;
+      }
     }
   },
   testFailureMessage(r) {
@@ -72,7 +62,7 @@ export default {
     const map = {
       NO_HOST: t('asset.testNoHost'),
       NO_CREDENTIAL: t('asset.testNoCredential'),
-      TCP_TIMEOUT: t('asset.testTcpFail'),
+      TCP_TIMEOUT: t('asset.testTcpTimeout'),
       TCP_ERROR: t('asset.testTcpFail'),
       AUTH_FAILED: t('asset.testAuthFail'),
       HOSTKEY_REJECTED: t('asset.testHostkey'),
@@ -84,9 +74,9 @@ export default {
     };
     const detail = r && (r.error || r.__error);
     const base = map[code];
-    if (base) return detail ? base + ' — ' + detail : base;
+    if (base) return detail && detail !== code ? base + ' — ' + detail : base;
     // 网络层错误码（ENOTFOUND 等）按 err.<CODE> 取译文，英文原文只进日志
     const coded = code ? t('err.' + code) : '';
-    return coded !== 'err.' + code ? coded : (detail || t('asset.testFail'));
+    return code && coded !== 'err.' + code ? coded : (detail || t('asset.testFail'));
   },
 };

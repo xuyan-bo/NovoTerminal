@@ -20,6 +20,16 @@ vi.mock('ironrdp-wasm', () => ({
   default: vi.fn(),
   DesktopSize: class {},
   Extension: class {},
+  InputTransaction: class {
+    events = [];
+    addEvent(event) { this.events.push(event); }
+  },
+  DeviceEvent: {
+    mouseMove: (x, y) => ['move', x, y],
+    mouseButtonPressed: (button) => ['button', button, true],
+    mouseButtonReleased: (button) => ['button', button, false],
+    wheelRotations: (vertical, amount) => ['wheel', vertical, amount],
+  },
   SessionBuilder: class {
     username() {}
     password() {}
@@ -173,10 +183,11 @@ it('RDP 每帧使用最后一个移动坐标，在外部松开鼠标时仍先发
   });
   const calls = [];
   const rdp = {
-    session: { synchronizeLockKeys: vi.fn(), releaseAllInputs: vi.fn() },
-    _sendMouseMove: (...args) => calls.push(['move', ...args]),
-    _sendMouseButton: (...args) => calls.push(['button', ...args]),
-    _sendWheel: (...args) => calls.push(['wheel', ...args]),
+    session: {
+      synchronizeLockKeys: vi.fn(), releaseAllInputs: vi.fn(),
+      applyInputs: (tx) => calls.push(tx.events),
+    },
+    _sendInput: RdpView.methods._sendInput,
   };
   const mouse = (target, type, x, y) => target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), {
     button: 0, clientX: x, clientY: y, deltaY: 1, deltaX: 0, getModifierState: () => false,
@@ -188,18 +199,21 @@ it('RDP 每帧使用最后一个移动坐标，在外部松开鼠标时仍先发
   expect(frames.size).toBe(1);
   expect(canvas.getBoundingClientRect).toHaveBeenCalledOnce();
   mouse(host, 'mouseup', 101, 52);
-  expect(calls).toEqual([['move', 2, 2], ['button', 0, true], ['move', 199, 99], ['button', 0, false]]);
+  expect(calls).toEqual([
+    [['move', 2, 2], ['button', 0, true]],
+    [['move', 199, 99], ['button', 0, false]],
+  ]);
   mouse(host, 'mouseup', 101, 52);
   mouse(canvas, 'mousemove', 20, 24);
   mouse(canvas, 'mousemove', 22, 25);
   frames.values().next().value();
-  expect(calls.at(-1)).toEqual(['move', 44, 50]);
+  expect(calls.at(-1)).toEqual([['move', 44, 50]]);
   mouse(canvas, 'mousemove', 70, 35);
   mouse(canvas, 'wheel', 30, 20);
-  expect(calls.slice(-2)).toEqual([['move', 60, 40], ['wheel', true, -1]]);
+  expect(calls.at(-1)).toEqual([['move', 60, 40], ['wheel', true, -1]]);
   mouse(canvas, 'mousemove', 100, 50);
   rdp._disposeInput();
-  expect(calls).toHaveLength(7);
+  expect(calls).toHaveLength(4);
   expect(frames.size).toBe(0);
 });
 

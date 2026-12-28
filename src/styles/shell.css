@@ -141,7 +141,8 @@
   /* 将标题栏底部分隔线的 1px 也计入上下留白。 */
   padding-top: 1px;
 }
-.tabbar-tail { flex: 1 0 56px; -webkit-app-region: drag; }
+.tabbar-tail { flex: 1 0 56px; display: flex; align-items: center; -webkit-app-region: drag; }
+.tabbar-tail > .tab-dock-ghost { width: min(96px, 100%); }
 .tabbar-row.is-docking .tabbar-tail { -webkit-app-region: no-drag; }
 .titlebar:has(.tabbar-row.is-docking) { -webkit-app-region: no-drag; }
 .titlebar-tabs:has(.is-titlebar):not([inert]) ~ .titlebar-drag { display: none; }

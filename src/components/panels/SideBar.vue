@@ -15,7 +15,6 @@
           :allow-drop="allowDrop"
           :default-expanded-keys="expandedKeys"
           :auto-expand-parent="false"
-          highlight-current
           empty-text=" "
           @node-click="onNodeClick"
           @node-contextmenu="onNodeCtx"
@@ -115,7 +114,11 @@ export default {
     return {
       filter: '',
       appliedFilter: '',
-      treeProps: { children: 'children', label: 'name' },
+      treeProps: {
+        children: 'children',
+        label: 'name',
+        class: this.assetNodeClass,
+      },
       expandedKeys: [],
       treeRev: 0,
     };
@@ -207,6 +210,9 @@ export default {
     this._pendingOpen.clear();
   },
   methods: {
+    assetNodeClass(data) {
+      return data.kind === 'asset' && data.id === this.activeAssetId ? 'is-asset-selected' : '';
+    },
     openSettingsDialog() {
       store.settingsDialog = true;
     },
@@ -247,10 +253,7 @@ export default {
       if (current.length !== keys.length || current.some((key, i) => key !== keys[i])) {
         current.splice(0, current.length, ...keys);
       }
-      // el-tree 的 defaultExpandedKeys watcher 会以 autoExpandParent=true 展开命中节点的整条祖先链，
-      // 重建时 setCurrentNodeKey 也会展开 currentKey 的父链；两者都会把按 folder.open 收起的分组
-      // （包括与被操作资产无关的其他顶级分组）闪一下展开，随后又被下面的循环收回。
-      // 模板已关掉 autoExpandParent；这里在重建前清掉 current key，恢复选中时也显式关掉自动展开。
+      // el-tree 重建时会自动展开当前节点的父链。选中资产的高亮由 activeAssetId 单独控制。
       const currentTree = this.$refs.tree;
       if (currentTree) currentTree.setCurrentKey(null);
       this.$nextTick(() => {
@@ -263,7 +266,6 @@ export default {
           if (set.has(key)) node.expand();
           else node.collapse();
         });
-        tree.setCurrentKey(this.activeAssetId ? 'a:' + this.activeAssetId : null, false);
       });
     },
 
@@ -536,7 +538,7 @@ export default {
   outline-offset: -1px;
 }
 
-.tree :deep(.el-tree--highlight-current .el-tree-node.is-current > .el-tree-node__content) {
+.tree :deep(.el-tree-node.is-asset-selected > .el-tree-node__content) {
   background: color-mix(in srgb, var(--accent) 12%, var(--bg-hover));
   box-shadow: inset 2px 0 0 var(--accent);
 }

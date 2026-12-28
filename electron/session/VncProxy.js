@@ -1,5 +1,6 @@
 const net = require('net');
 const http = require('http');
+const { performance } = require('node:perf_hooks');
 const { WebSocketServer, createWebSocketStream } = require('ws');
 
 // 主机黑洞（防火墙 DROP）时 TCP 连接不会失败也不会成，页签会永远停在「连接中」
@@ -63,14 +64,15 @@ class VncProxy {
     this._wsClient = ws;
     this.onState('connecting');
 
+    const startedAt = performance.now();
     const tcp = net.createConnection({ host: this.host, port: this.port }, () => {
       if (this._closed) return;
       tcp.setTimeout(0);
       this._handshakeTimer = setTimeout(() => {
-        this.onState('error', { message: 'VNC handshake timed out', code: 'VNC_TIMEOUT' });
+        this.onState('error', { message: 'VNC handshake timed out', code: 'VNC_HANDSHAKE_TIMEOUT' });
         cleanup('rfb-timeout');
       }, VNC_HANDSHAKE_TIMEOUT_MS);
-      this.onState('ready');
+      this.onState('ready', { transportMs: Math.round(performance.now() - startedAt) });
     });
     // 立刻登记引用：TCP 还没连上时 stop() 也要能销毁它，否则该远端连接会永久泄漏
     this._tcpSock = tcp;

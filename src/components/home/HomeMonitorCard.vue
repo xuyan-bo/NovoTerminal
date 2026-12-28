@@ -202,7 +202,13 @@ export default {
       const c = this.palette();
       // 卡片矮时网络图只剩几十像素：按迷你图渲染，省掉坐标刻度留出曲线空间
       const compact = height < 80;
-      const symbol = h.rx.length === 1 ? 'circle' : 'none';
+      const rx = h.rx.map((v) => +v.toFixed(1));
+      const tx = h.tx.map((v) => +v.toFixed(1));
+      // 首帧用同一读数画水平线，补点仅用于显示。
+      if (rx.length === 1) {
+        rx.push(rx[0]);
+        tx.push(tx[0]);
+      }
       chart.setOption(
         {
           animation: false,
@@ -220,7 +226,7 @@ export default {
           xAxis: {
             type: 'category',
             boundaryGap: false,
-            data: h.rx.map((_, i) => i),
+            data: rx.map((_, i) => i),
             axisLine: { show: !compact, lineStyle: { color: c.border } },
             axisTick: { show: false },
             axisLabel: { show: false },
@@ -239,8 +245,8 @@ export default {
             {
               name: t('home.w.down'),
               type: 'line',
-              data: h.rx.map((v) => +v.toFixed(1)),
-              symbol,
+              data: rx,
+              symbol: 'none',
               itemStyle: { color: c.accent },
               lineStyle: { color: c.accent, width: 1.4 },
               areaStyle: { color: c.accent, opacity: 0.14 },
@@ -248,8 +254,8 @@ export default {
             {
               name: t('home.w.up'),
               type: 'line',
-              data: h.tx.map((v) => +v.toFixed(1)),
-              symbol,
+              data: tx,
+              symbol: 'none',
               itemStyle: { color: c.success },
               lineStyle: { color: c.success, width: 1.4 },
               areaStyle: { color: c.success, opacity: 0.1 },

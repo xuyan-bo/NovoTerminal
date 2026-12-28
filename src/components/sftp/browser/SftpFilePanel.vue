@@ -14,16 +14,17 @@
         <slot name="connection" />
       </span>
       <div class="path-bar">
-        <button type="button" class="path-icon-btn" :title="$t('sftp.back')" @click="$emit('up', $event)">
+        <button type="button" class="path-icon-btn" :title="$t('sftp.back')" :disabled="loading" @click="$emit('up', $event)">
           <svg-icon name="chevron-left" />
         </button>
-        <button type="button" class="path-icon-btn" :title="$t('sftp.home')" @click="$emit('home', $event)">
+        <button type="button" class="path-icon-btn" :title="$t('sftp.home')" :disabled="loading" @click="$emit('home', $event)">
           <svg-icon name="home" />
         </button>
         <el-input
           :model-value="pathInput"
+          :readonly="loading"
           @input="$emit('path-input', $event)"
-          @keyup.enter="$emit('navigate', pathInput, $event)"
+          @keyup.enter="!loading && $emit('navigate', pathInput, $event)"
         />
         <button
           type="button"
@@ -46,7 +47,7 @@
       >{{ $t(col.label) }}<el-icon class="sort-ico"><component :is="sortIcon(col.key)" /></el-icon></span>
     </div>
     <!-- Stop the native drop here so it cannot also reach the panel/root handlers. -->
-    <div class="file-body" v-loading="loading">
+    <div v-loading="loading" class="file-body" :aria-busy="loading">
       <div
         ref="list"
         class="file-list"
@@ -417,6 +418,10 @@ export default {
 }
 html.theme-light .file-body :deep(.el-loading-mask) {
   background-color: rgba(255, 255, 255, 0.6);
+}
+.file-body[aria-busy='false'] > :deep(.el-loading-mask) {
+  visibility: hidden;
+  pointer-events: none;
 }
 .file-row {
   position: absolute;

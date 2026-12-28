@@ -54,7 +54,7 @@
                 ><svg-icon :name="item.row.status !== 'paused' ? 'pause' : 'play'" /></button>
               </el-tooltip>
               <el-popconfirm
-                :title="$t('sftp.confirmDeleteTask')"
+                :title="$t('sftp.confirmDeleteTask', { name: item.row.name })"
                 :confirm-button-text="$t('msg.confirm')"
                 :cancel-button-text="$t('msg.cancel')"
                 :width="240"

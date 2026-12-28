@@ -68,7 +68,7 @@
         @paste="onPaste"
       ></textarea>
       <div class="ai-bar">
-        <el-dropdown trigger="click" placement="top-start" @command="$emit('plusCommand', $event)">
+        <el-dropdown trigger="click" placement="top-start" :append-to="popupContainer" @command="$emit('plusCommand', $event)">
           <button
             type="button"
             class="bar-btn bar-icon"
@@ -93,7 +93,13 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-dropdown trigger="click" placement="top-start" :disabled="workspaceLoading" @command="$emit('setPermission', $event)">
+        <el-dropdown
+          trigger="click"
+          placement="top-start"
+          :append-to="popupContainer"
+          :disabled="workspaceLoading"
+          @command="$emit('setPermission', $event)"
+        >
           <button type="button" class="bar-btn" :class="'perm-' + permission">
             <el-icon><component :is="permissionIcon" /></el-icon>{{ $t('ai.perm.' + permission) }}<el-icon class="bar-caret"><ArrowDown /></el-icon>
           </button>
@@ -103,7 +109,7 @@
               <div class="drop-item" :class="{ on: p.id === permission }">
                 <el-icon><component :is="p.icon" /></el-icon>
                 <span>{{ $t('ai.perm.' + p.id) }}</span>
-                <el-tooltip :content="$t('ai.permDesc.' + p.id)" placement="right">
+                <el-tooltip :content="$t('ai.permDesc.' + p.id)" placement="right" :append-to="popupContainer">
                   <el-icon class="drop-info"><InfoFilled /></el-icon>
                 </el-tooltip>
               </div>
@@ -119,6 +125,7 @@
           :class="{ 'is-open': modelOpen }"
           :placeholder="$t('ai.model')"
           placement="top"
+          :append-to="popupContainer"
           @visible-change="modelOpen = $event"
           @change="$emit('setModel', $event)"
         >
@@ -126,7 +133,7 @@
             <el-option v-for="m in g.options" :key="m.key" :label="m.label" :value="m.key" />
           </el-option-group>
         </el-select>
-        <el-popover v-if="ctx.window" placement="top" trigger="click" :width="244">
+        <el-popover v-if="ctx.window" placement="top" trigger="click" :width="244" :append-to="popupContainer">
           <template #default>
           <div class="ctx-pop">
             <div class="ctx-line is-head"><span>{{ $t('ai.ctxTip') }}</span><b class="mono">{{ ctx.pct }}%</b></div>
@@ -194,6 +201,7 @@ export default {
     permissions: Array,
     modelGroups: Array,
     workspaceLoading: Boolean,
+    popupContainer: Object,
     running: Boolean,
     workspace: Boolean,
     picking: Boolean,

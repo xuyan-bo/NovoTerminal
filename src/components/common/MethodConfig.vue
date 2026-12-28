@@ -53,7 +53,7 @@
       </div>
       <el-popconfirm
         v-if="!disabled"
-        :title="$t('asset.removeMethodConfirm')"
+        :title="$t('asset.removeMethodConfirm', { name: $t(row.meta.nameKey) })"
         :confirm-button-text="$t('msg.confirm')"
         :cancel-button-text="$t('settings.cancel')"
         @confirm="$emit('remove', row)"

@@ -5,6 +5,10 @@ const { createSshConnection } = require('@/electron/ssh/connection');
 /** ssh2 的子系统请求没有自带超时，服务器接受请求却不响应时不能让探测一直挂着。 */
 const SFTP_TIMEOUT_DEFAULT_S = 20;
 
+function tcpErrorCode(error) {
+  return error.code === 'ETIMEDOUT' ? 'TCP_TIMEOUT' : (error.code || 'TCP_ERROR');
+}
+
 /** 探测与 SftpManager 的真实会话共用同一条超时，设置缺失或越界都回落到默认值。 */
 function sftpTimeoutMs(advanced) {
   const n = Number(advanced && advanced.connectTimeout);
@@ -28,10 +32,7 @@ function tcpProbe(host, port, timeoutMs = 2500) {
     socket.once('connect', () => finish(true, undefined, Date.now() - t0));
     socket.once('timeout', () => finish(false, 'TCP_TIMEOUT'));
     socket.once('close', () => finish(false, 'TCP_ERROR'));
-    socket.once('error', (e) => {
-      const code = e.code || 'TCP_ERROR';
-      finish(false, code === 'ECONNREFUSED' || code === 'ETIMEDOUT' ? 'TCP_TIMEOUT' : code);
-    });
+    socket.once('error', (e) => finish(false, tcpErrorCode(e)));
     socket.connect(Number(port) || 0, host);
   });
 }
@@ -170,12 +171,9 @@ function testVnc({ host, port, password, timeoutMs = 8000, lang, log }) {
     };
 
     sock.setTimeout(timeoutMs);
-    sock.on('timeout', () => finish(false, 'TCP_TIMEOUT', 'TCP_TIMEOUT'));
+    sock.on('timeout', () => finish(false, sock.connecting ? 'TCP_TIMEOUT' : 'VNC_HANDSHAKE_TIMEOUT'));
     sock.once('close', () => finish(false, 'TCP_ERROR', en ? 'Connection closed during VNC handshake' : 'VNC 握手期间连接已关闭'));
-    sock.on('error', (e) => {
-      const c = e.code === 'ECONNREFUSED' || e.code === 'ETIMEDOUT' ? 'TCP_TIMEOUT' : (e.code || 'TCP_ERROR');
-      finish(false, c, e.message);
-    });
+    sock.on('error', (e) => finish(false, tcpErrorCode(e), e.message));
     sock.on('data', (d) => {
       if (done) return;
       buf = Buffer.concat([buf, d]);
@@ -328,12 +326,9 @@ function testRdp({ host, port, timeoutMs = 5000, lang, log }) {
     };
 
     sock.setTimeout(timeoutMs);
-    sock.on('timeout', () => finish(false, 'TCP_TIMEOUT', 'TCP_TIMEOUT'));
+    sock.on('timeout', () => finish(false, sock.connecting ? 'TCP_TIMEOUT' : 'RDP_HANDSHAKE_TIMEOUT'));
     sock.once('close', () => finish(false, 'TCP_ERROR', en ? 'Connection closed during RDP handshake' : 'RDP 握手期间连接已关闭'));
-    sock.on('error', (e) => {
-      const c = e.code === 'ECONNREFUSED' || e.code === 'ETIMEDOUT' ? 'TCP_TIMEOUT' : (e.code || 'TCP_ERROR');
-      finish(false, c, e.message);
-    });
+    sock.on('error', (e) => finish(false, tcpErrorCode(e), e.message));
     sock.on('connect', () => sock.write(buildRdpRequest()));
     sock.on('data', (d) => {
       if (done) return;

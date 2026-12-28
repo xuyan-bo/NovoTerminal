@@ -379,7 +379,6 @@
         <el-option v-for="k in CTX_OUT_PRESETS" :key="k" :label="k + 'k'" :value="k" />
       </el-select>
     </div>
-    <p class="mdlg-tip">{{ $t('settings.ai.ctxOutTip') }}</p>
 
     <div class="mdlg-section">{{ $t('settings.ai.imgTitle') }}</div>
     <el-radio-group v-model="modelDlg.supportImages" class="mdlg-radio-row">
@@ -1226,7 +1225,6 @@ export default {
 .mdlg-ctx-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .mdlg-ctx-label { flex: none; width: 72px; font-size: calc(12px * var(--fs-scale)); color: var(--text-2); }
 .mdlg-ctx-row .mdlg-select { width: 190px; }
-.mdlg-tip { margin: 2px 0 0; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); line-height: 1.6; }
 /* 通用 radio-group 是竖排且 margin-right:0，这里提高特异性让两项横排并留出间距 */
 .el-radio-group.mdlg-radio-row { display: inline-flex; flex-direction: row; align-items: center; gap: 24px; }
 .el-radio-group.mdlg-radio-row .el-radio { margin-right: 0; }

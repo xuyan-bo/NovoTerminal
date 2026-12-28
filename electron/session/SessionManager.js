@@ -149,7 +149,15 @@ class SessionManager {
     if (protocol === 'rdp') {
       return testRdp({ host, port, lang, log: this.log });
     }
-    if (protocol === 'telnet') return tcpProbe(host, Number(port) || 23);
+    if (protocol === 'telnet') {
+      const targetPort = Number(port) || 23;
+      const started = Date.now();
+      const probe = await tcpProbe(host, targetPort);
+      this.log?.[probe.ok ? 'info' : 'warn']('telnet', 'telnet TCP probe completed', {
+        host, port: targetPort, ok: probe.ok, code: probe.code, durationMs: Date.now() - started,
+      });
+      return probe;
+    }
     this.log?.warn('session', 'connection test rejected: unknown protocol', { protocol, host, port });
     return { ok: false, code: 'UNKNOWN_PROTOCOL' };
   }

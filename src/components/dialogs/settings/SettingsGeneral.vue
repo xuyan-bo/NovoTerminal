@@ -65,9 +65,6 @@
   <el-form-item v-if="network.proxyMode === 'system'" :label="$t('settings.proxySystemCurrent')">
     <span class="proxy-note mono">{{ systemProxy === null ? '—' : systemProxy || $t('settings.proxySystemNone') }}</span>
   </el-form-item>
-  <el-form-item v-if="network.proxyMode === 'system'" :label="$t('settings.proxyBypass')">
-    <span class="proxy-note mono">{{ $t('settings.proxyBypassSystem') }}</span>
-  </el-form-item>
   <template v-if="network.proxyMode === 'manual'">
     <el-form-item :label="$t('settings.proxyUrl')" prop="network.proxyUrl">
       <el-input

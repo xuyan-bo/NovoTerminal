@@ -43,13 +43,12 @@ const SCANCODE_MAP = {
 const LOCK_KEYS = new Set(['CapsLock', 'NumLock', 'ScrollLock']);
 
 export default {
-  // Send a single device input transaction to ironrdp-wasm.
-  _sendInput(makeEvent) {
+  _sendInput(...makeEvents) {
     const session = this.session;
-    if (!session) return;
+    if (!session || !makeEvents.length) return;
     try {
       const tx = new InputTransaction();
-      tx.addEvent(makeEvent());
+      for (const makeEvent of makeEvents) tx.addEvent(makeEvent());
       session.applyInputs(tx);
     } catch (_) {
       // Suppress frequent mouse/keyboard errors.
@@ -62,20 +61,6 @@ export default {
     this._sendInput(() =>
       down ? DeviceEvent.keyPressed(scancode) : DeviceEvent.keyReleased(scancode)
     );
-  },
-
-  _sendMouseButton(button, down) {
-    this._sendInput(() =>
-      down ? DeviceEvent.mouseButtonPressed(button) : DeviceEvent.mouseButtonReleased(button)
-    );
-  },
-
-  _sendMouseMove(x, y) {
-    this._sendInput(() => DeviceEvent.mouseMove(x, y));
-  },
-
-  _sendWheel(vertical, amount) {
-    this._sendInput(() => DeviceEvent.wheelRotations(vertical, amount, 1));
   },
 
   setupInput(canvas, session) {
@@ -136,17 +121,15 @@ export default {
         session.releaseAllInputs();
       } catch (_) {}
     };
-    const sendPoint = (x, y) => {
+    const sendPoint = (x, y, ...makeEvents) => {
       if (this.session !== session) return;
-      if (!canvas.width || !canvas.height) return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const scaleX = canvas.width / rect.width;
-      const scaleY = canvas.height / rect.height;
-      this._sendMouseMove(
-        Math.min(canvas.width - 1, Math.max(0, Math.round((x - rect.left) * scaleX))),
-        Math.min(canvas.height - 1, Math.max(0, Math.round((y - rect.top) * scaleY)))
-      );
+      const rect = canvas.width && canvas.height && canvas.getBoundingClientRect();
+      if (rect && rect.width && rect.height) {
+        const remoteX = Math.min(canvas.width - 1, Math.max(0, Math.round((x - rect.left) * canvas.width / rect.width)));
+        const remoteY = Math.min(canvas.height - 1, Math.max(0, Math.round((y - rect.top) * canvas.height / rect.height)));
+        makeEvents.unshift(() => DeviceEvent.mouseMove(remoteX, remoteY));
+      }
+      this._sendInput(...makeEvents);
     };
     const flushMove = () => {
       const point = pendingPoint;
@@ -164,24 +147,23 @@ export default {
       if (this.session !== session) return;
       syncLockKeys(e);
       cancelMove();
-      sendPoint(e.clientX, e.clientY);
       pressedButtons.add(e.button);
-      this._sendMouseButton(e.button, true);
+      sendPoint(e.clientX, e.clientY, () => DeviceEvent.mouseButtonPressed(e.button));
     };
     const onMouseUp = (e) => {
       if (this.session !== session || !pressedButtons.delete(e.button)) return;
       if (e.target === canvas) e.preventDefault();
       cancelMove();
-      sendPoint(e.clientX, e.clientY);
-      this._sendMouseButton(e.button, false);
+      sendPoint(e.clientX, e.clientY, () => DeviceEvent.mouseButtonReleased(e.button));
     };
     const onWheel = (e) => {
       e.preventDefault();
       if (this.session !== session) return;
       cancelMove();
-      sendPoint(e.clientX, e.clientY);
-      if (e.deltaY !== 0) this._sendWheel(true, e.deltaY > 0 ? -1 : 1);
-      if (e.deltaX !== 0) this._sendWheel(false, e.deltaX > 0 ? -1 : 1);
+      const wheelEvents = [];
+      if (e.deltaY !== 0) wheelEvents.push(() => DeviceEvent.wheelRotations(true, e.deltaY > 0 ? -1 : 1, 1));
+      if (e.deltaX !== 0) wheelEvents.push(() => DeviceEvent.wheelRotations(false, e.deltaX > 0 ? -1 : 1, 1));
+      sendPoint(e.clientX, e.clientY, ...wheelEvents);
     };
     const onContext = (e) => e.preventDefault();
 

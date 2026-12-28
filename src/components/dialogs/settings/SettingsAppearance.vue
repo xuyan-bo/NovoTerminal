@@ -18,7 +18,7 @@
         :min="50"
         :max="200"
         :step="10"
-        :format-tooltip="formatZoom"
+        :format-tooltip="formatPercent"
         @update:model-value="$emit('update:zoom', $event)"
       />
       <span class="zoom-val">{{ zoom }}%</span>
@@ -59,7 +59,7 @@
         <span class="swatch-name">{{ $t('settings.accentDefault') }}</span>
       </button>
       <button
-        v-for="c in visibleAccents"
+        v-for="c in accentPresets"
         :key="c.hex"
         type="button"
         class="swatch-cell"
@@ -76,9 +76,9 @@
         :class="{ on: accentIsCustom }"
         @click="$emit('accent-custom-select')"
       >
-        <span class="swatch" :style="{ background: accentCustom || CUSTOM_ACCENT_DEFAULT }" @click.stop>
+        <span class="swatch" :style="{ background: customAccentSwatch }" @click.stop>
           <el-color-picker
-            :model-value="accentCustom || CUSTOM_ACCENT_DEFAULT"
+            :model-value="customAccentSwatch"
             size="small"
             :predefine="accentPredefine"
             @update:model-value="$emit('accent-custom-pick', $event)"
@@ -133,14 +133,11 @@
   <el-form-item :label="$t('settings.uiOpacity')">
     <div class="zoom-row">
       <el-slider
-        :model-value="uiOpacity"
-        :min="UI_OPACITY_MIN"
-        :max="1"
-        :step="0.01"
-        :format-tooltip="formatOpacity"
-        @input="$emit('opacity-input', $event)"
+        :model-value="transparencyPercent"
+        :format-tooltip="formatPercent"
+        @input="onTransparencyInput"
       />
-      <span class="zoom-val">{{ Math.round(uiOpacity * 100) }}%</span>
+      <span class="zoom-val">{{ formatPercent(transparencyPercent) }}</span>
     </div>
   </el-form-item>
 
@@ -231,7 +228,9 @@
 <script>
 import { api, unwrap, store, connectionErrorMessage } from '@/src/store';
 import { t } from '@/src/i18n';
-import { UI_OPACITY_MIN, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset, findBgPreset } from '@/src/lib/appearance';
+import {
+  ACCENT_PRESETS, CUSTOM_ACCENT_DEFAULT, backgroundImageSrc, buildCustomPreset, defaultAccentColor,
+} from '@/src/lib/appearance';
 import {
   UI_FONTS,
   TERMINAL_THEMES,
@@ -256,6 +255,7 @@ export default {
   components: { ElImageViewer, TerminalThemeDialog },
   props: {
     theme: { type: String, default: 'system' },
+    lightMode: { type: Boolean, default: false },
     zoom: { type: Number, default: 100 },
     font: { type: String, default: 'default' },
     fontSize: { type: String, default: 'normal' },
@@ -267,9 +267,6 @@ export default {
     bgImage: { type: String, default: '' },
     terminalTheme: { type: Object, required: true },
     visiblePresets: { type: Array, default: () => [] },
-    visibleAccents: { type: Array, default: () => [] },
-    accentPredefine: { type: Array, default: () => [] },
-    accentIsCustom: { type: Boolean, default: false },
     currentPresetId: { type: String, default: '' },
     customTheme: { type: Object, required: true },
   },
@@ -298,9 +295,6 @@ export default {
       themes: [{ id: 'dark' }, { id: 'light' }, { id: 'system' }],
       fonts: UI_FONTS,
       terminalThemes: TERMINAL_THEMES,
-      UI_OPACITY_MIN,
-      CUSTOM_ACCENT_DEFAULT,
-      bgCustomPredefine: ['#0f1419', '#151b23', '#1c2430', '#0c1a2b', '#1a1220', '#0e1f1c', '#f5f7fa', '#eef5fd', '#f1faf4', '#fdf8e9'],
       uploadingBg: false,
       bgViewerVisible: false,
       bgFileList: [],
@@ -310,18 +304,38 @@ export default {
     };
   },
   computed: {
+    transparencyPercent() {
+      return 100 - Math.round(this.uiOpacity * 100);
+    },
     /** 背景图预览地址：走 novo-bg 协议，和界面里实际使用的地址完全一致 */
     bgImageSrc() {
       return backgroundImageSrc(this.bgImage);
     },
     /** 自定义底色的完整色阶：面板/悬浮层/描边都由这一个色算出来，色块与预设一样显示深浅两半 */
     customBgSwatch() {
-      return buildCustomPreset(this.bgCustom || '#151b23');
+      return buildCustomPreset(this.bgCustom, this.lightMode);
+    },
+    bgCustomPredefine() {
+      return this.lightMode
+        ? ['#f5f7fa', '#eef5fd', '#f1faf4', '#fdf8e9']
+        : ['#0f1419', '#151b23', '#1c2430', '#0c1a2b', '#1a1220', '#0e1f1c'];
     },
     defaultAccent() {
-      return this.currentPresetId === 'custom'
-        ? this.customBgSwatch.accent
-        : findBgPreset(this.currentPresetId)?.accent;
+      return defaultAccentColor(this.lightMode);
+    },
+    accentPresets() {
+      const mode = this.lightMode ? 'light' : 'dark';
+      return ACCENT_PRESETS.filter((preset) => preset.mode === mode);
+    },
+    accentPredefine() {
+      return this.accentPresets.map((preset) => preset.hex);
+    },
+    accentIsCustom() {
+      const color = this.accentColor.toLowerCase();
+      return !!color && !this.accentPresets.some((preset) => preset.hex === color);
+    },
+    customAccentSwatch() {
+      return (this.accentIsCustom ? this.accentColor : this.accentCustom) || CUSTOM_ACCENT_DEFAULT;
     },
   },
   watch: {
@@ -338,11 +352,11 @@ export default {
     this._bgUploadId++;
   },
   methods: {
-    formatZoom(value) {
+    formatPercent(value) {
       return `${value}%`;
     },
-    formatOpacity(value) {
-      return `${Math.round(value * 100)}%`;
+    onTransparencyInput(value) {
+      this.$emit('opacity-input', (100 - value) / 100);
     },
     presetName(p) {
       void store.localeTick;

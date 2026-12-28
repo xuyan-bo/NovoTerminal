@@ -74,6 +74,7 @@
           <settings-appearance
             ref="appearance"
             :theme="form.theme"
+            :light-mode="lightMode"
             :zoom="form.zoom"
             :font="form.font"
             :font-size="form.fontSize"
@@ -85,9 +86,6 @@
             :bg-image="form.bgImage"
             :terminal-theme="form.terminalTheme"
             :visible-presets="visiblePresets"
-            :visible-accents="visibleAccents"
-            :accent-predefine="accentPredefine"
-            :accent-is-custom="accentIsCustom"
             :current-preset-id="currentPresetId"
             :custom-theme="customTheme"
             @theme-change="onTheme"
@@ -149,8 +147,6 @@ import {
   CUSTOM_ACCENT_DEFAULT,
   defaultPresetId,
   findBgPreset,
-  buildCustomPreset,
-  adaptAccentToMode,
   systemPrefersLight,
   systemThemeTick,
   applyAppearance as applyAppearanceVars,
@@ -317,20 +313,6 @@ export default {
       const mode = this.lightMode ? 'light' : 'dark';
       return BG_PRESETS.filter((p) => p.mode === mode);
     },
-    /** 主题色同样按明暗推荐：深底要亮色、浅底要深色 */
-    visibleAccents() {
-      const mode = this.lightMode ? 'light' : 'dark';
-      return ACCENT_PRESETS.filter((p) => p.mode === mode);
-    },
-    /** 取色器的预定义色板跟着当前明暗走 */
-    accentPredefine() {
-      return this.visibleAccents.map((p) => p.hex);
-    },
-    /** 选过色且不在当前推荐列表里，才算「自定义」 */
-    accentIsCustom() {
-      const cur = (this.form.accentColor || '').toLowerCase();
-      return !!cur && !this.visibleAccents.some((p) => p.hex === cur);
-    },
     /** 当前实际生效的预设：表单值缺失或明暗不匹配时回落该明暗下的默认项 */
     currentPresetId() {
       // 自定义色不走预设表：只要选了自定义就保持选中，明暗由底色的亮度决定
@@ -367,12 +349,10 @@ export default {
     persistedSettings() {
       if (this.visible && this.settingsLoaded) this.applyAppearance(this.form);
     },
-    /** 跟随系统时 OS 明暗翻转会晚一步生效：与手动切深浅一样，背景回该明暗的默认首项并同步推荐主题色。 */
+    /** 切到跟随系统时，实际明暗可能在主进程更新后才改变。 */
     systemThemeTickValue() {
       if (!this.visible || !this.settingsLoaded || this.form.theme !== 'system') return;
-      const light = systemPrefersLight();
-      this.form.bgPreset = defaultPresetId(light);
-      this.form.accentColor = adaptAccentToMode(this.form.accentColor, light);
+      this.resetThemeColors(systemPrefersLight());
       this.previewAppearance();
     },
   },
@@ -496,27 +476,21 @@ export default {
     onTheme(id) {
       const beforeLight = themeLight(this.form.theme);
       this.form.theme = id;
-      // 实际明暗真的变了才重置：背景回新明暗的默认首项，已选推荐主题色换到同槽位色值，避免被误判成自定义
       const afterLight = themeLight(id);
       if (afterLight !== beforeLight) {
-        this.form.bgPreset = defaultPresetId(afterLight);
-        this.form.accentColor = adaptAccentToMode(this.form.accentColor, afterLight);
+        this.resetThemeColors(afterLight);
       }
       this.previewAppearance();
       if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
-    onBgPreset(id) {
-      const preset = findBgPreset(id);
-      const beforeLight = themeLight(this.form.theme);
-      this.form.bgPreset = id;
-      // 预设自带明暗，选浅色预设就同时把主题切到浅色，避免文本色与背景打架
-      if (preset) this.form.theme = preset.mode;
-      const afterLight = themeLight(this.form.theme);
-      if (afterLight !== beforeLight) this.form.accentColor = adaptAccentToMode(this.form.accentColor, afterLight);
-      this.previewAppearance();
-      if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
+    resetThemeColors(light) {
+      this.form.bgPreset = defaultPresetId(light);
+      this.form.accentColor = '';
     },
-    /** 自定义背景色：选中即切到「自定义」，主题明暗跟随底色亮度 */
+    onBgPreset(id) {
+      this.form.bgPreset = id;
+      this.previewAppearance();
+    },
     onBgCustom(color) {
       const hex = String(color || '').trim();
       if (!hex) return;
@@ -528,13 +502,8 @@ export default {
       this.applyBgCustom();
     },
     applyBgCustom() {
-      const beforeLight = themeLight(this.form.theme);
-      const mode = buildCustomPreset(this.form.bgCustom).mode;
       this.form.bgPreset = 'custom';
-      this.form.theme = mode;
-      if ((mode === 'light') !== beforeLight) this.form.accentColor = adaptAccentToMode(this.form.accentColor, mode === 'light');
       this.previewAppearance();
-      if (this.$refs.form) this.$refs.form.validateField('theme', () => {});
     },
     onFontSize(id) {
       this.form.fontSize = id;

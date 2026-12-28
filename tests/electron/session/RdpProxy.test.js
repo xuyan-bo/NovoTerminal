@@ -56,6 +56,9 @@ it('RDP 代理收到完整 X.224 响应后才启动 TLS，并保留同包尾部�
   const { tcp, connect, handshake } = handshakeFixture();
   const packet = Buffer.from([3, 0, 0, 19, 14, 0xd0, 0, 0, 0, 0, 0, 2, 0, 8, 0, 2, 0, 0, 0]);
   const pending = handshake('fixture.invalid', 3389, Buffer.from('fixture'), false);
+  expect(net.createConnection).toHaveBeenCalledExactlyOnceWith(
+    { host: 'fixture.invalid', port: 3389, noDelay: true }, expect.any(Function)
+  );
   tcp.emit('data', packet.subarray(0, 11));
   expect(connect).not.toHaveBeenCalled();
   const tail = Buffer.from('tail');
