@@ -10,6 +10,7 @@ const LOG_FLUSH_MS = 40;
 const LOG_BATCH_ENTRIES = 256;
 const FILTER_YIELD_LINES = 512;
 const HEAD_PROBE_BYTES = 64;
+const LOG_PAGE_READ_GAP = 16 * 1024;
 const SENSITIVE_KEYS = new Set([
   'password',
   'pass',
@@ -316,20 +317,26 @@ class LogStore {
     return out;
   }
 
-  /** 取升序行号对应的记录：一次读出覆盖区间，不碰其余内容 */
+  /** 合并相邻的命中行，跳过两组记录之间的大段未命中内容。 */
   async _pick(e, file, idx) {
     const out = [];
     if (!e || !idx.length) return out;
-    const a = e.starts[idx[0]];
-    let buf;
-    try {
-      buf = await this._readRange(file, a, e.ends[idx[idx.length - 1]] + 1 - a);
-    } catch (_) {
-      return out;
-    }
-    for (const n of idx) {
-      const entry = readEntry(buf, e.starts[n] - a, e.ends[n] - a);
-      if (entry) out.push(entry);
+    let first = 0;
+    while (first < idx.length) {
+      let next = first + 1;
+      while (next < idx.length && e.starts[idx[next]] - e.ends[idx[next - 1]] <= LOG_PAGE_READ_GAP) next++;
+      const start = e.starts[idx[first]];
+      let buf;
+      try {
+        buf = await this._readRange(file, start, e.ends[idx[next - 1]] + 1 - start);
+      } catch (_) {
+        return out;
+      }
+      for (; first < next; first++) {
+        const line = idx[first];
+        const entry = readEntry(buf, e.starts[line] - start, e.ends[line] - start);
+        if (entry) out.push(entry);
+      }
     }
     return out;
   }

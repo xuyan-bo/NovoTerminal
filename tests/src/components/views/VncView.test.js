@@ -3,7 +3,10 @@ import { api } from '@/src/store';
 import VncView from '@/src/components/views/VncView.vue';
 
 vi.mock('@/src/store', () => ({
-  api: { vncConnect: vi.fn(), sessionAuth: vi.fn(), onVncState: vi.fn(), vncDisconnect: vi.fn(), clipboardReadText: vi.fn() },
+  api: {
+    vncConnect: vi.fn(), sessionAuth: vi.fn(), onVncState: vi.fn(), vncDisconnect: vi.fn(),
+    clipboardReadText: vi.fn(), clipboardWriteText: vi.fn(), logWrite: vi.fn(),
+  },
   store: {},
   refresh: async () => {},
   unwrap: (value) => value,
@@ -37,6 +40,26 @@ it('本机读取剪贴板失败仍按顺序转发远端粘贴按键', async () =
     ]));
   } finally {
     clean();
+  }
+});
+
+it('VNC 剪贴板写入失败时可以重试同样的文本，成功后才合并重复事件', async () => {
+  const element = Object.assign(new EventTarget(), { contains: () => true });
+  vi.stubGlobal('document', { hasFocus: () => true, activeElement: element });
+  vi.stubGlobal('window', new EventTarget());
+  api.clipboardReadText.mockResolvedValue(null);
+  api.clipboardWriteText.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  api.logWrite.mockClear();
+  const rfb = Object.assign(new EventTarget(), { _keyboard: { _allKeysUp() {} } });
+  const view = { active: true, _rfb: rfb, $refs: { screenEl: element } };
+  const cleanup = VncView.methods._setupClipboard.call(view, rfb);
+  try {
+    for (let i = 0; i < 3; i++) rfb.dispatchEvent(new CustomEvent('clipboard', { detail: { text: 'fixture' } }));
+    await new Promise(setImmediate);
+    expect(api.clipboardWriteText.mock.calls).toEqual([['fixture'], ['fixture']]);
+    expect(api.logWrite).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
   }
 });
 

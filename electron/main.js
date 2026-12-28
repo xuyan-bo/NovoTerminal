@@ -11,7 +11,7 @@ Module._resolveFilename = function (request, ...args) {
 };
 const { AssetStore } = require('@/electron/store/assetStore');
 const { clampedLogTotalMb, clampedZoom } = require('@/electron/store/settings');
-const { mainWinSize, sizedTo, SESSION_WIN, SFTP_WIN, windowChrome, windowIcon, bindWindowChrome } = require('@/electron/windows/geometry');
+const { windowBounds, SESSION_WIN, SFTP_WIN, windowChrome, windowIcon, bindWindowChrome } = require('@/electron/windows/geometry');
 const createDocking = require('@/electron/windows/docking');
 const configureNavigation = require('@/electron/windows/navigation');
 const createTrayController = require('@/electron/system/tray');
@@ -362,14 +362,11 @@ function sendToOwner(channel, payload, ownerId) {
 }
 
 function createWindow() {
-  const size = mainWinSize();
+  const size = windowBounds();
   // 窗口底色必须跟持久化主题一致：写死深色时浅色主题会先闪一块深底，再被启动画面覆盖
   const bootLight = resolveInitialTheme() === 'light';
   win = new BrowserWindow({
-    width: size.width,
-    height: size.height,
-    minWidth: 960,
-    minHeight: 600,
+    ...size,
     title: 'NovoTerminal',
     // 首帧画好之前不显示窗口：否则窗口会先拿底色（甚至上一帧）露一下，观感上就是"主页闪一下再进启动画面"
     show: false,
@@ -676,8 +673,7 @@ function registerIpc() {
     // 窗口尺寸与页面缩放
     windowChrome,
     bindWindowChrome,
-    mainWinSize,
-    sizedTo,
+    windowBounds,
     SESSION_WIN,
     SFTP_WIN,
     isDev,

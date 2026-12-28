@@ -80,6 +80,10 @@ export default {
 
   setupInput(canvas, session) {
     if (this._disposeInput) this._disposeInput();
+    const host = canvas.ownerDocument.defaultView;
+    const pressedButtons = new Set();
+    let pendingPoint = null;
+    let moveFrame = null;
     let lastLockState;
     let lockSyncFailed = false;
     const syncLockKeys = (e) => {
@@ -117,7 +121,14 @@ export default {
     };
     const onKeyDown = onKey(true);
     const onKeyUp = onKey(false);
+    const cancelMove = () => {
+      if (moveFrame !== null) host.cancelAnimationFrame(moveFrame);
+      moveFrame = null;
+      pendingPoint = null;
+    };
     const onBlur = () => {
+      cancelMove();
+      pressedButtons.clear();
       if (this.session !== session) return;
       lastLockState = undefined;
       // 失焦时不会有 keyup，锁在远端的按键要在这里放开。
@@ -125,7 +136,7 @@ export default {
         session.releaseAllInputs();
       } catch (_) {}
     };
-    const onMouseMove = (e) => {
+    const sendPoint = (x, y) => {
       if (this.session !== session) return;
       if (!canvas.width || !canvas.height) return;
       const rect = canvas.getBoundingClientRect();
@@ -133,25 +144,40 @@ export default {
       const scaleX = canvas.width / rect.width;
       const scaleY = canvas.height / rect.height;
       this._sendMouseMove(
-        Math.round((e.clientX - rect.left) * scaleX),
-        Math.round((e.clientY - rect.top) * scaleY)
+        Math.min(canvas.width - 1, Math.max(0, Math.round((x - rect.left) * scaleX))),
+        Math.min(canvas.height - 1, Math.max(0, Math.round((y - rect.top) * scaleY)))
       );
+    };
+    const flushMove = () => {
+      const point = pendingPoint;
+      cancelMove();
+      if (point) sendPoint(point.x, point.y);
+    };
+    const onMouseMove = (e) => {
+      if (this.session !== session) return;
+      pendingPoint = { x: e.clientX, y: e.clientY };
+      if (moveFrame === null) moveFrame = host.requestAnimationFrame(flushMove);
     };
     const onMouseDown = (e) => {
       e.preventDefault();
       canvas.focus();
       if (this.session !== session) return;
       syncLockKeys(e);
+      cancelMove();
+      sendPoint(e.clientX, e.clientY);
+      pressedButtons.add(e.button);
       this._sendMouseButton(e.button, true);
     };
     const onMouseUp = (e) => {
-      e.preventDefault();
-      if (this.session !== session) return;
+      if (this.session !== session || !pressedButtons.delete(e.button)) return;
+      if (e.target === canvas) e.preventDefault();
+      flushMove();
       this._sendMouseButton(e.button, false);
     };
     const onWheel = (e) => {
       e.preventDefault();
       if (this.session !== session) return;
+      flushMove();
       if (e.deltaY !== 0) this._sendWheel(true, e.deltaY > 0 ? -1 : 1);
       if (e.deltaX !== 0) this._sendWheel(false, e.deltaX > 0 ? -1 : 1);
     };
@@ -160,19 +186,22 @@ export default {
     canvas.addEventListener('keydown', onKeyDown);
     canvas.addEventListener('keyup', onKeyUp);
     canvas.addEventListener('blur', onBlur);
+    host.addEventListener('blur', onBlur);
     canvas.addEventListener('mousemove', onMouseMove);
     canvas.addEventListener('mousedown', onMouseDown);
-    canvas.addEventListener('mouseup', onMouseUp);
+    host.addEventListener('mouseup', onMouseUp, true);
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('contextmenu', onContext);
 
     this._disposeInput = () => {
+      cancelMove();
       canvas.removeEventListener('keydown', onKeyDown);
       canvas.removeEventListener('keyup', onKeyUp);
       canvas.removeEventListener('blur', onBlur);
+      host.removeEventListener('blur', onBlur);
       canvas.removeEventListener('mousemove', onMouseMove);
       canvas.removeEventListener('mousedown', onMouseDown);
-      canvas.removeEventListener('mouseup', onMouseUp);
+      host.removeEventListener('mouseup', onMouseUp, true);
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('contextmenu', onContext);
       this._disposeInput = null;

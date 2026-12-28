@@ -11,7 +11,7 @@ module.exports = function registerSessionWindowsIpc(ctx) {
   const {
     handle, logger, externalSsh, externalSshLog, liveState, sendToHost, sendGroup, sendHostTabState,
     groupSnapshot, groupOf, loadIndexWithRetry, raiseDockTargets, scheduleDockAbort,
-    restoreDockTargets, canQueryGlobalCursor, overBar, mainWinSize, sizedTo,
+    restoreDockTargets, canQueryGlobalCursor, overBar, windowBounds,
     SESSION_WIN, isDev, detachedGroups, detachedTabs, tabGroup, tabbarRects, windowChrome,
     bindWindowChrome, BrowserWindow, screen, terminalOf, monitorUi, isMainWindow, cancelPendingTerminal, disconnectTerminal,
   } = ctx;
@@ -122,12 +122,8 @@ module.exports = function registerSessionWindowsIpc(ctx) {
   }
 
   async function createGroup(tab, dropAt, dropArea) {
-    const { width, height } = sizedTo(mainWinSize(dropArea), SESSION_WIN);
     const options = {
-      width,
-      height,
-      minWidth: 520,
-      minHeight: 320,
+      ...windowBounds(dropArea, SESSION_WIN, dropAt),
       title: tab.title || tab.host || tab.id,
       autoHideMenuBar: true,
       backgroundColor: '#0a0b0d',
@@ -140,10 +136,6 @@ module.exports = function registerSessionWindowsIpc(ctx) {
         sandbox: false,
       },
     };
-    if (dropAt && dropArea) {
-      options.x = Math.max(dropArea.x, Math.min(dropAt.x - width / 2, dropArea.x + dropArea.width - width));
-      options.y = Math.max(dropArea.y, Math.min(dropAt.y - height / 2, dropArea.y + dropArea.height - height));
-    }
     const gid = 'w' + (++detachedGroupSeq);
     const group = { id: gid, window: new BrowserWindow(options), tabIds: [], ready: false, confirming: false, dead: false, reason: '', temporary: !!tab.temporary };
     detachedGroups.set(gid, group);
@@ -262,7 +254,7 @@ module.exports = function registerSessionWindowsIpc(ctx) {
       pendingDetaches.set(tab.id, pending);
       const group = dropInto
         ? detachedGroups.get(dropInto)
-        : await createGroup(tab, dropAt, dropArea);
+        : await createGroup(tab, dropAt, dropArea ?? screen.getDisplayMatching(fromWindow.getBounds()).workArea);
       if (!group || group.dead || group.reason || group.confirming || group.window.isDestroyed()) {
         if (dropInto) throw Object.assign(new Error('Unknown target group'), { code: 'SSH_OWNER' });
         return { ok: true, cancelled: true };

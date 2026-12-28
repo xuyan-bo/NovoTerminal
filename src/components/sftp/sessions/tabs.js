@@ -53,18 +53,16 @@ export default {
   tabEl(id) {
     const bar = this.$refs.tabbar;
     if (!bar) return null;
-    return Array.from(bar.querySelectorAll('.sftp-tab')).find((el) => el.dataset.tabId === id) || null;
+    return bar.querySelector(`.sftp-tab[data-tab-id="${id}"]`);
   },
   /** 交出落点：拖拽页签插到它前面的页签 id；光标在目标页签右半区即插到它后面，越过栏尾为 END。 */
   tabDropTargetAt(clientX) {
-    const others = this.sessions.filter((x) => x.id !== this.tabDragId);
-    for (let i = 0; i < others.length; i += 1) {
-      const el = this.tabEl(others[i].id);
-      if (!el) continue;
+    const bar = this.$refs.tabbar;
+    if (!bar) return 'END';
+    for (const el of bar.querySelectorAll('.sftp-tab')) {
+      if (el.dataset.tabId === this.tabDragId) continue;
       const rect = el.getBoundingClientRect();
-      if (clientX > rect.right) continue;
-      if (clientX < rect.left + rect.width / 2) return others[i].id;
-      return others[i + 1] ? others[i + 1].id : 'END';
+      if (clientX < rect.left + rect.width / 2) return el.dataset.tabId;
     }
     return 'END';
   },

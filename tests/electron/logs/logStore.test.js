@@ -119,6 +119,30 @@ it('轮转复用保留文件的行索引和筛选结果，只扫描新增日志'
   }
 });
 
+it('稀疏筛选分页跳过两组命中之间的大段日志', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-sparse-'));
+  const log = new LogStore({ dir });
+  const read = vi.spyOn(log, '_readRange');
+  const filter = { keyword: 'selected', limit: 3 };
+  try {
+    log.info('fixture', 'selected oldest');
+    for (let i = 0; i < 50; i++) log.info('fixture', 'x'.repeat(2048));
+    log.info('fixture', 'selected newer');
+    log.info('fixture', 'selected newest');
+    await log.list(filter);
+    read.mockClear();
+    expect(await log.list(filter)).toMatchObject({
+      total: 3,
+      entries: [{ message: 'selected newest' }, { message: 'selected newer' }, { message: 'selected oldest' }],
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls.reduce((bytes, [, , length]) => bytes + length, 0)).toBeLessThan(1024);
+  } finally {
+    await log.flush();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it('损坏日志行不占分页位置，截断的尾行不吞掉下次写入', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'novo-log-damaged-'));
   const log = new LogStore({ dir });

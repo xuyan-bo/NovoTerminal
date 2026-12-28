@@ -432,6 +432,7 @@ it.each([
       this.webContents = Object.assign(new EventEmitter(), { id: ++windowId, window: this, send: vi.fn() });
     }
     static fromWebContents(sender) { return sender.window; }
+    getBounds() { return { x: -1200, y: 20, width: 1100, height: 700 }; }
     isDestroyed() { return !!this.dead; }
     destroy() {
       this.dead = true;
@@ -484,7 +485,7 @@ it.each([
     groupOf, sessionHostWindow: (id) => groupOf(id)?.window,
     sshSessions: kind === 'ssh' ? manager : undefined, telnetSessions: kind === 'telnet' ? manager : undefined,
     aiAssistant: { handoffState: () => ({ pending: true }) },
-    mainWinSize: () => ({}), sizedTo: () => ({ width: 800, height: 600 }),
+    windowBounds: () => ({ width: 800, height: 600 }),
     bindWindowChrome: vi.fn(), loadIndexWithRetry: () => opening.promise, sendGroup: vi.fn(), restoreDockTargets: vi.fn(),
     sendToHost,
     canQueryGlobalCursor: () => true,

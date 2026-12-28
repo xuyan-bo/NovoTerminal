@@ -91,6 +91,7 @@
 </template>
 
 <script>
+import { toRaw } from 'vue';
 import { fileIcon } from '@/src/components/sftp/utils';
 
 const OVERSCAN = 6;
@@ -256,12 +257,17 @@ export default {
         height: bottom - top,
       };
       const offset = list.scrollTop - bounds.top;
-      this.$emit('marquee', this.side, { phase: 'move', names: this.namesInBand(top + offset, bottom + offset) });
-    },
-    namesInBand(top, bottom) {
-      const first = Math.max(0, Math.ceil(top / this.rowHeight) - 1);
-      const end = Math.floor(bottom / this.rowHeight) + 1;
-      return this.items.slice(first, end).filter((file) => !file.isParent && !file.isDrive).map((file) => file.name);
+      const items = toRaw(this.items);
+      const first = Math.max(0, Math.ceil((top + offset) / this.rowHeight) - 1);
+      const end = Math.min(items.length, Math.floor((bottom + offset) / this.rowHeight) + 1);
+      if (m.first === first && m.end === end && m.items === items) return;
+      Object.assign(m, { first, end, items });
+      const names = [];
+      for (let i = first; i < end; i++) {
+        const file = items[i];
+        if (!file.isParent && !file.isDrive) names.push(file.name);
+      }
+      this.$emit('marquee', this.side, { phase: 'move', names });
     },
     onMarqueeUp() {
       const m = this._marquee;

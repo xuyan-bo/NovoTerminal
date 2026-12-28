@@ -61,6 +61,27 @@ it('旧回放的写入回调不能提前解除新会话的输入闸门', () => {
   expect(view._replayPending).toBe(0);
 });
 
+it('终端适配失败后可用原容器尺寸重试，行列相同时不重复滚动', () => {
+  const frame = vi.fn();
+  vi.stubGlobal('requestAnimationFrame', frame);
+  const term = { cols: 80, rows: 24, buffer: { active: { viewportY: 0, baseY: 0 } } };
+  const fit = vi.fn().mockImplementationOnce(() => { throw new Error('layout unavailable'); });
+  const view = {
+    ...TerminalView.methods, term, fit: { fit }, scheduleRemoteResize: vi.fn(),
+    $refs: { termEl: { clientWidth: 720, clientHeight: 480 } },
+  };
+  try {
+    view.doFit();
+    view.doFit();
+    view.doFit();
+    expect(fit).toHaveBeenCalledTimes(2);
+    expect(frame).not.toHaveBeenCalled();
+    expect(view.scheduleRemoteResize).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('待确认的终端尺寸变化不会丢掉恢复到原尺寸的操作，晚到回包也不会覆盖尺寸缓存', async () => {
   vi.useFakeTimers();
   const first = Promise.withResolvers();

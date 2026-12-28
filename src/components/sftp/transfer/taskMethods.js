@@ -120,6 +120,7 @@ export default {
       this.scheduleRecalc(s, row);
       return;
     }
+    s.standaloneReplies.delete(p.taskId);
     // 独立文件任务：用 id→行 映射 O(1) 命中后就地更新，不再 findIndex + splice 重建 s.tasks
     // ——那会让 queueTasks computed 失效并触发整张表格重排，几百个小文件下足以占满主线程。
     let standalone = s.standaloneById.get(p.taskId);
@@ -130,6 +131,11 @@ export default {
         xferId: fromEvent ? p.taskId : p.xferId,
       });
       s.standaloneById.set(p.taskId, standalone);
+      if (!this.isTaskFinished(standalone) && standalone.sourcePath && standalone.targetPath) {
+        const key = this.standalonePathKey(standalone.direction, standalone.sourcePath, standalone.targetPath);
+        standalone.pathKey = key;
+        s.activeStandalonePaths.set(key, (s.activeStandalonePaths.get(key) || 0) + 1);
+      }
       // 批量合入 s.tasks：每个文件开始就 unshift 一行会让 queueTasks 重算 + el-table 全表重渲染，
       // 几百个小文件下这是 renderCell 热点的主要来源。先放缓冲，按帧一次性合入。
       s.pendingAdd.push(standalone);
@@ -138,6 +144,7 @@ export default {
       if (this.isTaskFinished(standalone)) return;
       this.assignRow(standalone, Object.assign({}, p, { xferId: fromEvent ? p.taskId : standalone.xferId }));
     }
+    if (this.isTaskFinished(standalone)) this.releaseStandalonePath(s, standalone);
     if (standalone.status === 'error' && !standalone._errorNoted) {
       standalone._errorNoted = true;
       this.$message.error(`${standalone.name}: ${transferErrorText(standalone)}`);
@@ -148,6 +155,17 @@ export default {
       this.refreshAfterDone(s, standalone);
       this.scheduleStandalonePrune(s, standalone);
     }
+  },
+  standalonePathKey(direction, sourcePath, targetPath) {
+    return JSON.stringify([direction, sourcePath, targetPath]);
+  },
+  releaseStandalonePath(s, row) {
+    const key = row.pathKey;
+    if (!key) return;
+    row.pathKey = null;
+    const count = s.activeStandalonePaths.get(key);
+    if (count > 1) s.activeStandalonePaths.set(key, count - 1);
+    else s.activeStandalonePaths.delete(key);
   },
   /** 新增的独立任务按帧批量合入 s.tasks：几百个文件只触发几次数组变更，而不是每行一次全表重排。 */
   scheduleStandaloneAdd(s) {
@@ -227,15 +245,15 @@ export default {
       if (want.remote && (want.remote.connId !== s.connId || want.remote.dir !== s.remotePath)) delete want.remote;
       if (want.local && (s !== this.s || want.local.dir !== this.localPath)) delete want.local;
       // 等当前请求结束再刷新，避免丢掉读取期间刚完成的文件。
-      if (want.remote && !s.remoteLoading) {
+      if (want.remote && !s.remoteLoading && !s.remoteListRequest) {
         const { dir } = want.remote;
         delete want.remote;
-        this.goRemote(s, dir);
+        this.goRemote(s, dir, null, true);
       }
-      if (want.local && !this.localLoading) {
+      if (want.local && !this.localLoading && !this._localListRequest) {
         const { dir } = want.local;
         delete want.local;
-        this.goLocal(dir);
+        this.goLocal(dir, true);
       }
       if (want.remote || want.local) {
         s.refreshTimer = setTimeout(tick, REFRESH_AFTER_DONE_MS);
@@ -311,13 +329,16 @@ export default {
   },
   /** Pause the scan loop too, so queued files do not start while the folder is paused. */
   waitForResume(state) {
-    return new Promise((resolve) => {
-      const check = () => {
-        if (!state || state.canceled || !state.paused) return resolve();
-        setTimeout(check, 200);
-      };
-      check();
-    });
+    if (state.canceled || !state.paused) return Promise.resolve();
+    state.resumeWait ||= Promise.withResolvers();
+    return state.resumeWait.promise;
+  },
+  wakeFolder(state) {
+    if (state.canceled || !state.paused) {
+      state.resumeWait?.resolve();
+      state.resumeWait = null;
+    }
+    state.submitPump?.();
   },
   /**
    * 连接没了就不会再有进度事件（进度按 connId 路由）：把这条会话未完成的行就地判成已取消，
@@ -326,17 +347,19 @@ export default {
   markTasksCanceled(s) {
     if (!s) return;
     this.flushProgress(s);
+    s.standaloneReplies.clear();
     const rows = new Set([...s.tasks, ...s.standaloneById.values()]);
     s.folderStates.forEach((state) => {
       // 先给扫描与重算发收口信号：否则排队中的 recalc 会把刚判成取消的行改回「传输中」
       state.canceled = true;
       state.paused = false;
-      state.submitPump?.();
+      this.wakeFolder(state);
       rows.add(state.root);
       this.folderFiles(state.root).forEach((c) => rows.add(c));
     });
     rows.forEach((row) => {
       if (!row || this.isTaskFinished(row)) return;
+      this.releaseStandalonePath(s, row);
       row.resumeSubmission = null;
       row.status = 'canceled';
       row.speedText = '—';
@@ -394,7 +417,7 @@ export default {
     } finally {
       if (folder) {
         folder.changingPause = false;
-        folder.submitPump?.();
+        this.wakeFolder(folder);
       }
     }
   },
@@ -460,6 +483,7 @@ export default {
         return;
       }
       s.standaloneById.delete(id);
+      this.releaseStandalonePath(s, task);
       s.pendingDone.delete(task);
       if (s.pendingAdd.length) s.pendingAdd = s.pendingAdd.filter((r) => r !== task);
       s.tasks = s.tasks.filter((x) => x.taskId !== task.taskId);

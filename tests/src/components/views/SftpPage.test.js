@@ -62,6 +62,36 @@ it('打开文件面板时只读取一次本地主目录并保留显示字段', a
   expect(view.localItems.at(-1)).toEqual(file);
 });
 
+it.each(['local', 'remote'])('主动导航可抢先执行，后台刷新晚返回时不覆盖列表 (%s)', async (side) => {
+  const stale = Promise.withResolvers();
+  const listing = { path: '/new', items: [{ name: 'current' }] };
+  if (side === 'local') {
+    Object.assign(view, { goLocal: SftpPage.methods.goLocal, localSort: { key: 'name', dir: 'asc' } });
+    api.sftpLocalList.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(listing);
+  } else {
+    api.sftpList.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(listing);
+  }
+  const background = side === 'local' ? view.goLocal('/old', true) : view.goRemote(session, '/old', null, true);
+  await (side === 'local' ? view.goLocal('/new') : view.goRemote(session, '/new'));
+  stale.resolve({ path: '/old', items: [{ name: 'stale' }] });
+  await background;
+  const panel = side === 'local' ? view : session;
+  expect(panel[side + 'Path']).toBe('/new');
+  expect(panel[side + 'Items'].at(-1).name).toBe('current');
+  expect(panel[side + 'Loading']).toBe(false);
+});
+
+it('页签拖动只查询一次节点，按可见页签的中点决定落点', () => {
+  const tabs = ['first', 'dragged', 'last'].map((tabId, i) => ({
+    dataset: { tabId }, getBoundingClientRect: vi.fn(() => ({ left: i * 100, width: 100 })),
+  }));
+  const bar = { querySelectorAll: vi.fn(() => tabs) };
+  Object.assign(view, { tabDragId: 'dragged', $refs: { tabbar: bar } });
+  expect(view.tabDropTargetAt(110)).toBe('last');
+  expect(bar.querySelectorAll).toHaveBeenCalledOnce();
+  expect(tabs[1].getBoundingClientRect).not.toHaveBeenCalled();
+});
+
 it('本地主目录尚未返回时就领取等待打开的远端会话', async () => {
   const local = Promise.withResolvers();
   const ready = Promise.withResolvers();

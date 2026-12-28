@@ -7,13 +7,13 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
-const { BrowserWindow, clipboard, dialog } = require('electron');
+const { BrowserWindow, clipboard, dialog, screen } = require('electron');
 
 module.exports = function registerSftpIpc(ctx) {
   const {
     handle, logger, store, sftpManager, editManager, sshRequestContext, resolveAuthForWindow,
     deliverSftpSession, resolveSftpInitialPath, recordRecent, liveState,
-    loadIndexWithRetry, mainWinSize, sizedTo, isDev, sftpWindow, sftpCloseGuard,
+    loadIndexWithRetry, windowBounds, isDev, sftpWindow, sftpCloseGuard,
     sftpPendingSessions, SFTP_WIN, SSH_AUTH_RETRY,
   } = ctx;
   // ---- SFTP panel window & transfers ----
@@ -52,12 +52,10 @@ module.exports = function registerSftpIpc(ctx) {
 
     sftpWindow.ready = false;
     sftpPendingSessions.length = 0;
-    const panelSize = sizedTo(mainWinSize(), SFTP_WIN);
+    const source = BrowserWindow.fromWebContents(sender);
+    const area = source && !source.isDestroyed() ? screen.getDisplayMatching(source.getBounds()).workArea : undefined;
     const panel = new BrowserWindow({
-      width: panelSize.width,
-      height: panelSize.height,
-      minWidth: 800,
-      minHeight: 520,
+      ...windowBounds(area, SFTP_WIN),
       title: 'SFTP',
       icon: path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
       backgroundColor: '#0a0b0d',

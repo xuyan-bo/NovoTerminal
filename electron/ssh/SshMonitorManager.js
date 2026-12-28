@@ -160,21 +160,22 @@ class SshMonitorManager {
     }
     runner.shell = shell;
     this.log && this.log.info('ssh', 'ssh monitor powershell channel opened', { sessionId, host: target.host });
-    const block = await shell.run(runner.collector.bootCommand, WINDOWS_BOOT_TIMEOUT_MS);
-    if (this.runners.get(sessionId) !== runner) {
-      this.dropShell(runner);
-      return null;
+    try {
+      const block = await shell.run(runner.collector.bootCommand, WINDOWS_BOOT_TIMEOUT_MS);
+      if (this.runners.get(sessionId) !== runner) return null;
+      const boot = runner.collector.parseBoot(block);
+      if (boot && boot.error === 'counters') {
+        this.log && this.log.error('ssh', 'ssh monitor raw perf counters unavailable', { sessionId, host: target.host });
+        throw monitorError('SSH_MONITOR_COUNTERS', 'perf counters unavailable, repair with: lodctr /R');
+      }
+      if (!boot) throw monitorError('SSH_MONITOR_PARSE', 'monitor boot output unparseable');
+      runner.meta = Object.assign({}, boot.meta, { ip: target.host });
+      runner.state = boot.prev;
+      return this.emitSnapshot(sessionId, runner, boot.snapshot);
+    } catch (error) {
+      if (runner.shell === shell) this.dropShell(runner);
+      throw error;
     }
-    const boot = runner.collector.parseBoot(block);
-    if (boot && boot.error === 'counters') {
-      // 不是输出坏了，是这台机器的性能计数器库本身查不到；重开通道也不会好，日志要能直接给出修复线索
-      this.log && this.log.error('ssh', 'ssh monitor raw perf counters unavailable', { sessionId, host: target.host });
-      throw monitorError('SSH_MONITOR_COUNTERS', 'perf counters unavailable, repair with: lodctr /R');
-    }
-    if (!boot) throw monitorError('SSH_MONITOR_PARSE', 'monitor boot output unparseable');
-    runner.meta = Object.assign({}, boot.meta, { ip: target.host });
-    runner.state = boot.prev;
-    return this.emitSnapshot(sessionId, runner, boot.snapshot);
   }
 
   dropShell(runner) {

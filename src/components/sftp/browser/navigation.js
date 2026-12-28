@@ -1,32 +1,38 @@
-import { toRaw } from 'vue';
+import { markRaw, toRaw } from 'vue';
 import { api, unwrap, connectionErrorMessage } from '@/src/store';
 import { t } from '@/src/i18n';
 import { PARENT_ROW, joinRemote, localPathOf, panelListingItems, parentLocal, parentRemote, sortItems } from '@/src/components/sftp/utils';
 
 export default {
-  async goLocal(p) {
+  async goLocal(p, background = false) {
     // On Windows, '/' in the local panel means "all drives", not a filesystem root.
     if (p === '/' && api.platform === 'win32') return this.loadDrives();
-    if (this._destroyed || this.localLoading) return;
-    this.localLoading = true;
+    if (this._destroyed || this.localLoading || (background && this._localListRequest)) return;
+    const request = Symbol();
+    this._localListRequest = request;
+    this.localLoading = !background;
     try {
       const r = unwrap(await api.sftpLocalList(p, true));
-      if (this._destroyed) return;
+      if (this._destroyed || this._localListRequest !== request) return;
       this.localComputer = false;
       this.localPath = r.path;
-      this.localPathInput = r.path;
+      if (!background) this.localPathInput = r.path;
       this.localHome = r.home || this.localHome || r.path;
       this.localItems = panelListingItems(r, this.localSort);
       this.localSel = [];
       this.localAnchor = '';
     } catch (e) {
-      if (!this._destroyed) this.$message.error(connectionErrorMessage(e));
+      if (!this._destroyed && this._localListRequest === request) this.$message.error(connectionErrorMessage(e));
     } finally {
-      this.localLoading = false;
+      if (this._localListRequest === request) {
+        this._localListRequest = null;
+        this.localLoading = false;
+      }
     }
   },
   async loadDrives() {
     if (this._destroyed || this.localLoading) return;
+    this._localListRequest = null;
     this.localLoading = true;
     try {
       const drives = unwrap(await api.sftpDrives()) || [];
@@ -44,34 +50,38 @@ export default {
     }
   },
   /** fallback 只用于首个目录（来自 SSH 终端的 cwd）：进不去时静默回家目录，不弹错误。 */
-  async goRemote(s, p, fallback) {
+  async goRemote(s, p, fallback, background = false) {
     const connId = s?.connId;
-    if (!s?.alive || !connId || s.remoteListConnId === connId) return;
+    if (!s?.alive || !connId) return;
+    if (s.remoteListRequest?.connId === connId && (s.remoteLoading || background)) return;
     const target = p || '/';
-    s.remoteListConnId = connId;
-    s.remoteLoading = true;
-    let failed = null;
+    const request = markRaw({ connId });
+    s.remoteListRequest = request;
+    s.remoteLoading = !background;
+    const current = () => s.alive && s.connId === connId && s.remoteListRequest === request;
     try {
       const r = unwrap(await api.sftpList(connId, target, true));
-      if (!s.alive || s.connId !== connId) return;
+      if (!current()) return;
       s.remotePath = r.path || target;
-      s.remotePathInput = s.remotePath;
+      if (!background) s.remotePathInput = s.remotePath;
       s.directoryReady = true;
       s.remoteItems = panelListingItems(r, s.remoteSort);
       s.remoteSel = [];
       s.remoteAnchor = '';
+      return true;
     } catch (e) {
-      failed = e;
+      if (!current()) return;
+      if (fallback) {
+        s.remoteLoading = false;
+        return this.goRemote(s, fallback);
+      }
+      this.$message.error(connectionErrorMessage(e));
     } finally {
-      if (s.remoteListConnId === connId) {
-        s.remoteListConnId = null;
+      if (s.remoteListRequest === request) {
+        s.remoteListRequest = null;
         s.remoteLoading = false;
       }
     }
-    if (!s.alive || s.connId !== connId) return;
-    if (!failed) return true;
-    if (fallback) return this.goRemote(s, fallback);
-    this.$message.error(connectionErrorMessage(failed));
   },
   localUp() {
     if (this.localComputer) return;

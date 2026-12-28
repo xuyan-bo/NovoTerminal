@@ -144,7 +144,7 @@ it('旧主窗口提前关闭时，其显示兜底不会提前显示新窗口', (
     destroy() { this.closed = true; this.emit('closed'); }
   }
   const context = {
-    win: null, BrowserWindow, mainWinSize: () => ({}), resolveInitialTheme: () => 'dark',
+    win: null, BrowserWindow, windowBounds: () => ({}), resolveInitialTheme: () => 'dark',
     windowIcon: null, windowChrome: {}, __dirname: path.dirname(mainPath), path, logger,
     bindWindowChrome: vi.fn(), resetAuthCache: vi.fn(), isDev: false, INDEX_HTML_PATH: 'fixture',
   };

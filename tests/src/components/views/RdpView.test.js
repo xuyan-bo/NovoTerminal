@@ -119,6 +119,7 @@ it('远端空文本会清空本机剪贴板，非文本内容保留本机状态'
 
 it('内置 RDP 首次发送数字键前同步 Num Lock，失焦后重新同步', () => {
   const canvas = new EventTarget();
+  canvas.ownerDocument = { defaultView: new EventTarget() };
   const calls = [];
   const rdp = {
     session: {
@@ -155,6 +156,47 @@ it('内置 RDP 首次发送数字键前同步 Num Lock，失焦后重新同步',
     ['key', 'Numpad3', true],
   ]);
   expect(rdp.session.releaseAllInputs).toHaveBeenCalledOnce();
+});
+
+it('RDP 每帧使用最后一个移动坐标，在外部松开鼠标时仍先发送位置再释放按键', () => {
+  const host = new EventTarget();
+  const frames = new Map();
+  let seq = 0;
+  host.requestAnimationFrame = (callback) => {
+    frames.set(++seq, callback);
+    return seq;
+  };
+  host.cancelAnimationFrame = (id) => frames.delete(id);
+  const canvas = Object.assign(new EventTarget(), {
+    ownerDocument: { defaultView: host }, width: 200, height: 100, focus: vi.fn(),
+    getBoundingClientRect: vi.fn(() => ({ left: 0, top: 0, width: 100, height: 50 })),
+  });
+  const calls = [];
+  const rdp = {
+    session: { synchronizeLockKeys: vi.fn(), releaseAllInputs: vi.fn() },
+    _sendMouseMove: (...args) => calls.push(['move', ...args]),
+    _sendMouseButton: (...args) => calls.push(['button', ...args]),
+  };
+  const mouse = (target, type, x, y) => target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), {
+    button: 0, clientX: x, clientY: y, getModifierState: () => false,
+  }));
+  RdpView.methods.setupInput.call(rdp, canvas, rdp.session);
+  mouse(canvas, 'mousedown', 1, 1);
+  mouse(canvas, 'mousemove', 5, 5);
+  mouse(canvas, 'mousemove', 18, 20);
+  expect(frames.size).toBe(1);
+  expect(canvas.getBoundingClientRect).toHaveBeenCalledOnce();
+  mouse(host, 'mouseup', 101, 52);
+  expect(calls).toEqual([['move', 2, 2], ['button', 0, true], ['move', 36, 40], ['button', 0, false]]);
+  mouse(host, 'mouseup', 101, 52);
+  mouse(canvas, 'mousemove', 20, 24);
+  mouse(canvas, 'mousemove', 22, 25);
+  frames.values().next().value();
+  expect(calls.at(-1)).toEqual(['move', 44, 50]);
+  mouse(canvas, 'mousemove', 100, 50);
+  rdp._disposeInput();
+  expect(calls).toHaveLength(5);
+  expect(frames.size).toBe(0);
 });
 
 it.each(['runtime error', 'proxy ended', 'auth error after proxy ended', 'auth error after reconnect'])('RDP 会话结束时释放资源并只重试当前会话的认证失败 (%s)', async (reason) => {

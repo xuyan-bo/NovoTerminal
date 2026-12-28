@@ -71,34 +71,31 @@ export default {
     if (w < 60 || h < 40) return;
     // Skip if container pixel size unchanged — prevents fit ↔ layout loops
     if (!force && w === this._lastW && h === this._lastH) return;
-    this._lastW = w;
-    this._lastH = h;
-
-    const prevCols = this.term.cols;
-    const prevRows = this.term.rows;
-    const buf = this.term.buffer.active;
+    const term = this.term;
+    const prevCols = term.cols;
+    const prevRows = term.rows;
+    const buf = term.buffer.active;
     const atBottom = buf.viewportY >= buf.baseY;
     this._fitting = true;
     try {
       this.fit.fit();
     } catch (_) {
-      /* ignore */
+      return;
     } finally {
       // 中途抛错也要放开，否则后面每次 doFit 都会被 _fitting 挡掉，终端永久停在小尺寸上
       this._fitting = false;
     }
+    this._lastW = w;
+    this._lastH = h;
+    if (term.cols === prevCols && term.rows === prevRows) return;
     // 窗口尺寸变化后 xterm 视口的 scrollHeight 滞后一帧，原来到底的视图会被误判成滚到了中间；下一帧钉回底部
     if (atBottom) {
       requestAnimationFrame(() => {
-        if (!this._disposed && this.term) this.term.scrollToBottom();
+        if (!this._disposed && this.term === term) term.scrollToBottom();
       });
     }
 
-    const cols = this.term.cols;
-    const rows = this.term.rows;
-    if (cols !== prevCols || rows !== prevRows) {
-      this.scheduleRemoteResize();
-    }
+    this.scheduleRemoteResize();
   },
 
   /** Only push TIOCSWINSZ to remote when cols/rows actually changed */

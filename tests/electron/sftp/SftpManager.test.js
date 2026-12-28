@@ -346,7 +346,9 @@ function sftpHandlers(clipboard, context = {}) {
   let registerSftpIpc;
   try {
     Module._load = function (name, parent, ...args) {
-      if (name === 'electron' && path.basename(parent?.filename || '') === 'sftp.js') return { clipboard, BrowserWindow: context.BrowserWindow };
+      if (name === 'electron' && path.basename(parent?.filename || '') === 'sftp.js') {
+        return { clipboard, BrowserWindow: context.BrowserWindow, screen: context.screen };
+      }
       return load.call(this, name, parent, ...args);
     };
     registerSftpIpc = require('@/electron/ipc/sftp');
@@ -360,7 +362,10 @@ function sftpHandlers(clipboard, context = {}) {
 }
 
 it('SFTP 面板首次加载失败后允许重试，最终失败时仍回收窗口', async () => {
+  const workArea = { x: -1280, y: 0, width: 1280, height: 672 };
+  const windowBounds = vi.fn(() => ({}));
   class Panel extends EventEmitter {
+    static fromWebContents() { return { isDestroyed: () => false, getBounds: () => workArea }; }
     webContents = new EventEmitter();
     isDestroyed() { return this.closed === true; }
     destroy() { this.closed = true; this.emit('closed'); }
@@ -376,11 +381,12 @@ it('SFTP 面板首次加载失败后允许重试，最终失败时仍回收窗�
     store: { findAsset: (id) => ({ asset: { id } }) },
     sftpManager: { sessionMeta: (asset) => ({ assetId: asset.id }) },
     resolveSftpInitialPath: async () => null,
-    sizedTo: () => ({}), mainWinSize: () => ({}), loadIndexWithRetry: loading,
+    windowBounds, screen: { getDisplayMatching: (bounds) => ({ workArea: bounds }) }, loadIndexWithRetry: loading,
     deliverSftpSession: deliver,
   });
   const open = handlers.get('sftp:open-window');
   await expect(open({}, { assetId: 'first' })).rejects.toThrow('retries exhausted');
+  expect(windowBounds.mock.calls[0][0]).toEqual(workArea);
   expect(sftpWindow.panel).toBeNull();
   await expect(open({}, { assetId: 'second' })).resolves.toEqual({ ok: true, reused: false });
   expect(sftpWindow.panel.isDestroyed()).toBe(false);
@@ -389,6 +395,7 @@ it('SFTP 面板首次加载失败后允许重试，最终失败时仍回收窗�
 
 it.each([false, true])('旧面板关闭后不把晚到的会话交给新面板 (%s)', async (reused) => {
   class Panel extends EventEmitter {
+    static fromWebContents() { return null; }
     constructor() {
       super();
       this.webContents = new EventEmitter();
@@ -407,7 +414,7 @@ it.each([false, true])('旧面板关闭后不把晚到的会话交给新面板 (
     store: { findAsset: (id) => ({ asset: { id } }) },
     sftpManager: { sessionMeta: (asset) => ({ assetId: asset.id }) },
     resolveSftpInitialPath: (_sender, req) => req.assetId === 'old' ? cwd.promise : Promise.resolve(null),
-    sizedTo: () => ({}), mainWinSize: () => ({}), loadIndexWithRetry: async () => {},
+    windowBounds: () => ({}), loadIndexWithRetry: async () => {},
     deliverSftpSession: deliver,
   });
   const open = handlers.get('sftp:open-window');

@@ -49,6 +49,9 @@ const OUTPUT_MAX = 8192;
 const WORKSPACE_ID = 'ai-workspace';
 const WORKSPACE_RECORD_KEY = /^ws:ais-[a-zA-Z0-9-]{1,64}$/;
 const IDLE_WORKSPACE_CACHE_SIZE = 3;
+const WORKSPACE_META = {
+  assetId: 'a-workspace', assetName: 'AI 工作台', protocol: 'workspace', host: 'workspace', port: 0,
+};
 /**
  * 会话 id 校验：普通 SSH 会话是 ssh-<uuid>，工作台伪会话是 ai-workspace（WORKSPACE_ID）。
  * 校验点必须两者都放行，否则工作台的提问/插话/历史会被当非法 id 拒掉。
@@ -164,16 +167,7 @@ class AiManager {
     }
     if (sessionId === WORKSPACE_ID) {
       const conv = this._conversation(sessionId, convKey);
-      if (!conv.meta) {
-        conv.meta = {
-          // 伪资产 id/协议必须能过 sessionStore 的目录名校验，工作台的历史才有落点
-          assetId: 'a-workspace',
-          assetName: 'AI 工作台',
-          protocol: 'workspace',
-          host: 'workspace',
-          port: 0,
-        };
-      }
+      conv.meta ||= { ...WORKSPACE_META };
       return conv;
     }
     const cached = this.conversations.get(sessionId);
@@ -200,7 +194,7 @@ class AiManager {
    * 不该让纯文件操作跟着失败；没有资产身份时才回退到当前会话的 meta。
    */
   _recordScope(req) {
-    if (req && req.sessionId === WORKSPACE_ID) return this._meta(WORKSPACE_ID).meta;
+    if (req && req.sessionId === WORKSPACE_ID) return WORKSPACE_META;
     const assetId = req && req.assetId;
     const protocol = req && req.protocol;
     if (typeof assetId === 'string' && /^a-[a-zA-Z0-9-]{1,64}$/.test(assetId)
@@ -216,15 +210,16 @@ class AiManager {
       throw aiError('AI_REQUEST', 'invalid workspace conversation');
     }
     if (this.deletedWorkspaceIds.has(key)) throw aiError('AI_SESSION_GONE', '会话记录不存在');
-    const conv = this._meta(WORKSPACE_ID, key);
-    if (conv.recordId) return conv;
+    const cached = this.conversations.get(this._convSlot(WORKSPACE_ID, key));
+    if (cached?.recordId) return cached;
     const id = key.slice(3);
-    const { assetId, protocol } = conv.meta;
+    const { assetId, protocol } = WORKSPACE_META;
     const saved = this.sessions.read(assetId, protocol, id);
     if (!saved && !create) {
-      if (missingOk) return conv;
+      if (missingOk) return cached;
       throw aiError('AI_SESSION_GONE', '会话记录不存在');
     }
+    const conv = this._meta(WORKSPACE_ID, key);
     if (saved) {
       this.openSession({ ...req, id }, saved);
       return conv;
@@ -908,8 +903,8 @@ class AiManager {
     const conv = workspaceHistory ? this._workspaceSession(req, false, !req.open)
       : this.conversations.get(this._convSlot(sessionId, req && req.convId));
     if (workspaceHistory) {
-      this.workspaceViewKey = conv.convKey;
-      conv.workspaceHistorySeq = ++this.workspaceHistorySeq;
+      this.workspaceViewKey = req.convId;
+      if (conv) conv.workspaceHistorySeq = ++this.workspaceHistorySeq;
       this._trimWorkspaceHistory();
     }
     const ov = this.overrides.get(this._convSlot(sessionId, req && req.convId)) || {};

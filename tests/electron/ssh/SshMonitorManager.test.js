@@ -57,6 +57,38 @@ it('取消正在打开的 PowerShell 通道后，迟到通道立即销毁', asyn
   expect(channel.destroy).toHaveBeenCalledOnce();
 });
 
+it('PowerShell 写入失败时关闭通道，避免在同一通道继续读帧', async () => {
+  const channel = new EventEmitter();
+  channel.write = vi.fn(() => { throw new Error('write failed'); });
+  channel.close = vi.fn();
+  channel.destroy = vi.fn();
+  const shell = new PowerShellChannel(channel, 'UTF-8');
+  await expect(shell.run('fixture', 10000)).rejects.toThrow('write failed');
+  expect(channel.destroy).toHaveBeenCalledOnce();
+  await expect(shell.run('next', 10000)).rejects.toMatchObject({ code: 'SSH_MONITOR_CHANNEL_CLOSED' });
+});
+
+it('Windows 监控重开后首帧不可解析时销毁通道，下次重新初始化', async () => {
+  const manager = new SshMonitorManager({ ssh: { execTarget: () => ({ host: 'fixture.invalid' }) } });
+  const runner = {
+    platform: 'windows', abort: new AbortController(),
+    collector: { bootCommand: 'boot', parseBoot: vi.fn().mockReturnValueOnce(null).mockReturnValueOnce({ snapshot: {} }) },
+  };
+  manager.runners.set('fixture', runner);
+  const channels = Array.from({ length: 2 }, () => ({ alive: true, run: vi.fn().mockResolvedValue('fixture'), destroy: vi.fn() }));
+  const open = vi.spyOn(PowerShellChannel, 'open').mockResolvedValueOnce(channels[0]).mockResolvedValueOnce(channels[1]);
+  try {
+    await expect(manager.pollResident('fixture', runner, {})).rejects.toMatchObject({ code: 'SSH_MONITOR_PARSE' });
+    expect(runner.shell).toBeNull();
+    expect(channels[0].destroy).toHaveBeenCalledOnce();
+    await expect(manager.pollResident('fixture', runner, {})).resolves.toMatchObject({ platform: 'windows' });
+    expect(channels[1].run).toHaveBeenCalledExactlyOnceWith('boot', 20000);
+  } finally {
+    open.mockRestore();
+    manager.destroyAll();
+  }
+});
+
 it.each(['partial-line', 'many-lines'])('PowerShell 采集超出帧大小时释放通道与缓冲 (%s)', async (mode) => {
   const channel = new EventEmitter();
   channel.write = vi.fn();

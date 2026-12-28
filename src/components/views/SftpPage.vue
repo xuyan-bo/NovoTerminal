@@ -20,7 +20,7 @@
         @marquee="onMarquee"
         @blank-click="onBlankClick"
         @sort-change="onSortChange"
-        @navigate="goLocal"
+        @navigate="goLocal($event)"
         @up="localUp"
         @home="goLocal(localHome)"
         @refresh="goLocal(localPath)"
@@ -258,6 +258,7 @@ export default {
     // Vue does not proxy data keys beginning with an underscore.
     this._dropLock = {};
     this._pasting = false;
+    this._localListRequest = null;
     this._marqueeBase = null;
     this._split = null;
     this._pollTimer = null;
@@ -294,7 +295,7 @@ export default {
         s.connId = null;
         s.opening = null;
         s.directoryReady = false;
-        s.remoteListConnId = null;
+        s.remoteListRequest = null;
         s.remoteLoading = false;
         s.status = 'error';
         s.error = connectionErrorMessage({ code: ev.code });

@@ -38,7 +38,7 @@ function createSession(meta, id, seq) {
     remoteSort: { key: 'name', dir: 'asc' },
     remoteLoading: false,
     directoryReady: false,
-    remoteListConnId: null,
+    remoteListRequest: null,
     taskPollConnId: null,
     tasks: [],
     // Tree bookkeeping is per session so a background transfer keeps updating its own rows.
@@ -51,6 +51,8 @@ function createSession(meta, id, seq) {
     progressFlush: null,
     ignoredXferIds: new Set(),
     standaloneById: new Map(),
+    activeStandalonePaths: new Map(),
+    standaloneReplies: new Set(),
     pendingTransfers: new Set(),
     pendingDone: new Set(),
     pruneTimer: null,
@@ -176,7 +178,7 @@ export default {
   releaseSession(s) {
     if (!s) return;
     s.alive = false;
-    s.remoteListConnId = null;
+    s.remoteListRequest = null;
     s.remoteLoading = false;
     if (s.recalcTimer) clearTimeout(s.recalcTimer);
     s.recalcTimer = null;
@@ -188,6 +190,8 @@ export default {
     s.pruneTimer = null;
     s.pendingDone.clear();
     s.standaloneById.clear();
+    s.activeStandalonePaths.clear();
+    s.standaloneReplies.clear();
     if (s.refreshTimer) clearTimeout(s.refreshTimer);
     s.refreshTimer = null;
     s.refreshDirs = null;

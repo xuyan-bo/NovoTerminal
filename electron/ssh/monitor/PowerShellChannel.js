@@ -87,6 +87,7 @@ class PowerShellChannel {
         clearTimeout(waiter.timer);
         if (this.pending === waiter) this.pending = null;
         reject(e);
+        this.onEnd(e);
       }
     });
   }

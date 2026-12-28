@@ -311,15 +311,17 @@ export default {
         document.hasFocus() && screenEl.contains(document.activeElement);
 
       const syncLocal = (force = false) => {
-        if (pendingRead) return force ? pendingRead.then(() => syncLocal(true)) : pendingRead;
+        const atFocus = focusRevision;
+        const current = () => canSync() && atFocus === focusRevision;
+        if (pendingRead) return force ? pendingRead.then(() => current() && syncLocal(true)) : pendingRead;
         pendingRead = (async () => {
-          while (canSync()) {
+          while (current()) {
             const readRevision = revision;
             await pendingWrite;
-            if (!canSync()) return false;
+            if (!current()) return false;
             if (revision !== readRevision) continue;
             const text = await api.clipboardReadText();
-            if (!canSync() || typeof text !== 'string') return false;
+            if (!current() || typeof text !== 'string') return false;
             if (revision !== readRevision) continue;
             const normalized = normalize(text);
             // noVNC can clear its offered text on receipt of a remote clipboard, even an echo.
@@ -343,23 +345,24 @@ export default {
         const text = e.detail && e.detail.text;
         if (!canSync() || typeof text !== 'string') return;
         revision++;
+        const atFocus = focusRevision;
         const normalized = normalize(text);
-        if (normalized === lastText) return;
-        lastText = normalized;
         pendingWrite = pendingWrite.then(async () => {
-          if (!canSync()) return;
-          if (!await api.clipboardWriteText(text)) {
-            console.warn('[VNC] Clipboard write failed');
-          }
+          if (!canSync() || atFocus !== focusRevision || normalized === lastText) return;
+          if (!unwrap(await api.clipboardWriteText(text))) throw new Error('Clipboard write rejected');
+          if (canSync() && atFocus === focusRevision) lastText = normalized;
         }).catch(() => {
-          console.warn('[VNC] Clipboard write failed');
+          api.logWrite?.({
+            level: 'warn', source: 'vnc', message: 'vnc clipboard write failed',
+            meta: { sessionId: this.liveSessionId },
+          })?.catch(() => {});
         });
       };
 
       const flushKeys = async () => {
         while (!disposed && keyQueue.length) {
           const { args, paste, keyFocus } = keyQueue.shift();
-          if (paste) await syncLocal(true);
+          if (paste && keyFocus === focusRevision) await syncLocal(true);
           if (!disposed && (!args[2] || (keyFocus === focusRevision && canSync()))) {
             forwardKey(...args);
           }

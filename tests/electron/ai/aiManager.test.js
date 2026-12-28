@@ -201,6 +201,17 @@ it('打开工作台长会话只读一次记录，模型切换只回传上下文�
   expect(sessions.read).toHaveBeenCalledOnce();
 });
 
+it('打开未保存草稿或失效历史不会占用工作台缓存', () => {
+  const sessions = { read: vi.fn(() => null) };
+  const manager = new AiManager({ store: { getSettings: () => ({}) }, sessions, ssh: { execTarget: () => null } });
+  for (let i = 0; i < 20; i++) {
+    const request = { sessionId: 'ai-workspace', convId: 'ws:ais-missing-' + i };
+    expect(manager.history({ ...request, open: false }).record).toEqual([]);
+    expect(() => manager.history({ ...request, open: true })).toThrow(expect.objectContaining({ code: 'AI_SESSION_GONE' }));
+  }
+  expect(manager.conversations.size).toBe(0);
+});
+
 it('反复打开长历史只缓存最近的空闲会话，重开恢复草稿、模型和完整分支', () => {
   const createRecord = (id) => ({
     id, title: id, draft: 'unfinished ' + id, permission: 'ask', permissionRules: [],

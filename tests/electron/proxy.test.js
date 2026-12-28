@@ -151,6 +151,30 @@ it('Electron 可写请求先结束时仍等待响应，收到响应后继续支�
   }
 });
 
+it('手动代理请求初始化失败时中止已创建的请求并保留原始错误', async () => {
+  const electronVersion = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+  const processType = Object.getOwnPropertyDescriptor(process, 'type');
+  const error = new Error('network unavailable');
+  const request = Object.assign(new EventEmitter(), {
+    setHeader: vi.fn(),
+    end: vi.fn(() => { throw error; }),
+    abort: vi.fn(() => { request.emit('close'); }),
+  });
+  net.request = vi.fn(() => request);
+  session.defaultSession = {};
+  try {
+    Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'fixture' });
+    Object.defineProperty(process, 'type', { configurable: true, value: 'browser' });
+    await expect(proxy.appFetch('https://fixture.invalid/start', { redirect: 'manual' })).rejects.toBe(error);
+    expect(request.abort).toHaveBeenCalledOnce();
+  } finally {
+    if (electronVersion) Object.defineProperty(process.versions, 'electron', electronVersion);
+    else delete process.versions.electron;
+    if (processType) Object.defineProperty(process, 'type', processType);
+    else delete process.type;
+  }
+});
+
 it('共享探针分区等待上一轮关闭连接后才切换代理', async () => {
   const closing = Promise.withResolvers();
   const setProxy = vi.fn().mockResolvedValue(undefined);

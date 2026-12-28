@@ -115,9 +115,9 @@ export default {
     const active = () => !state.canceled && s.alive && !row.dropped && s.connId === connId;
     const deferPaused = () => {
       if (row.status !== 'paused') return false;
-      row.resumeSubmission = () => {
-        if (active()) return this.submitFolderFile(s, root, state, row, direction);
-      };
+      row.resumeSubmission = () => this.submitFolderBatch(s, root, [
+        { row, run: () => this.submitFolderFile(s, root, state, row, direction) },
+      ]);
       return true;
     };
     if (!active() || deferPaused()) return;
@@ -393,13 +393,12 @@ export default {
     const upload = direction === 'upload';
     const sourcePath = upload ? localPath : remotePath;
     const targetPath = upload ? remotePath : localPath;
-    const key = JSON.stringify([connId, direction, localPath, remotePath]);
-    if (s.pendingTransfers.has(key) || this.rowByKeyHit(s, sourcePath, targetPath)) return;
-    for (const row of s.standaloneById.values()) {
-      if (row.direction === direction && row.sourcePath === sourcePath && row.targetPath === targetPath
-        && !this.isTaskFinished(row)) return;
-    }
+    const pathKey = this.standalonePathKey(direction, sourcePath, targetPath);
+    const key = JSON.stringify([connId, pathKey]);
+    if (s.pendingTransfers.has(key) || s.activeStandalonePaths.has(pathKey)
+      || this.rowByKeyHit(s, sourcePath, targetPath)) return;
     s.pendingTransfers.add(key);
+    let taskId;
     try {
       const policy = this.sftpOverwritePolicy(s);
       const local = (upload || policy !== 'replace') && api.sftpLocalExists
@@ -426,14 +425,17 @@ export default {
       }
       if (!s.alive || s.connId !== connId) return;
 
-      const request = { connId, localPath, remotePath, overwrite };
+      taskId = 't-ui-' + crypto.randomUUID();
+      s.standaloneReplies.add(taskId);
+      const request = { connId, taskId, localPath, remotePath, overwrite };
       const r = unwrap(await (upload ? api.sftpUpload(request) : api.sftpDownload(request)));
-      if (!s.alive || s.connId !== connId || !r?.taskId || s.standaloneById.has(r.taskId)) return;
+      if (!s.alive || s.connId !== connId || !r?.taskId || !s.standaloneReplies.delete(taskId)) return;
       this.mergeTask(s, {
         taskId: r.taskId, name, direction, sourcePath, targetPath,
         size: 0, sizeText: '—', status: r.status || 'queued',
       });
     } finally {
+      if (taskId) s.standaloneReplies.delete(taskId);
       s.pendingTransfers.delete(key);
     }
   },

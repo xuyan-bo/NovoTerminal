@@ -137,9 +137,12 @@ async function chromiumManualFetch(net, session, input, init) {
       if (incoming && !incoming.destroyed) incoming.destroy(error);
       reject(error);
     };
+    const stopRequest = () => {
+      try { request.abort(); } catch (_) {}
+    };
     const abort = () => {
-      request.abort();
       fail(source.signal.reason);
+      stopRequest();
     };
     source.signal.addEventListener('abort', abort, { once: true });
     request.once('finish', () => { uploadFinished = true; });
@@ -154,7 +157,7 @@ async function chromiumManualFetch(net, session, input, init) {
     request.once('redirect', (status, _method, target) => {
       cleanup();
       resolve(new Response(null, { status, headers: { location: target } }));
-      request.abort();
+      stopRequest();
     });
     request.once('response', (response) => {
       incoming = response;
@@ -176,6 +179,7 @@ async function chromiumManualFetch(net, session, input, init) {
       request.end(payload);
     } catch (error) {
       fail(error);
+      stopRequest();
     }
   });
 }

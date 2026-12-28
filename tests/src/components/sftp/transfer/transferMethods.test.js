@@ -51,6 +51,7 @@ beforeEach(() => {
     connId: 'fixture', alive: true, tasks: [], pendingAdd: [], pendingTransfers: new Set(), progressBuffer: new Map(),
     folderStates: new Map(), recalcPending: new Set(),
     rowByKey: new Map(), rowByXferId: new Map(), standaloneById: new Map(),
+    activeStandalonePaths: new Map(), standaloneReplies: new Set(), pendingDone: new Set(),
   };
   view = { ...taskMethods, ...transferMethods, ...dragDropMethods, $message: { error: vi.fn(), warning: vi.fn() } };
 });
@@ -172,6 +173,42 @@ it('暂停尚未提交的子任务不占用提交槽，恢复时只提交该文�
   expect(api.sftpUpload).toHaveBeenLastCalledWith(expect.objectContaining({ remotePath: first.targetPath }));
 });
 
+it('恢复的子任务等待文件夹的在途队列腾出容量', async () => {
+  const root = { taskId: 'folder', isFolder: true, children: [] };
+  view.registerFolderRoot(session, root);
+  view.sessionOf = () => session;
+  view.recalcTree = vi.fn();
+  view.allowFolderTarget = async () => false;
+  api.sftpUpload.mockResolvedValue({});
+  const state = view.folderState(session, root.taskId);
+  const rows = Array.from({ length: 65 }, (_, i) => ({
+    taskId: String(i), rootId: root.taskId, status: i === 0 ? 'paused' : 'queued',
+    sourcePath: '/src/' + i, targetPath: '/dst/' + i,
+  }));
+  await view.submitFolderBatch(session, root, rows.map((row) => ({
+    row, run: () => view.submitFolderFile(session, root, state, row, 'upload'),
+  })));
+  const resuming = view.togglePause(rows[0]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(api.sftpUpload).toHaveBeenCalledTimes(64);
+  view.mergeTask(session, { taskId: rows[1].xferId, status: 'done' });
+  await resuming;
+  expect(api.sftpUpload).toHaveBeenCalledTimes(65);
+  expect(api.sftpUpload).toHaveBeenLastCalledWith(expect.objectContaining({ remotePath: rows[0].targetPath }));
+});
+
+it('取消暂停中的扫描会立即唤醒等待者，无需轮询定时器', async () => {
+  const root = { taskId: 'folder', isFolder: true, children: [] };
+  view.registerFolderRoot(session, root);
+  const state = view.folderState(session, root.taskId);
+  state.paused = true;
+  const scanning = view.scanFolder(session, root, 'upload');
+  expect(vi.getTimerCount()).toBe(0);
+  view.forgetFolderTree(session, root.taskId);
+  await scanning;
+  expect(api.sftpLocalList).not.toHaveBeenCalled();
+});
+
 it('断线会取消已入队和仍在批量缓冲区中的任务', async () => {
   view.mergeTask(session, { taskId: 'pending-row', status: 'running' });
   view.queueProgress(session, { taskId: 'pending-progress', status: 'queued' });
@@ -235,7 +272,7 @@ it.each(['navigate', 'switch', 'stay'])('下载完成后只刷新原会话仍在
   if (action === 'navigate') view.localPath = 'C:\\new';
   if (action === 'switch') view.s = { id: 'other-session' };
   await vi.advanceTimersByTimeAsync(600);
-  if (action === 'stay') expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\old');
+  if (action === 'stay') expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\old', true);
   else expect(view.goLocal).not.toHaveBeenCalled();
 });
 
@@ -253,8 +290,8 @@ it.each(['local', 'remote'])('目录读取期间完成传输时，在读取结�
   view.localLoading = false;
   session.remoteLoading = false;
   await vi.advanceTimersByTimeAsync(600);
-  if (side === 'local') expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\work');
-  else expect(view.goRemote).toHaveBeenCalledExactlyOnceWith(session, '/work');
+  if (side === 'local') expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\work', true);
+  else expect(view.goRemote).toHaveBeenCalledExactlyOnceWith(session, '/work', null, true);
   expect(session.refreshTimer).toBeNull();
 });
 
@@ -276,7 +313,8 @@ it.each([
   const lookup = Promise.withResolvers();
   api.sftpLocalExists.mockReturnValue(lookup.promise);
   api.sftpStat.mockResolvedValue({ exists: false });
-  api[submit].mockResolvedValue({ taskId: 'file-task', status: 'queued' });
+  api[submit].mockImplementation(async ({ taskId }) => ({ taskId, status: 'queued' }));
+  const scan = vi.spyOn(session.standaloneById, 'values');
 
   const first = view[start](session, from, to);
   await view[start](session, from, to);
@@ -285,6 +323,7 @@ it.each([
   expect(session.tasks).toHaveLength(0);
   await view[start](session, from, to);
   expect(api[submit]).toHaveBeenCalledOnce();
+  expect(scan).not.toHaveBeenCalled();
   await vi.runAllTimersAsync();
   expect(session.tasks).toHaveLength(1);
 });
@@ -297,12 +336,38 @@ it('入表前失败的任务保留在队列中，晚到的提交回包不会覆�
   await Promise.resolve();
   expect(api.sftpDownload).toHaveBeenCalledOnce();
 
-  view.mergeTask(session, { taskId: 'failed', name: 'remote.txt', status: 'error', error: 'permission denied' });
-  reply.resolve({ taskId: 'failed', status: 'running' });
+  const [{ taskId }] = api.sftpDownload.mock.calls[0];
+  view.mergeTask(session, { taskId, name: 'remote.txt', status: 'error', error: 'permission denied' });
+  reply.resolve({ taskId, status: 'running' });
   await submitting;
   await vi.runAllTimersAsync();
-  expect(session.tasks).toEqual([expect.objectContaining({ taskId: 'failed', status: 'error', error: 'permission denied' })]);
+  expect(session.tasks).toEqual([expect.objectContaining({ taskId, status: 'error', error: 'permission denied' })]);
   expect(view.$message.error).toHaveBeenCalledOnce();
+});
+
+it('完成且已移除的任务不被迟到的提交回包复活，相同路径可以重新传输', async () => {
+  const reply = Promise.withResolvers();
+  api.sftpLocalExists.mockResolvedValue({ exists: false });
+  api.sftpDownload.mockReturnValueOnce(reply.promise)
+    .mockImplementation(async ({ taskId }) => ({ taskId, status: 'queued' }));
+  view.notifyTaskDone = vi.fn();
+  view.refreshAfterDone = vi.fn();
+  const submitting = view.startDownload(session, '/file', 'D:/file');
+  await Promise.resolve();
+  const [{ taskId }] = api.sftpDownload.mock.calls[0];
+  const paths = { direction: 'download', sourcePath: '/file', targetPath: 'D:/file' };
+  view.mergeTask(session, { taskId, ...paths, status: 'running' });
+  expect(session.activeStandalonePaths.size).toBe(1);
+  view.mergeTask(session, { taskId, ...paths, status: 'done' });
+  await vi.advanceTimersByTimeAsync(350);
+  expect(session.standaloneById.has(taskId)).toBe(false);
+  reply.resolve({ taskId, status: 'running' });
+  await submitting;
+  expect(session.standaloneById.has(taskId)).toBe(false);
+  expect(session.activeStandalonePaths.size).toBe(0);
+  await view.startDownload(session, '/file', 'D:/file');
+  expect(api.sftpDownload).toHaveBeenCalledTimes(2);
+  expect(session.activeStandalonePaths.size).toBe(1);
 });
 
 it.each(['folder', 'file'])('提交回包未到时仍可取消文件夹传输 (%s)', async (selection) => {
@@ -391,7 +456,7 @@ it('文件夹在覆盖询问期间暂停，恢复后才提交文件', async () =
   await vi.advanceTimersByTimeAsync(300);
   expect(api.sftpDownload).not.toHaveBeenCalled();
   state.paused = false;
-  await vi.advanceTimersByTimeAsync(300);
+  view.wakeFolder(state);
   await submitting;
   expect(api.sftpDownload).toHaveBeenCalledOnce();
 });
@@ -483,7 +548,7 @@ it('上传和下载文件夹暂停后等待恢复才创建子目录', async () =
     expect(api[mkdir]).not.toHaveBeenCalled();
     expect(api[list]).toHaveBeenCalledOnce();
     state.paused = false;
-    await vi.advanceTimersByTimeAsync(300);
+    view.wakeFolder(state);
     await scanning;
     expect(api[mkdir]).toHaveBeenCalledOnce();
     expect(api[list]).toHaveBeenCalledTimes(2);

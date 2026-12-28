@@ -25,7 +25,7 @@ export default {
     const state = s.folderStates.get(rootId);
     if (!state) return;
     state.canceled = true;
-    state.submitPump?.();
+    this.wakeFolder(state);
     state.pendingXfers?.clear();
     s.recalcPending.delete(state.root);
     state.dirs.clear();
