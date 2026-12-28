@@ -312,7 +312,7 @@ export default {
               name: label,
               type: 'line',
               data: hist.map((v) => +v.toFixed(1)),
-              symbol: 'none',
+              symbol: hist.length === 1 ? 'circle' : 'none',
               itemStyle: { color },
               lineStyle: { color, width: 1.4 },
               areaStyle: { color, opacity: 0.14 },

@@ -110,3 +110,11 @@ it('本机图表只在容器尺寸变化时调整画布大小', () => {
   expect(view.ensureChart('cpuDonut', el)).toBe(chart);
   expect(chart.resize).toHaveBeenCalledExactlyOnceWith({ width: 210, height: 120 });
 });
+
+it('本机资源趋势在第二个样本到来前显示首个采样点', () => {
+  const chart = { setOption: vi.fn() };
+  const view = { ...widget(), ensureChart: () => chart };
+  view.renderTrend('cpuTrend', {}, [25], '#abc', 'CPU', {});
+  view.renderTrend('cpuTrend', {}, [25, 50], '#abc', 'CPU', {});
+  expect(chart.setOption.mock.calls.map(([option]) => option.series[0].symbol)).toEqual(['circle', 'none']);
+});

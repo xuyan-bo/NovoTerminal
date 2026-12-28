@@ -386,7 +386,7 @@ export default {
         },
         xAxis: catAxis,
         yAxis: Object.assign(axis('{value}%'), { max }),
-        series: [{ name: 'CPU', type: 'line', data, symbol: 'none', itemStyle: { color }, lineStyle: { color, width: 1.4 }, areaStyle: { color, opacity: 0.12 } }],
+        series: [{ name: 'CPU', type: 'line', data, symbol: data.length === 1 ? 'circle' : 'none', itemStyle: { color }, lineStyle: { color, width: 1.4 }, areaStyle: { color, opacity: 0.12 } }],
       });
 
       const cpuChart = this.ensureChart('cpuSpark', this.$refs.cpuSpark);
@@ -441,6 +441,7 @@ export default {
 
       const netChart = this.ensureChart('netChart', this.$refs.netChart);
       if (netChart) {
+        const symbol = this._hist.rx.length === 1 ? 'circle' : 'none';
         netChart.setOption({
           animation: false,
           grid: { left: 38, right: 6, top: 8, bottom: 18 },
@@ -458,8 +459,8 @@ export default {
           xAxis: Object.assign({}, catAxis, { data: this._hist.rx.map((_, i) => i) }),
           yAxis: axis((v) => (v >= 1024 ? (v / 1024).toFixed(0) + 'M' : v + 'K')),
           series: [
-            { name: this.$t('monitor.download'), type: 'line', data: this._hist.rx.map((v) => +v.toFixed(1)), symbol: 'none', itemStyle: { color: c.accent }, lineStyle: { color: c.accent, width: 1.4 }, areaStyle: { color: c.accent, opacity: 0.14 } },
-            { name: this.$t('monitor.upload'), type: 'line', data: this._hist.tx.map((v) => +v.toFixed(1)), symbol: 'none', itemStyle: { color: c.success }, lineStyle: { color: c.success, width: 1.4 }, areaStyle: { color: c.success, opacity: 0.1 } },
+            { name: this.$t('monitor.download'), type: 'line', data: this._hist.rx.map((v) => +v.toFixed(1)), symbol, itemStyle: { color: c.accent }, lineStyle: { color: c.accent, width: 1.4 }, areaStyle: { color: c.accent, opacity: 0.14 } },
+            { name: this.$t('monitor.upload'), type: 'line', data: this._hist.tx.map((v) => +v.toFixed(1)), symbol, itemStyle: { color: c.success }, lineStyle: { color: c.success, width: 1.4 }, areaStyle: { color: c.success, opacity: 0.1 } },
           ],
         });
       }

@@ -4,9 +4,9 @@
     <template v-else>
       <div :ref="setViewport" class="mon-viewport">
         <div class="mon-track" :style="trackStyle">
-          <div v-for="(page, pi) in pages" :key="pi" class="mon-page" :style="pageStyle">
+          <div v-for="(pageIds, pi) in pages" :key="pi" class="mon-page" :style="pageStyle">
             <HomeMonitorCard
-              v-for="id in page" :key="id"
+              v-for="id in pageIds" :key="id"
               :state="stateOf(id)" :snapshot="snapshots[id]" :history="hist[id]"
               :chart-visible="visible && pi === page"
               :theme-tick="themeTick" @retry="retry(id)"

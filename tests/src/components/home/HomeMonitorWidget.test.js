@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { createSSRApp, h } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 import { api, dashboard, monitoredAssets } from '@/src/store';
 import HomeMonitorCard from '@/src/components/home/HomeMonitorCard.vue';
 import HomeMonitorWidget from '@/src/components/home/HomeMonitorWidget.vue';
@@ -51,6 +53,29 @@ it('releases a chart when a failed host loses its canvas and on unmount', () => 
   expect(chart.dispose).toHaveBeenCalledOnce();
 });
 
+it.each([
+  [true, 0, ['a']],
+  [true, 1, ['b']],
+  [false, 1, []],
+])('首页可见性为 %s、当前页为 %s 时只启用对应图表', async (visible, page, expected) => {
+  const app = createSSRApp({
+    ...HomeMonitorWidget,
+    data: () => ({ ...HomeMonitorWidget.data(), page }),
+    computed: { ...HomeMonitorWidget.computed, assets: () => [{ id: 'a' }, { id: 'b' }] },
+    components: {
+      HomeMonitorCard: {
+        props: ['chartVisible', 'state'],
+        render() {
+          return h('div', { 'data-chart': this.chartVisible ? this.state.name : undefined });
+        },
+      },
+    },
+  }, { visible });
+  for (const name of ['el-icon', 'ArrowLeft', 'ArrowRight']) app.component(name, { render: () => null });
+  const html = await renderToString(app);
+  expect(Array.from(html.matchAll(/data-chart="([^"]+)"/g), ([, id]) => id)).toEqual(expected);
+});
+
 it('监控图表只在当前轮播页更新，回到该页使用最新历史数据', () => {
   const chart = { setOption: vi.fn(), resize: vi.fn() };
   const el = { clientWidth: 200, clientHeight: 85 };
@@ -69,6 +94,21 @@ it('监控图表只在当前轮播页更新，回到该页使用最新历史数�
   el.clientWidth = 250;
   card.renderNetChart();
   expect(chart.resize).toHaveBeenCalledOnce();
+});
+
+it('资产监控首个样本显示采样点，后续样本连成折线', () => {
+  const chart = { setOption: vi.fn() };
+  const card = {
+    ...HomeMonitorCard.methods, _chart: chart, _chartWidth: 200, _chartHeight: 60,
+    $refs: { chart: { clientWidth: 200, clientHeight: 60 } }, history: { rx: [4], tx: [9] },
+    chartVisible: true, palette: () => ({}),
+  };
+  card.renderNetChart();
+  card.history.rx.push(5);
+  card.history.tx.push(8);
+  card.renderNetChart();
+  expect(chart.setOption.mock.calls.map(([option]) => option.series.map(({ symbol }) => symbol)))
+    .toEqual([['circle', 'circle'], ['none', 'none']]);
 });
 
 it('keeps metric thresholds and handles missing monitor samples', () => {
