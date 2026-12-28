@@ -171,13 +171,15 @@ export default {
     const onMouseUp = (e) => {
       if (this.session !== session || !pressedButtons.delete(e.button)) return;
       if (e.target === canvas) e.preventDefault();
-      flushMove();
+      cancelMove();
+      sendPoint(e.clientX, e.clientY);
       this._sendMouseButton(e.button, false);
     };
     const onWheel = (e) => {
       e.preventDefault();
       if (this.session !== session) return;
-      flushMove();
+      cancelMove();
+      sendPoint(e.clientX, e.clientY);
       if (e.deltaY !== 0) this._sendWheel(true, e.deltaY > 0 ? -1 : 1);
       if (e.deltaX !== 0) this._sendWheel(false, e.deltaX > 0 ? -1 : 1);
     };

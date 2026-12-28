@@ -20,8 +20,8 @@ export default {
     if (side === 'remote') this.refreshClipFiles();
   },
   /** 菜单 fixed 跟随光标，量出尺寸后收进视口，避免靠近右/下边缘时溢出点不到；两处右键入口共用。 */
-  openCtxAt(e, side, item, items) {
-    this.ctx = { visible: true, x: e.clientX, y: e.clientY, side, item, items };
+  openCtxAt(e, side, item, items, targets = []) {
+    this.ctx = { visible: true, x: e.clientX, y: e.clientY, side, item, items, targets };
     this.$nextTick(() => {
       const el = this.$el && this.$el.querySelector('.sftp-ctx');
       if (!el) return;
@@ -34,16 +34,26 @@ export default {
   },
   /** The OS clipboard can change at any moment, so the paste item is re-checked on open and on focus. */
   async refreshClipFiles() {
+    const request = Symbol();
+    this._clipFilesRequest = request;
     let has = false;
+    let failure;
     if (api.sftpClipboardFiles) {
       try {
         const files = unwrap(await api.sftpClipboardFiles());
         has = !!(files && files.length);
-      } catch (_) {
-        has = false;
+      } catch (error) {
+        failure = error;
       }
     }
-    if (this._destroyed) return;
+    if (this._destroyed || this._clipFilesRequest !== request) return;
+    if (failure && !this._clipFilesFailed) {
+      api.logWrite?.({
+        level: 'warn', source: 'sftp', message: 'clipboard file list unavailable',
+        meta: { code: failure.code || 'ERROR' },
+      })?.catch(() => {});
+    }
+    this._clipFilesFailed = Boolean(failure);
     this.clipHasFiles = has;
     const item = (this.ctx.items || []).find((x) => x.act === 'paste');
     if (item && this.ctx.visible) item.disabled = !has;
@@ -72,7 +82,7 @@ export default {
       if (side === 'remote') items.push({ act: 'chmod', label: t('sftp.chmod'), icon: 'Setting' });
     }
     items.push({ act: 'delete', label: t('sftp.delete'), icon: 'Delete', danger: true });
-    this.openCtxAt(e, side, f, items);
+    this.openCtxAt(e, side, f, items, targets.length ? targets : [f]);
   },
   /** 远端侧（以及本机→远端的上传）要先有连接；本机侧操作不该依赖有没有页签。 */
   needRemote(requireDirectory = true) {
@@ -88,13 +98,11 @@ export default {
     return s;
   },
   async runCtx(it) {
-    const { side, item } = this.ctx;
+    const { side, item, targets: list } = this.ctx;
     this.closeCtx();
     const needsRemote = side === 'remote' || it.act.indexOf('upload') === 0 || it.act === 'paste';
     const s = needsRemote ? this.needRemote(it.act !== 'refresh') : this.s;
     if (needsRemote && !s) return;
-    const targets = this.selItems(side);
-    const list = targets.length ? targets : item ? [item] : [];
     const localPath = this.localPath;
     const remotePath = s?.remotePath;
     const connId = s?.connId;

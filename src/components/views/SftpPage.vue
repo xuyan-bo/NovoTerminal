@@ -206,7 +206,7 @@ export default {
       dropHi: '',
       dragPayload: null,
       clipHasFiles: false,
-      ctx: { visible: false, x: 0, y: 0, items: [], side: '', item: null },
+      ctx: { visible: false, x: 0, y: 0, items: [], side: '', item: null, targets: [] },
       leftPct: 50,
       topPct: 58,
       tabDragId: '',
@@ -258,6 +258,8 @@ export default {
     // Vue does not proxy data keys beginning with an underscore.
     this._dropLock = {};
     this._pasting = false;
+    this._clipFilesRequest = null;
+    this._clipFilesFailed = false;
     this._localListRequest = null;
     this._marqueeBase = null;
     this._split = null;
@@ -292,6 +294,7 @@ export default {
         if (!ev || ev.type !== 'disconnected') return;
         const s = this.sessions.find((x) => x.connId === ev.connId);
         if (!s || !s.alive) return;
+        if (s === this.s && this.ctx.side === 'remote') this.closeCtx();
         s.connId = null;
         s.opening = null;
         s.directoryReady = false;
@@ -432,6 +435,7 @@ export default {
     },
     closeCtx() {
       this.ctx.visible = false;
+      this.ctx.targets = [];
     },
   },
 };

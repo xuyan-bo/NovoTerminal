@@ -7,7 +7,7 @@ vi.mock('@/src/store', () => ({
     platform: 'win32',
     sftpLocalUnlink: vi.fn(), sftpUnlink: vi.fn(), sftpPickLocalDir: vi.fn(),
     sftpList: vi.fn(), sftpOpen: vi.fn(), sftpClose: vi.fn(), sftpLocalList: vi.fn(), sftpChmod: vi.fn(), sftpDrives: vi.fn(),
-    sftpSessionsReady: vi.fn(),
+    sftpSessionsReady: vi.fn(), sftpClipboardFiles: vi.fn(),
   },
   unwrap: (value) => value,
   connectionErrorMessage: (error) => error.message,
@@ -24,7 +24,7 @@ beforeEach(() => {
   session = { alive: true, connId: 'old-connection', remotePath: '/old', remoteSort: { key: 'name', dir: 'asc' } };
   view = {
     ...SftpPage.methods,
-    ctx: { side: 'local', item: selected[0] },
+    ctx: { side: 'local', item: selected[0], targets: selected },
     localPath: 'D:\\old',
     closeCtx: vi.fn(), needRemote: () => session, selItems: () => selected,
     $confirm: async () => {}, $message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
@@ -79,6 +79,49 @@ it.each(['local', 'remote'])('主动导航可抢先执行，后台刷新晚返�
   expect(panel[side + 'Path']).toBe('/new');
   expect(panel[side + 'Items'].at(-1).name).toBe('current');
   expect(panel[side + 'Loading']).toBe(false);
+});
+
+it.each(['local', 'remote'])('切换目录关闭所属文件菜单，列表解析失败时保留原目录 (%s)', async (side) => {
+  Object.assign(view, { goLocal: SftpPage.methods.goLocal, localSort: { key: 'name', dir: 'asc' }, s: session });
+  view.ctx.side = side;
+  const listing = side === 'local' ? api.sftpLocalList : api.sftpList;
+  const navigate = () => side === 'local' ? view.goLocal('/new') : view.goRemote(session, '/new');
+  const panel = side === 'local' ? view : session;
+  const oldPath = panel[side + 'Path'];
+  listing.mockResolvedValueOnce({ path: '/new', rows: new TextEncoder().encode('{') });
+  await navigate();
+  expect(panel[side + 'Path']).toBe(oldPath);
+  expect(view.closeCtx).not.toHaveBeenCalled();
+
+  listing.mockResolvedValueOnce({ path: '/new', items: [] });
+  await navigate();
+  expect(panel[side + 'Path']).toBe('/new');
+  expect(view.closeCtx).toHaveBeenCalledOnce();
+});
+
+it('保留打开文件菜单时的多选目标，列表刷新后仍按原批次操作', async () => {
+  view.localSel = selected.map(({ name }) => name);
+  view.$nextTick = vi.fn();
+  view.onItemCtx({ clientX: 5, clientY: 10 }, 'local', selected[0]);
+  view.selItems = () => [];
+  api.sftpLocalUnlink.mockResolvedValue({ ok: true });
+  await view.runCtx({ act: 'delete' });
+  expect(api.sftpLocalUnlink.mock.calls.map(([target]) => target)).toEqual([
+    'D:\\old\\first.txt', 'D:\\old\\second.txt',
+  ]);
+});
+
+it('剪贴板检查重叠时，粘贴菜单采用最新请求结果', async () => {
+  const stale = Promise.withResolvers();
+  api.sftpClipboardFiles.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(['C:/current.txt']);
+  const paste = { act: 'paste', disabled: true };
+  view.ctx = { visible: true, items: [paste] };
+  const old = view.refreshClipFiles();
+  await view.refreshClipFiles();
+  stale.resolve([]);
+  await old;
+  expect(view.clipHasFiles).toBe(true);
+  expect(paste.disabled).toBe(false);
 });
 
 it('页签拖动只查询一次节点，按可见页签的中点决定落点', () => {
@@ -169,7 +212,7 @@ it('POSIX 根目录下的冒号目录按原名导航，Windows 根目录下的�
 it('首个远端目录读取失败后，可以用右键刷新重试主目录', async () => {
   Object.assign(session, { directoryReady: false, remotePath: '/', remoteHome: '/home/demo' });
   view.s = session;
-  view.ctx = { side: 'remote' };
+  view.ctx = { side: 'remote', targets: [] };
   view.needRemote = SftpPage.methods.needRemote;
   api.sftpList.mockResolvedValueOnce({ path: '/home/demo', items: [] });
 
@@ -339,8 +382,7 @@ it('远端批量删除使用开始操作时的连接和目录', async () => {
 
 it('删除远端名称以反斜杠结尾的文件时保留原名', async () => {
   const item = { name: 'report\\', isDir: false };
-  view.ctx = { side: 'remote', item };
-  view.selItems = () => [item];
+  view.ctx = { side: 'remote', item, targets: [item] };
   view.goRemote = vi.fn();
   api.sftpUnlink.mockResolvedValue({ ok: true });
 
@@ -405,8 +447,7 @@ it('失效盘符不会让文件面板离开此电脑模式', async () => {
 
 it('权限对话框预填并提交特殊权限位', async () => {
   const item = { name: 'shared', mode: 0o42775, isDir: true };
-  view.ctx = { side: 'remote', item };
-  view.selItems = () => [item];
+  view.ctx = { side: 'remote', item, targets: [item] };
   view.$prompt = vi.fn(async (_message, _title, options) => ({ value: options.inputValue }));
   view.goRemote = vi.fn();
   api.sftpChmod.mockResolvedValue({ ok: true });

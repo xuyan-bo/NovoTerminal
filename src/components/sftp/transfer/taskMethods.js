@@ -222,8 +222,8 @@ export default {
       if (dir === s.remotePath) side = 'remote';
     } else {
       dir = parentLocal(task.targetPath);
-      // 本机面板由所有会话共享，后台会话绝不能把用户正在看的目录导航走
-      if (s === this.s && dir === this.localPath) side = 'local';
+      // 本机面板由所有会话共享，只有目标仍是当前目录才刷新。
+      if (dir === this.localPath) side = 'local';
     }
     if (!side) return;
     if (!s.refreshDirs) s.refreshDirs = {};
@@ -243,7 +243,7 @@ export default {
       }
       const want = s.refreshDirs;
       if (want.remote && (want.remote.connId !== s.connId || want.remote.dir !== s.remotePath)) delete want.remote;
-      if (want.local && (s !== this.s || want.local.dir !== this.localPath)) delete want.local;
+      if (want.local && want.local.dir !== this.localPath) delete want.local;
       // 等当前请求结束再刷新，避免丢掉读取期间刚完成的文件。
       if (want.remote && !s.remoteLoading && !s.remoteListRequest) {
         const { dir } = want.remote;

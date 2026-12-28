@@ -14,11 +14,13 @@ export default {
     try {
       const r = unwrap(await api.sftpLocalList(p, true));
       if (this._destroyed || this._localListRequest !== request) return;
+      const items = panelListingItems(r, this.localSort);
+      if (this.localPath !== r.path && this.ctx?.side === 'local') this.closeCtx();
       this.localComputer = false;
       this.localPath = r.path;
       if (!background) this.localPathInput = r.path;
       this.localHome = r.home || this.localHome || r.path;
-      this.localItems = panelListingItems(r, this.localSort);
+      this.localItems = items;
       this.localSel = [];
       this.localAnchor = '';
     } catch (e) {
@@ -37,6 +39,7 @@ export default {
     try {
       const drives = unwrap(await api.sftpDrives()) || [];
       if (this._destroyed) return;
+      if (!this.localComputer && this.ctx?.side === 'local') this.closeCtx();
       this.localComputer = true;
       this.localPath = '/';
       this.localPathInput = '/';
@@ -62,10 +65,13 @@ export default {
     try {
       const r = unwrap(await api.sftpList(connId, target, true));
       if (!current()) return;
-      s.remotePath = r.path || target;
+      const path = r.path || target;
+      const items = panelListingItems(r, s.remoteSort);
+      if (s === this.s && s.remotePath !== path && this.ctx?.side === 'remote') this.closeCtx();
+      s.remotePath = path;
       if (!background) s.remotePathInput = s.remotePath;
       s.directoryReady = true;
-      s.remoteItems = panelListingItems(r, s.remoteSort);
+      s.remoteItems = items;
       s.remoteSel = [];
       s.remoteAnchor = '';
       return true;

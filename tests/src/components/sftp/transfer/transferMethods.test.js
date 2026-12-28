@@ -265,15 +265,16 @@ it('扫描期间取消文件夹，延迟重算不会发出完成通知', async (
   expect(view.notifyTaskDone).not.toHaveBeenCalled();
 });
 
-it.each(['navigate', 'switch', 'stay'])('下载完成后只刷新原会话仍在查看的本地目录 (%s)', async (action) => {
+it.each(['navigate', 'switch', 'background', 'stay'])('下载完成后刷新当前共享的本地目录 (%s)', async (action) => {
   Object.assign(session, { pendingDone: new Set() });
   Object.assign(view, { s: session, localPath: 'C:\\old', goLocal: vi.fn() });
+  if (action === 'background') view.s = { id: 'other-session' };
   view.refreshAfterDone(session, { direction: 'download', targetPath: 'C:\\old\\file.txt' });
   if (action === 'navigate') view.localPath = 'C:\\new';
   if (action === 'switch') view.s = { id: 'other-session' };
   await vi.advanceTimersByTimeAsync(600);
-  if (action === 'stay') expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\old', true);
-  else expect(view.goLocal).not.toHaveBeenCalled();
+  if (action === 'navigate') expect(view.goLocal).not.toHaveBeenCalled();
+  else expect(view.goLocal).toHaveBeenCalledExactlyOnceWith('C:\\old', true);
 });
 
 it.each(['local', 'remote'])('目录读取期间完成传输时，在读取结束后补一次刷新 (%s)', async (side) => {
