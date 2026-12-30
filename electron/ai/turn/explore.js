@@ -66,6 +66,7 @@ async function runExplore(task, info, { conv, emit: emitTurn, record, log, creat
     ...payload,
   });
   emit({ state: 'start' });
+  log?.info('ai', 'ai explore started', { sessionId: conv.sessionId, agentId });
   const childSettings = { ...toolsCtx.settings, permission: toolsCtx.settings.permission === 'full' ? 'full' : 'auto' };
   const childTools = createTools({
     ...toolsCtx,
@@ -179,7 +180,7 @@ async function runExplore(task, info, { conv, emit: emitTurn, record, log, creat
     await runAgentTurns({ model, definitions: childTools.definitions, maxTurns: maxRounds, signal: toolsCtx.signal, request });
   } catch (error) {
     log && log.warn('ai', 'ai explore failed', {
-      sessionId: conv.sessionId, ms: Date.now() - started, message: error.message, code: error.code,
+      sessionId: conv.sessionId, agentId, ms: Date.now() - started, message: error.message, code: error.code,
     });
     result = { channel: 'agent', failed: true, text: '子代理执行失败：' + (error.message || String(error)) };
   }
@@ -213,7 +214,7 @@ async function runExplore(task, info, { conv, emit: emitTurn, record, log, creat
     ms: Date.now() - started,
   });
   log && log.info('ai', 'ai explore finished', {
-    sessionId: conv.sessionId, ms: Date.now() - started, steps, chars: String(result.text || '').length,
+    sessionId: conv.sessionId, agentId, ms: Date.now() - started, steps, chars: String(result.text || '').length,
   });
   return result;
 }

@@ -31,17 +31,13 @@ export const conversations = {
       await this.persistDraft('');
       return;
     }
-    if (!this.items.length) { this.clearLocal(); return; }
-    // 当前对话还在跑：不归档不阻塞，让它后台继续（done 会自动落盘），直接开新的
-    if (this.running) {
-      this.parkCurrent();
-      this.clearLocal(true);
-      this.refreshHistory();
-      return;
-    }
-    // 已落盘的记录不再归档一次：write 会把 updatedAt 刷成 now，列表又会乱跳
-    if (this.recordId) { this.parkCurrent(); this.clearLocal(true); this.refreshHistory(); return; }
+    // 内嵌面板在一条 SSH 会话里只有一个对话槽位：上一轮还在答就没法同时开新的，先停下再建
+    if (this.running || this.compacting) { this.$message.warning(t('err.AI_BUSY')); return; }
     if (!api.aiArchiveSession) { this.error = { code: 'NO_BRIDGE', message: t('msg.needElectron') }; return; }
+    // 内嵌面板没有本地槽位：主进程里这条 SSH 会话的对话状态才是权威，必须让它归档并清空。
+    // 只清视图（早先「已落盘就不再归档」的分支）会把记录与上下文留在主进程，
+    // 面板看着是空的，下一轮提问仍接着上一场回答。
+    const hadRecord = !!this.recordId;
     this.archiveBusy = true;
     const { sessionId, convKey, _loadSeq, _terminalRevision } = this;
     const current = () => !this._disposed && this.sessionId === sessionId && this.convKey === convKey
@@ -51,8 +47,9 @@ export const conversations = {
       if (!current()) return;
       this.clearLocal();
       if (r && r.archived) {
-        this.$message.success(t('ai.archived', { name: r.archived.title || t('ai.untitled') }));
-        // 工作台侧栏常驻：归档出的新会话要立刻出现在列表里
+        // 已经落过盘的会话只是换个新的：文件内容没变，不必再提示一次「已归档」
+        if (!hadRecord) this.$message.success(t('ai.archived', { name: r.archived.title || t('ai.untitled') }));
+        // 侧栏常驻：归档出的新会话要立刻出现在列表里
         this.refreshHistory();
       }
     } catch (e) {

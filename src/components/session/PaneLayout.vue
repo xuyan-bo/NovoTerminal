@@ -184,7 +184,8 @@ export default {
       window.addEventListener('resize', this.schedulePaneMeasure);
       if (window.ResizeObserver) {
         this._paneResizeObs = new ResizeObserver(() => this.schedulePaneMeasure());
-        this._paneResizeObs.observe(this.$el);
+        // 分屏和合并会替换根节点，观察持续承载它的内容区才能跟上资产树的宽度动画。
+        this._paneResizeObs.observe(this.$el.parentElement);
       }
       this.$nextTick(this.measurePanes);
     }

@@ -17,7 +17,7 @@ function stepState(outcome, exitCode) {
 }
 
 const PARALLEL_READ_TOOLS = new Set(['read_file', 'grep', 'list_assets', 'list_dir', 'read_local_file', 'read_terminal_screen', 'web_search',
-  'verify', 'run_checks', 'job_list', 'job_status', 'query_evidence']);
+  'verify', 'run_checks', 'job_list', 'job_status', 'query_evidence', 'explore']);
 const TRANSFER_DESTINATIONS = { upload_file: 'remote_path', download_file: 'local_path', copy_between_hosts: 'target_path' };
 const LOCAL_FILE_WRITE_REJECTIONS = new Set(['AI_ARGS', 'AI_TOOL_ARGUMENTS', 'AI_FILE_VERSION',
   'AI_FILE_MATCH', 'AI_FILE_MISSING', 'AI_FILE_REDACTED']);

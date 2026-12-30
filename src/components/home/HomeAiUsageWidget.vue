@@ -223,8 +223,7 @@ export default {
       return v.tin + v.tout;
     },
     barH(d) {
-      const v = this.dayVal(d);
-      return v ? Math.max(4, Math.round((v / this.trendMax) * 100)) : 0;
+      return (this.dayVal(d) / this.trendMax) * 100;
     },
     fmtTok(n) {
       if (!n) return '0';
@@ -234,7 +233,7 @@ export default {
     },
     dayTitle(d) {
       const v = this.dayIO(d);
-      return `${d.d} · ${this.$t('home.w.aiuIn')} ${this.fmtTok(v.tin)} · ${this.$t('home.w.aiuOut')} ${this.fmtTok(v.tout)}`;
+      return `${d.d} · ${this.$t('home.w.aiuIn')} ${v.tin.toLocaleString()} · ${this.$t('home.w.aiuOut')} ${v.tout.toLocaleString()}`;
     },
   },
 };

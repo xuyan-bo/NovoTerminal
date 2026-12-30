@@ -69,3 +69,15 @@ it('范围不变也会跨日滚动，趋势从查询起点起恰好显示七个�
     '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19',
   ]);
 });
+
+it('峰值较大时，日用量仍按实际比例绘制，悬停显示精确的输入和输出', () => {
+  const widget = { ...HomeAiUsageWidget.methods, trendMax: 1000000, $t: (key) => key };
+  const first = { d: '2026-12-17', models: { fixture: { tin: 12340, tout: 5 } } };
+  const second = { d: '2026-12-18', models: { fixture: { tin: 23560, tout: 7 } } };
+
+  expect(widget.barH({ models: {} })).toBe(0);
+  expect(widget.barH(first)).toBeCloseTo(1.2345);
+  expect(widget.barH(second)).toBeCloseTo(2.3567);
+  expect(widget.barH({ models: { fixture: { tin: 1000000, tout: 0 } } })).toBe(100);
+  expect(widget.dayTitle(first)).toBe(`2026-12-17 · home.w.aiuIn ${(12340).toLocaleString()} · home.w.aiuOut 5`);
+});

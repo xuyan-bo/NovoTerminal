@@ -26,8 +26,11 @@ const RETRY_RESET_STABLE_MS = 60000;
 /** 监控连接是看板自己的后台轮询，不是用户会话：日志统一打这个标记，首页会话审计据此排除。 */
 const LOG_ORIGIN = 'home-monitor';
 
-/** 这些多半是网络抖动或对端重启，退避后自动重连；认证与主机密钥类必须留给人处理。 */
-const NETWORK_ERRORS = new Set(['SSH_TIMEOUT', 'SSH_ERROR', 'SSH_ENDED', 'TCP_TIMEOUT']);
+/** 连接异常和采样超时可通过重建传输恢复，认证与主机密钥类必须留给人处理。 */
+const RETRYABLE_ERRORS = new Set([
+  'SSH_TIMEOUT', 'SSH_ERROR', 'SSH_ENDED', 'TCP_TIMEOUT',
+  'SSH_EXEC_TIMEOUT', 'SSH_CHANNEL_QUEUE_TIMEOUT', 'SSH_MONITOR_TIMEOUT',
+]);
 
 function monitorError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -435,7 +438,7 @@ class HomeAssetMonitor {
       code: error && error.code,
       message: error && error.message,
     });
-    if (!error || !NETWORK_ERRORS.has(error.code)) return;
+    if (!error || !RETRYABLE_ERRORS.has(error.code)) return;
     if (runner.autoRetries >= MAX_AUTO_RETRY) {
       this.log && this.log.warn('ssh', 'home monitor auto retry exhausted', {
         assetId: runner.assetId,

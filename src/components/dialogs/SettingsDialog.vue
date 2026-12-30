@@ -692,6 +692,7 @@ export default {
   flex: 1;
   min-width: 0;
   padding-left: 20px;
+  padding-right: 6px;
   height: 100%;
   overflow-y: auto;
 }

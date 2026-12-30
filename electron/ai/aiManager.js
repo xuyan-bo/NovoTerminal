@@ -389,18 +389,31 @@ class AiManager {
   /** 新建会话：当前对话早已落盘，这里只补写最后一轮，然后清空内存重新攒。 */
   archiveSession(req) {
     const conv = this._meta(req && req.sessionId, req && req.convId);
-    if (conv.running) throw aiError('AI_BUSY', '上一轮还没结束');
-    const archived = this._archive(conv, req && req.title);
+    if (conv.running || conv.compacting) throw aiError('AI_BUSY', '上一轮还没结束');
+    // 每轮结束都会写盘，内容没变时不能再写一次：write 会把 updatedAt 刷成 now，
+    // 刚离开的会话会挤到列表最前并冒出未读点。
+    const archived = this._archive(conv, req && req.title, !conv.workspaceSaved);
     if (conv.record.length && !archived) throw aiError('AI_ARCHIVE_FAILED', 'AI conversation could not be saved');
     conv.titleAbort?.abort();
     conv.piContext = conv.savedContext = conv.legacyContext = null;
     conv.record = [];
     conv.recordId = '';
+    conv.workspaceSaved = false;
     conv.title = '';
     conv.titleAuto = false;
     conv.context = null;
     conv.compressTurn = 0;
     conv.targetAssets = null;
+    // 会话级偏好与任务计划随会话一起销毁：新会话按系统默认起步、不再带着上一场的待办，
+    // 否则面板看着是新的，模型与权限仍是上一场选的那套
+    this.overrides.delete(this._convSlot(conv.sessionId, conv.convKey));
+    conv.todos = [];
+    conv.workflows = [];
+    conv.jobs = [];
+    conv.steering = [];
+    this.log && this.log.info('ai', 'ai conversation archived for new session', {
+      sessionId: conv.sessionId, host: conv.meta ? conv.meta.host : '', recordId: archived ? archived.id : '',
+    });
     return { ok: true, archived };
   }
 

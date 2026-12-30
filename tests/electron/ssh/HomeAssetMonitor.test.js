@@ -112,6 +112,45 @@ it('撤销订阅后重建复用同一连接，不重复建连', () => {
   }
 });
 
+it.each(['SSH_EXEC_TIMEOUT', 'SSH_CHANNEL_QUEUE_TIMEOUT', 'SSH_MONITOR_TIMEOUT'])(
+  '采样连续超时后自动重建连接 (%s)',
+  async (code) => {
+    vi.useFakeTimers();
+    const monitor = new HomeAssetMonitor();
+    const start = vi.spyOn(monitor, 'startRunner').mockImplementation(async (runner) => {
+      runner.status = 'ok';
+      runner.conn = { close: vi.fn() };
+    });
+    try {
+      monitor.setConfig({ assets: [{ assetId: 'fixture', host: 'fixture.invalid' }] });
+      const runner = monitor.runners.get('fixture');
+      const oldConnection = runner.conn;
+      const error = Object.assign(new Error('timed out'), { code });
+
+      monitor.handleFailure(runner, error);
+      monitor.handleFailure(runner, error);
+      expect(runner.status).toBe('ok');
+      expect(oldConnection.close).not.toHaveBeenCalled();
+
+      monitor.handleFailure(runner, error);
+      expect(runner.status).toBe('fail');
+      expect(oldConnection.close).toHaveBeenCalledOnce();
+      expect(runner.conn).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(29999);
+      expect(start).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(runner.conn).not.toBe(oldConnection);
+      expect(runner.status).toBe('ok');
+      expect(runner.autoRetries).toBe(1);
+    } finally {
+      monitor.destroyAll();
+      vi.useRealTimers();
+    }
+  },
+);
+
 it('抖动连接采到一帧就断开不会刷回自动重连额度', () => {
   vi.useFakeTimers();
   try {

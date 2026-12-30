@@ -61,7 +61,7 @@ export const PROTOCOLS = {
 };
 
 /** 「添加访问方式」菜单的顺序 */
-export const METHOD_ORDER = ['ssh', 'telnet', 'sftp', 'rdp', 'vnc'];
+export const METHOD_ORDER = ['ssh', 'sftp', 'rdp', 'vnc', 'telnet'];
 
 export function getProtocol(id) {
   return Object.prototype.hasOwnProperty.call(PROTOCOLS, id) ? PROTOCOLS[id] : null;

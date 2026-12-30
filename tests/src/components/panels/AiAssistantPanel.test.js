@@ -66,6 +66,32 @@ it.each(['重连', '打开历史'])('归档回包到达时不清空%s后的对�
   expect(panel.archiveBusy).toBe(false);
 });
 
+it('内嵌面板已有落盘记录时点「+」也要让主进程清空对话状态', async () => {
+  api.aiArchiveSession.mockReset();
+  api.aiArchiveSession.mockResolvedValueOnce({ ok: true, archived: { id: 'ais-old', title: '旧会话' } });
+  const panel = {
+    ...AiAssistantPanel.methods, sessionId: 'ssh-live', convKey: '', items: [{ kind: 'user' }],
+    recordId: 'ais-old', _terminalRevision: 1, _loadSeq: 1,
+    clearLocal: vi.fn(), refreshHistory: vi.fn(), $message: { success: vi.fn(), warning: vi.fn() },
+  };
+  await panel.newSession();
+  expect(api.aiArchiveSession).toHaveBeenCalledExactlyOnceWith({ sessionId: 'ssh-live', convId: '', title: undefined });
+  expect(panel.clearLocal).toHaveBeenCalledOnce();
+});
+
+it('内嵌面板上一轮还没结束时不清空会话再开新的', async () => {
+  api.aiArchiveSession.mockReset();
+  const panel = {
+    ...AiAssistantPanel.methods, sessionId: 'ssh-live', convKey: '', items: [{ kind: 'user' }],
+    recordId: '', running: true, _terminalRevision: 1, _loadSeq: 1,
+    clearLocal: vi.fn(), $message: { success: vi.fn(), warning: vi.fn() },
+  };
+  await panel.newSession();
+  expect(api.aiArchiveSession).not.toHaveBeenCalled();
+  expect(panel.clearLocal).not.toHaveBeenCalled();
+  expect(panel.$message.warning).toHaveBeenCalledOnce();
+});
+
 it('新建工作台会话时清除上一场后台压缩的忙状态', async () => {
   const panel = {
     ...AiAssistantPanel.methods,

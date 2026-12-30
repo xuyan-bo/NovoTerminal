@@ -152,6 +152,26 @@ it('归档写入失败保留尚未保存的会话', () => {
   expect(conv.record).toEqual([{ role: 'user', text: 'Unsaved question' }]);
 });
 
+it('新建会话清空主进程对话状态，已落盘且无新内容时不刷新更新时间', () => {
+  const sessions = { write: vi.fn((record) => ({ id: record.id, title: record.title || '', updatedAt: 1 })) };
+  const manager = new AiManager({ sessions, ssh: { execTarget: () => null } });
+  const req = { sessionId: 'ai-workspace', convId: 'ws:ais-fixture' };
+  const conv = manager._meta(req.sessionId, req.convId);
+  const slot = manager._convSlot(req.sessionId, req.convId);
+  conv.record = [{ role: 'user', text: 'Question' }];
+  conv.recordId = 'ais-fixture';
+  conv.workspaceSaved = true;
+  conv.todos = [{ id: 'todo-1', text: 'step' }];
+  manager.overrides.set(slot, { permission: 'full' });
+  manager.archiveSession(req);
+  expect(sessions.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ touch: false }), undefined);
+  expect(conv.record).toEqual([]);
+  expect(conv.recordId).toBe('');
+  expect(conv.workspaceSaved).toBe(false);
+  expect(conv.todos).toEqual([]);
+  expect(manager.overrides.has(slot)).toBe(false);
+});
+
 it('手动删除会话后迟到的自动标题不能重新归档', async () => {
   const filename = require.resolve('@/electron/ai/aiManager');
   const localRequire = createRequire(filename);
