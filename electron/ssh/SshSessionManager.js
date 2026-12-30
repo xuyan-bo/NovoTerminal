@@ -211,6 +211,7 @@ class SshSessionManager {
       throw Object.assign(new Error('Input cannot be represented in ' + rec.adv.charset), { code: 'SSH_ENCODING' });
     }
     rec.stream.write(bytes);
+    if (!binary && bytes.length) rec.output.prioritizeNext();
     return true;
   }
 

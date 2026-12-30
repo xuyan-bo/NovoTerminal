@@ -117,72 +117,73 @@
           </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <span class="ai-bar-space"></span>
-        <el-select
-          :model-value="modelKey"
-          :disabled="workspaceLoading"
-          class="model-select"
-          :class="{ 'is-open': modelOpen }"
-          :placeholder="$t('ai.model')"
-          placement="top"
-          :append-to="popupContainer"
-          @visible-change="modelOpen = $event"
-          @change="$emit('setModel', $event)"
-        >
-          <el-option-group v-for="g in modelGroups" :key="g.label" :label="g.label">
-            <el-option v-for="m in g.options" :key="m.key" :label="m.label" :value="m.key" />
-          </el-option-group>
-        </el-select>
-        <el-popover v-if="ctx.window" placement="top" trigger="click" :width="244" :append-to="popupContainer">
-          <template #default>
-          <div class="ctx-pop">
-            <div class="ctx-line is-head"><span>{{ $t('ai.ctxTip') }}</span><b class="mono">{{ ctx.pct }}%</b></div>
-            <div class="ctx-line"><span>{{ $t('ai.ctxWindow') }}</span><b class="mono">{{ fmtTok(ctx.window) }}</b></div>
-            <div class="ctx-line is-sub"><span>{{ $t('ai.ctxOutput') }}</span><b class="mono">{{ fmtTok(ctx.reserve) }}</b></div>
-            <div class="ctx-line"><span>{{ $t('ai.ctxUsed') }}</span><b class="mono">{{ fmtTok(ctx.used) }}</b></div>
-            <template v-if="ctx.parts">
-              <div class="ctx-line is-sub"><span>{{ $t('ai.ctxTools') }}</span><b class="mono">{{ fmtTok(ctx.parts.tools) }}</b></div>
-              <div class="ctx-line is-sub"><span>{{ $t('ai.ctxPrompt') }}</span><b class="mono">{{ fmtTok(ctx.parts.system) }}</b></div>
-              <div class="ctx-line is-sub"><span>{{ $t('ai.ctxHistory') }}</span><b class="mono">{{ fmtTok(ctx.parts.messages) }}</b></div>
+        <div class="ai-bar-actions">
+          <el-select
+            :model-value="modelKey"
+            :disabled="workspaceLoading"
+            class="model-select"
+            :class="{ 'is-open': modelOpen }"
+            :placeholder="$t('ai.model')"
+            placement="top"
+            :append-to="popupContainer"
+            @visible-change="modelOpen = $event"
+            @change="$emit('setModel', $event)"
+          >
+            <el-option-group v-for="g in modelGroups" :key="g.label" :label="g.label">
+              <el-option v-for="m in g.options" :key="m.key" :label="m.label" :value="m.key" />
+            </el-option-group>
+          </el-select>
+          <el-popover v-if="ctx.window" placement="top" trigger="click" :width="244" :append-to="popupContainer">
+            <template #default>
+            <div class="ctx-pop">
+              <div class="ctx-line is-head"><span>{{ $t('ai.ctxTip') }}</span><b class="mono">{{ ctx.pct }}%</b></div>
+              <div class="ctx-line"><span>{{ $t('ai.ctxWindow') }}</span><b class="mono">{{ fmtTok(ctx.window) }}</b></div>
+              <div class="ctx-line is-sub"><span>{{ $t('ai.ctxOutput') }}</span><b class="mono">{{ fmtTok(ctx.reserve) }}</b></div>
+              <div class="ctx-line"><span>{{ $t('ai.ctxUsed') }}</span><b class="mono">{{ fmtTok(ctx.used) }}</b></div>
+              <template v-if="ctx.parts">
+                <div class="ctx-line is-sub"><span>{{ $t('ai.ctxTools') }}</span><b class="mono">{{ fmtTok(ctx.parts.tools) }}</b></div>
+                <div class="ctx-line is-sub"><span>{{ $t('ai.ctxPrompt') }}</span><b class="mono">{{ fmtTok(ctx.parts.system) }}</b></div>
+                <div class="ctx-line is-sub"><span>{{ $t('ai.ctxHistory') }}</span><b class="mono">{{ fmtTok(ctx.parts.messages) }}</b></div>
+              </template>
+              <div class="ctx-line"><span>{{ $t('ai.ctxLeft') }}</span><b class="mono">{{ fmtTok(ctxLeft) }}</b></div>
+              <el-button class="ctx-compact" :disabled="running || !hasMessages" :loading="compacting" @click="$emit('compactNow', $event)">
+                {{ $t('ai.compactNow') }}
+              </el-button>
+            </div>
             </template>
-            <div class="ctx-line"><span>{{ $t('ai.ctxLeft') }}</span><b class="mono">{{ fmtTok(ctxLeft) }}</b></div>
-            <el-button class="ctx-compact" :disabled="running || !hasMessages" :loading="compacting" @click="$emit('compactNow', $event)">
-              {{ $t('ai.compactNow') }}
-            </el-button>
-          </div>
-          </template>
-          <template #reference>
-            <button class="ctx-ring" type="button" :aria-label="$t('ai.ctxTip')">
-              <el-progress
-                type="circle"
-                :width="28"
-                :stroke-width="4"
-                :percentage="ctx.pct"
-                :color="ctxColor"
-                :show-text="false"
-              />
-            </button>
-          </template>
-        </el-popover>
-        <button
-          v-if="running"
-          type="button"
-          class="stop-btn"
-          :title="$t('ai.stopTip')"
-          :disabled="stopping"
-          @click="$emit('cancel')"
-        >
-          <el-icon v-if="stopping" class="is-loading"><Loading /></el-icon>
-          <el-icon v-else><VideoPause /></el-icon>
-        </button>
-        <button
-          type="button"
-          class="send-btn"
-          :title="$t(running ? 'ai.queueSendTip' : 'ai.sendTip')"
-          @click="$emit('send')"
-        >
-          <el-icon><Promotion /></el-icon>
-        </button>
+            <template #reference>
+              <button class="ctx-ring" type="button" :aria-label="$t('ai.ctxTip')">
+                <el-progress
+                  type="circle"
+                  :width="28"
+                  :stroke-width="4"
+                  :percentage="ctx.pct"
+                  :color="ctxColor"
+                  :show-text="false"
+                />
+              </button>
+            </template>
+          </el-popover>
+          <button
+            v-if="running"
+            type="button"
+            class="stop-btn"
+            :title="$t('ai.stopTip')"
+            :disabled="stopping"
+            @click="$emit('cancel')"
+          >
+            <el-icon v-if="stopping" class="is-loading"><Loading /></el-icon>
+            <el-icon v-else><VideoPause /></el-icon>
+          </button>
+          <button
+            type="button"
+            class="send-btn"
+            :title="$t(running ? 'ai.queueSendTip' : 'ai.sendTip')"
+            @click="$emit('send')"
+          >
+            <el-icon><Promotion /></el-icon>
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -392,8 +393,9 @@ export default {
 .ai-box-input::-webkit-scrollbar-track { background: transparent; }
 .ai-box-input::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .ai-box-input::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
-.ai-bar { display: flex; align-items: center; gap: 2px; padding: 6px 8px 8px; }
-.ai-bar-space { flex: 1; min-width: 0; }
+.ai-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 6px 8px 8px; }
+/* 预留模型下拉和运行中的三个操作按钮所需的空间，窄面板下整组换行。 */
+.ai-bar-actions { display: flex; flex: 1 1 160px; min-width: 0; justify-content: flex-end; align-items: center; gap: 2px; }
 .bar-btn {
   display: inline-flex;
   align-items: center;
@@ -422,9 +424,9 @@ export default {
   --el-select-width: auto;
   width: fit-content;
   font-size: calc(14px * var(--fs-scale));
-  flex: 0 0 auto;
-  max-width: min(260px, 55%);
-  margin-right: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 260px;
 }
 .model-select :deep(.el-select__wrapper) {
   min-height: 2em;

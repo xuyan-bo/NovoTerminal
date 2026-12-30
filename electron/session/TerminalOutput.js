@@ -1,6 +1,5 @@
 const TAIL_LIMIT = 512 * 1024;
 const SEND_LIMIT = 32 * 1024;
-const SEND_DELAY_MS = 8;
 const ACK_INTERVAL = 64 * 1024;
 const HIGH_WATER = 512 * 1024;
 const LOW_WATER = 128 * 1024;
@@ -21,13 +20,18 @@ class TerminalOutput {
     this.chunks = [];
     this.chars = 0;
     this.pending = '';
-    this.timer = null;
+    this.flushTask = null;
+    this.flushOnPush = false;
+  }
+
+  prioritizeNext() {
+    this.flushOnPush = true;
   }
 
   push(text) {
     this.pending += text;
-    if (this.pending.length >= SEND_LIMIT) this.flush();
-    else if (!this.timer) this.timer = setTimeout(() => this.flush(), SEND_DELAY_MS);
+    if (this.flushOnPush || this.pending.length >= SEND_LIMIT) this.flush();
+    else if (!this.flushTask) this.flushTask = setImmediate(() => this.flush());
   }
 
   remember(text) {
@@ -115,9 +119,10 @@ class TerminalOutput {
   }
 
   clearPending() {
-    clearTimeout(this.timer);
-    this.timer = null;
+    clearImmediate(this.flushTask);
+    this.flushTask = null;
     this.pending = '';
+    this.flushOnPush = false;
   }
 }
 

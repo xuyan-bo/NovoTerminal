@@ -184,7 +184,8 @@ class TelnetSessionManager {
       this.log && this.log.warn('telnet', 'terminal input cannot be encoded', { sessionId, charset: rec.adv.charset });
       throw Object.assign(new Error('Input cannot be represented in ' + rec.adv.charset), { code: 'TELNET_ENCODING' });
     }
-    rec.handle.write(bytes);
+    const written = rec.handle.write(bytes);
+    if (written && !binary && bytes.length) rec.output.prioritizeNext();
     return true;
   }
 

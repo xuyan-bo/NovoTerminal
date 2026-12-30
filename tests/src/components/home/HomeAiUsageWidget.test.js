@@ -29,17 +29,20 @@ it('定时轮询不会重复启动仍在读取的同范围查询', async () => {
   widget.stopTimer();
 });
 
-it('切换时间范围后忽略晚到的上一范围结果', async () => {
+it('切换时间范围时保留已显示的统计，并忽略晚到的上一范围结果', async () => {
+  const displayedWeek = { sessions: 6 };
   const week = Promise.withResolvers();
   const month = Promise.withResolvers();
   api.homeAiUsage.mockReturnValueOnce(week.promise).mockReturnValueOnce(month.promise);
   const widget = {
-    ...HomeAiUsageWidget.methods, range: '7', raw: null,
+    ...HomeAiUsageWidget.methods, range: '7', raw: displayedWeek,
   };
   HomeAiUsageWidget.created.call(widget);
   const loadingWeek = widget.load();
-  widget.range = '30';
-  const loadingMonth = widget.load();
+  const loadingMonth = widget.setRange('30');
+  expect(widget.range).toBe('7');
+  expect(widget.raw).toBe(displayedWeek);
+  await widget.load();
   month.resolve({ sessions: 30 });
   await loadingMonth;
   week.resolve({ sessions: 7 });
@@ -48,6 +51,7 @@ it('切换时间范围后忽略晚到的上一范围结果', async () => {
     [{ sinceMs: new Date(2026, 11, 12).getTime() }],
     [{ sinceMs: new Date(2026, 10, 19).getTime() }],
   ]);
+  expect(widget.range).toBe('30');
   expect(widget.raw).toEqual({ sessions: 30 });
 });
 

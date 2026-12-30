@@ -360,13 +360,12 @@ export default {
   contain-intrinsic-block-size: auto 96px;
   scroll-margin-top: 8px;
 }
-/* 用户消息：右对齐的浅底块，无描边无头像，宽度收到 76%，和正文列拉开主次 */
 .msg-user {
   margin-left: auto;
   width: fit-content;
   max-width: 76%;
-  background: var(--bg-elevated);
-  border: none;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated-solid));
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
   color: var(--text);
   border-radius: var(--r-sm);
   padding: 9px 13px;
@@ -377,7 +376,7 @@ export default {
 /* 发送失败的消息留在原位，用描边标出来：文字不能因为一次失败就消失 */
 .msg-user.is-failed {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
 }
 .msg-tools {
   display: flex; align-items: center; gap: 2px; width: fit-content;
@@ -408,7 +407,7 @@ export default {
   margin-left: auto; width: fit-content; max-width: 76%; margin-top: 6px;
 }
 .msg-atts .att-chip.is-image { cursor: zoom-in; }
-.steer-wait { display: inline-block; margin-left: 6px; font-size: calc(11px * var(--fs-scale)); color: var(--text-3); }
+.steer-wait { display: inline-block; margin-left: 6px; font-size: calc(11px * var(--fs-scale)); }
 .msg-atts.is-steer { display: flex; margin-top: 4px; }
 .steer-att { display: inline-flex; align-items: center; gap: 3px; max-width: 180px; font-size: calc(11px * var(--fs-scale)); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steer-att .el-icon { flex: none; }

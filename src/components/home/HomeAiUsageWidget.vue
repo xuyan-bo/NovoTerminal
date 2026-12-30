@@ -173,18 +173,19 @@ export default {
       this._loadId += 1;
       this._loadingRange = null;
     },
-    async load() {
-      if (this._loadingRange === this.range) return;
-      this._loadingRange = this.range;
+    async load(key = this._loadingRange ?? this.range) {
+      if (this._loadingRange === key) return;
+      this._loadingRange = key;
       const loadId = ++this._loadId;
       const now = new Date();
-      const range = RANGES.find((x) => x.key === this.range);
+      const range = RANGES.find((x) => x.key === key);
       const sinceMs = localDayBefore(now, range.days - 1).getTime();
       try {
         const r = unwrap(await api.homeAiUsage({ sinceMs }));
         if (loadId !== this._loadId) return;
         if (r?.ok === false) throw Object.assign(new Error(r.message), { code: r.code });
         this._loadFailed = false;
+        this.range = key;
         this.usageAsOf = now;
         this.raw = r || null;
       } catch (error) {
@@ -196,10 +197,8 @@ export default {
       }
     },
     setRange(key) {
-      if (this.range === key) return;
-      this.range = key;
-      this.raw = null;
-      this.load();
+      if (key === (this._loadingRange ?? this.range)) return;
+      return this.load(key);
     },
     /** 每列是否显示日期；末尾列始终显示 */
     showLab(i) {
@@ -419,7 +418,7 @@ export default {
   background: var(--think);
 }
 
-/* 横轴与柱区同构：相同列数、相同 gap 的 flex 行，日期居中落在各自柱子正下方 */
+/* 横轴与柱区使用相同的列宽和间距，首尾日期向内对齐，避免窄列让文字溢出图表。 */
 .aiu-axisrow {
   flex: none;
   height: 16px;
@@ -434,6 +433,14 @@ export default {
   min-width: 0;
   display: flex;
   justify-content: center;
+}
+
+.ax-col:first-child {
+  justify-content: flex-start;
+}
+
+.ax-col:last-child {
+  justify-content: flex-end;
 }
 
 .ax-lab {

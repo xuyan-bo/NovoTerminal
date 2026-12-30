@@ -4,6 +4,30 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
+it('输入后的首批输出立即发送，后续输出在同一事件循环合批', () => {
+  const TerminalOutput = require('@/electron/session/TerminalOutput');
+  const send = vi.fn();
+  const output = new TerminalOutput(send);
+  vi.useFakeTimers();
+  try {
+    output.push('pending');
+    output.prioritizeNext();
+    output.push('echo');
+    expect(send).toHaveBeenCalledExactlyOnceWith('pendingecho');
+    expect(vi.getTimerCount()).toBe(0);
+
+    output.push('A');
+    output.push('B');
+    expect(send).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(0);
+    expect(send.mock.calls).toEqual([['pendingecho'], ['AB']]);
+    expect(output.replay().join('')).toBe('pendingechoAB');
+  } finally {
+    output.clearPending();
+    vi.useRealTimers();
+  }
+});
+
 it('单次超大输出完整发送，但历史仅保留上限内的尾部且不截断字符', () => {
   const TerminalOutput = require('@/electron/session/TerminalOutput');
   const send = vi.fn();
@@ -76,6 +100,7 @@ it('SSH 页签交接保留最新 PTY 尺寸和合批输出顺序', async () => {
   const channel = new EventEmitter();
   channel.setWindow = vi.fn();
   channel.destroy = vi.fn();
+  channel.write = vi.fn();
   const transport = new EventEmitter();
   transport.close = vi.fn();
   transport.ready = Promise.resolve({ shell: (options, x11, reply) => requested.resolve({ options, reply }) });
@@ -104,13 +129,18 @@ it('SSH 页签交接保留最新 PTY 尺寸和合批输出顺序', async () => {
     channel.emit('data', Buffer.from('A'));
     channel.emit('data', Buffer.from('B'));
     expect(send).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(8);
+    await vi.advanceTimersByTimeAsync(0);
     expect(send).toHaveBeenCalledExactlyOnceWith('ssh:data:' + sessionId, 'AB', 2);
 
     channel.emit('data', Buffer.from('C'));
     manager.transferOwner(sessionId, 3);
     expect(send).toHaveBeenLastCalledWith('ssh:data:' + sessionId, 'C', 2);
     expect(manager.tail(sessionId).chunks.join('')).toBe('ABC');
+
+    expect(manager.write(sessionId, 'k')).toBe(true);
+    expect(channel.write).toHaveBeenCalledExactlyOnceWith(Buffer.from('k'));
+    channel.emit('data', Buffer.from('k'));
+    expect(send).toHaveBeenLastCalledWith('ssh:data:' + sessionId, 'k', 3);
 
     channel.emit('data', Buffer.from('D'));
     manager.disconnect(sessionId);
@@ -119,7 +149,7 @@ it('SSH 页签交接保留最新 PTY 尺寸和合批输出顺序', async () => {
       ['ssh:state', { sessionId, type: 'ended' }, 3],
     ]);
     await vi.runAllTimersAsync();
-    expect(send).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenCalledTimes(5);
   } finally {
     manager?.destroyAll();
     stub.mockRestore();
