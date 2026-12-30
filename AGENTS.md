@@ -74,7 +74,7 @@
 ## 3. 编码风格
 
 - 沿用当前 JavaScript 风格：两空格缩进、单引号、分号；Vue 单文件组件按 template、script、style 排列。
-- **模块引用路径**：项目源码（`src/`、`electron/`、`tests/`、`website/frontend/src/`）内的模块引用统一使用 `@/` 别名，`@` 指向仓库根（`vite.config.mjs` 与 `website/frontend/vite.config.mjs` 的 `resolve.alias`），例如 `@/src/store`、`@/electron/sftp/EditManager`、`@/screenshots/ssh-1.png`；包括 JS/Vue 的 `import`、动态 `import()`、`require`、`require.resolve`、`vi.mock` 以及模板资源（如 `<img src="@/src/assets/logo.svg">`）。禁止使用 `./`、`../`、`../../../../` 等相对路径；CommonJS 侧由 `electron/main.js` 与 `tests/setup.js` 注册 `@/` 解析钩子，`jsconfig.json` 的 `paths` 同步映射 `@/*` 供 IDE 解析。
+- **模块引用路径**：项目源码（`src/`、`electron/`、`tests/`、`website/frontend/src/`）内的模块引用统一使用 `@/` 别名，`@` 指向仓库根（`vite.config.mjs` 与 `website/frontend/vite.config.mjs` 的 `resolve.alias`），例如 `@/src/store`、`@/electron/sftp/EditManager`、`@/screenshots/ssh-1.avif`；包括 JS/Vue 的 `import`、动态 `import()`、`require`、`require.resolve`、`vi.mock` 以及模板资源（如 `<img src="@/src/assets/logo.svg">`）。禁止使用 `./`、`../`、`../../../../` 等相对路径；CommonJS 侧由 `electron/main.js` 与 `tests/setup.js` 注册 `@/` 解析钩子，`jsconfig.json` 的 `paths` 同步映射 `@/*` 供 IDE 解析。
 - Vue 组件文件使用 PascalCase，普通变量与函数使用 camelCase，协议 ID 使用稳定的小写字符串，常量使用 UPPER_SNAKE_CASE。
 - 不为局部需求引入 TypeScript、把既有组件改写成 Composition API/`setup`，或新状态库（Pinia/Vuex）。注意区分：**不为了风格而迁移写法**，不等于可以用 Vue 2 API——语义必须符合 Vue 3，见第 4 节。第三方依赖（现成轮子）可以引入，但必须先给出候选、实测体积与模块格式、说明取舍并获得用户批准；做技术调研时应主动优先推荐可用的轮子，而不是默认自研。
 - 简单条件赋值优先用清晰的三目表达式；复杂分支使用早返回，不堆叠多层三目或重复状态守卫。

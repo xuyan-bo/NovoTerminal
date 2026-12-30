@@ -23,7 +23,7 @@
 <script>
 import SiteIcon from '@/website/frontend/src/components/SiteIcon.vue';
 
-const ICONS = ['spark', 'terminal', 'key', 'grid', 'chart', 'transfer', 'tabs', 'keyboard', 'log'];
+const ICONS = ['spark', 'terminal', 'key', 'grid', 'palette', 'transfer', 'tabs', 'keyboard', 'log'];
 
 export default {
   name: 'FeaturesSection',

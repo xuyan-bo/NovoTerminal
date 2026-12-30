@@ -1,6 +1,6 @@
 export default {
   meta: {
-    title: 'NovoTerminal — 会思考的运维终端',
+    title: 'NovoTerminal · 会思考的运维终端',
     description: 'NovoTerminal 是开源桌面运维终端：SSH、Telnet、SFTP、RDP、VNC 五种访问方式共用一套资产与凭证，内置 AI 运维助手、实时性能监控与可编排看板，数据保存在本机。',
   },
   nav: {
@@ -19,18 +19,20 @@ export default {
   },
   hero: {
     badge: 'v{version} 已发布 · Apache-2.0 开源',
-    rot: ['[[会思考]]的运维终端', '[[多种协议]]尽在掌握', 'AI [[多资产协同管理]]', '高效运维从[[这里]]开始'],
+    titles: ['[[会思考]]的运维终端', '[[多种协议]]尽在掌握', 'AI [[多服务器协同运维]]', '高效运维从[[这里]]开始'],
     sub: '终端 / AI 双模式自由切换，SSH、Telnet、SFTP、RDP、VNC 五种访问方式一站管理',
     primary: '立即下载',
     tour: '功能详情',
     meta: ['Windows · macOS · Linux', 'x64 / arm64'],
     shotAlt: 'NovoTerminal 实机界面：{alt}',
+    carousel: { label: '功能演示轮播', previous: '上一张', next: '下一张', goTo: '切换到{label}' },
     shots: {
-      home: { label: '首页', alt: '首页看板与资产总览' },
-      ai: { label: 'AI 模式', alt: 'AI 模式运维会话' },
-      terminal: { label: '终端', alt: 'SSH 终端与自定义配色' },
-      rdp: { label: 'RDP', alt: 'RDP 内置引擎远程桌面' },
-      vnc: { label: 'VNC', alt: 'VNC 远程桌面' },
+      home: { label: '首页看板', detail: '多种组件自定义编排，模型用量，资产监控一屏掌握', alt: '首页看板与资产总览' },
+      ai: { label: 'AI 模式', detail: '多资产协同控制，集群部署、运维轻松搞定', alt: 'AI 模式运维会话' },
+      terminal: { label: '终端模式', detail: 'SSH终端，内置侧栏AI助手，快捷监控', alt: 'SSH 终端与实时性能监控' },
+      rdp: { label: 'RDP', detail: '直接连接 Windows 桌面，支持自选RDP客户端', alt: 'RDP 内置引擎远程桌面' },
+      vnc: { label: 'VNC', detail: 'VNC远程桌面，图形化桌面快捷操作', alt: 'VNC 远程桌面' },
+      sftp: { label: 'SFTP', detail: '双栏浏览本机与服务器文件，高效文件传输', alt: 'SFTP 本机与服务器文件面板' },
     },
   },
   features: {
@@ -57,15 +59,15 @@ export default {
       },
       {
         title: '可编排的首页看板',
-        body: '六类组件自由摆放，拖动调整位置与大小，最近连接一键重连',
+        body: '六类组件自由摆放，拖动调整位置与大小，定制属于你的首页',
         tag: '6 类组件',
         more: '深浅主题 · 多资产监控轮播 · 本机资源与用量同屏',
       },
       {
-        title: '会话内的实时性能监控',
-        body: 'CPU、内存、磁盘与网络实时采样，与终端同屏显示',
-        tag: 'Linux · macOS · Windows',
-        more: '核心 / 负载 / 分区 / 磁盘读写 · 采样间隔可调 · 断线自动暂停',
+        title: '个性化',
+        body: '切换深浅主题，自定义主题色和背景',
+        tag: '自定义外观',
+        more: '界面字体与缩放可调 · 外观设置即时预览',
       },
       {
         title: 'SFTP 文件管理',
@@ -81,9 +83,9 @@ export default {
       },
       {
         title: '自定义快捷键',
-        body: '四组键位可自由修改，保存前自动检测冲突',
+        body: '四组键位可自由修改，快捷操作一键切换',
         tag: '四组键位',
-        more: '终端 / 应用 / 分屏 / 窗口快捷键 · 一键切换终端与 AI 模式',
+        more: '应用与窗口 / 页签与会话 / 内容操作 / 分屏布局快捷键 · 一键切换终端与 AI 模式',
       },
       {
         title: '运行日志与脱敏',
@@ -96,55 +98,195 @@ export default {
   tour: {
     eyebrow: 'PRODUCT TOUR',
     title: '功能一览',
-    shotAlt: 'NovoTerminal 界面截图：{name} · {label}',
+    shotAlt: 'NovoTerminal 界面截图 · {name}',
     items: {
       home: {
         nav: '首页看板',
-        points: { dark: '深色主题', light: '浅色主题', layout: '自定义看板' },
+        points: {
+          layout: {
+            label: '自定义看板',
+            description: '长按鼠标右键，自定义添加组件，拖拽调整位置和大小，定制自己的首页。',
+          },
+          monitor: {
+            label: '多资产监控',
+            description: '把多台资产加入看板，在首页查看各主机的实时性能。',
+          },
+          widgets: {
+            label: '其他组件',
+            description: '从组件库添加模型用量、本机资源等组件，按需组合首页。',
+          },
+        },
       },
-      ai: {
-        nav: 'AI 模式',
-        points: { chat: '对话与命令执行', multi: '多资产协同', plan: '计划模式与子 Agent', approval: '三档命令审批' },
+      credentials: {
+        nav: '凭证管理',
+        points: {
+          manage: {
+            label: '凭证管理',
+            description: '在凭证库集中保存常用凭证，配置资产时直接引用。',
+          },
+          auth: {
+            label: '系统认证',
+            description: '查看密码或私钥等敏感信息时，通过操作系统验证身份。',
+          },
+        },
+      },
+      assets: {
+        nav: '资产管理',
+        points: {
+          groups: {
+            label: '多级分组',
+            description: '按环境、项目或用途建立多级分组，组织资产树。',
+          },
+          sort: {
+            label: '拖动排序',
+            description: '在资产树中拖动资产或分组，调整排列顺序。',
+          },
+          access: {
+            label: '资产管理',
+            description: '为同一资产配置 SSH、RDP 等多种访问方式。',
+          },
+        },
       },
       ssh: {
         nav: 'SSH 终端',
-        points: { terminal: '终端与配色', search: '查找与选区', jump: '跳板机与转发' },
+        points: {
+          translate: {
+            label: 'AI 翻译',
+            description: '选中终端文本，右键选择「AI 翻译」，对照查看原文与译文。',
+          },
+          explain: {
+            label: 'AI 释义',
+            description: '选中命令或报错，右键选择「AI 释义」，查看解释。',
+          },
+          search: {
+            label: '全局搜索',
+            description: '按关键词搜索当前终端的输出，在匹配结果之间跳转。',
+          },
+          assistant: {
+            label: '侧栏 AI',
+            description: '在终端旁向 AI 提问，结合当前会话排查问题。',
+          },
+          monitor: {
+            label: '侧栏监控',
+            description: '在 SSH 会话旁查看 CPU、内存、磁盘和网络指标。',
+          },
+        },
+      },
+      ai: {
+        nav: 'AI 模式',
+        points: {
+          multi: {
+            label: '多资产协同管理',
+            description: '在一个会话中选择多台服务器，并行排查或执行批量任务。',
+          },
+          ask: {
+            label: 'AI 提问',
+            description: '围绕当前资产提问，在对话中查看 AI 的分析与回答。',
+          },
+          plan: {
+            label: '计划模式',
+            description: '在计划卡中查看任务步骤，以及待办、进行中和已完成的状态。',
+          },
+          agent: {
+            label: '子 Agent 代理',
+            description: '让子代理并行执行只读排查，在对话中查看各自的结果。',
+          },
+        },
       },
       remote: {
-        nav: '远程桌面',
-        points: { rdp: 'RDP 内置引擎', rdpConfig: 'RDP 客户端配置', vnc: 'VNC 桌面', vncConfig: 'VNC 高级设置' },
+        nav: 'VNC 与 RDP',
+        points: {
+          vnc: {
+            label: 'VNC 远程桌面',
+            description: '在应用内查看和操作图形桌面，按需切换全屏。',
+          },
+          rdp: {
+            label: 'RDP 远程桌面',
+            description: '在应用页签中连接并操作 Windows 桌面。',
+          },
+          rdpConfig: {
+            label: 'RDP 客户端选择',
+            description: '在 RDP 高级设置中选择内置客户端，或按平台切换到 mstsc 或 FreeRDP。',
+          },
+        },
       },
       sftp: {
-        nav: 'SFTP 文件',
-        points: { panel: '双栏文件面板', queue: '传输队列', edit: '在线编辑' },
+        nav: 'SFTP 文件管理',
+        points: {
+          transfer: {
+            label: '双栏传输与任务队列',
+            description: '在本机和服务器面板之间拖拽文件或目录，在队列中管理传输。',
+          },
+          edit: {
+            label: '远程文件在线编辑',
+            description: '用本机编辑器打开远程文件，保存后将修改传回服务器。',
+          },
+        },
       },
-      monitor: {
-        nav: '性能监控',
-        points: { panel: '性能监控面板', rotate: '多资产监控轮播' },
+      workspace: {
+        nav: '分屏与页签拆分',
+        points: {
+          split: {
+            label: '多会话分屏',
+            description: '把多个会话排在同一窗口，上下或左右分屏。',
+          },
+          detach: {
+            label: '页签拖出与合回',
+            description: '将会话页签拖到独立窗口，也可以拖回原窗口。',
+          },
+        },
       },
-      assets: {
-        nav: '资产与凭证',
-        points: { tree: '分组与资产树', asset: '资产与访问方式', credentials1: '凭证管理', credentials2: '系统身份认证' },
-      },
-      tabs: {
-        nav: '页签与分屏',
-        points: { split: '页签拆分', detach: '独立窗口' },
+      models: {
+        nav: 'AI 设置',
+        points: {
+          model: {
+            label: '模型配置',
+            description: '按接口类型添加模型服务，填写服务地址与 API Key，保存多个模型服务商。',
+          },
+          search: {
+            label: '联网搜索',
+            description: '开启联网搜索并选择搜索服务商，填写对应服务商的 API Key。',
+          },
+          approval: {
+            label: '审批规则',
+            description: '按操作与匹配资源自定义放行、询问或拒绝规则，并内置敏感文件的只读保护规则。',
+          },
+        },
       },
       personalize: {
         nav: '个性化',
-        points: { colors: '配色盘', font: '字体与缩放', scroll: '回滚行数' },
+        points: {
+          theme: {
+            label: '应用主题',
+            description: '切换深色、浅色或跟随系统的界面主题，调整页面缩放与界面字体，自定义主题色、背景色和背景图片。',
+          },
+          terminal: {
+            label: '终端配色',
+            description: '从 Xshell 经典、Dracula、Solarized、Nord 等配色中挑选，也可自定义终端配色。',
+          },
+        },
       },
       shortcuts: {
-        nav: '快捷键',
-        points: { groups: '四组键位', conflict: '冲突检测' },
+        nav: '自定义快捷键',
+        points: {
+          shortcuts: {
+            label: '自定义快捷键',
+            description: '按应用与窗口、页签与会话、内容操作和分屏布局分组自定义键位，支持搜索与冲突检测。',
+          },
+        },
       },
-      settings: {
-        nav: '设置',
-        points: { general: '通用设置', data: '数据与备份', ai: 'AI 助手设置' },
-      },
-      logs: {
-        nav: '日志',
-        points: { logs: '运行日志' },
+      backup: {
+        nav: '备份与恢复',
+        points: {
+          export: {
+            label: '导出加密备份',
+            description: '选择要备份的数据类别，设置密码并导出加密备份。',
+          },
+          restore: {
+            label: '从备份恢复',
+            description: '选择备份文件，输入备份密码并按导入流程恢复数据。',
+          },
+        },
       },
     },
   },
@@ -208,8 +350,8 @@ export default {
         a: '默认「询问审批」，每条命令都需你允许；「自动审批」只放行只读命令；「完全访问」需二次确认。执行记录保留在会话中，可回看。',
       },
       {
-        q: '支持哪些模型服务？',
-        a: '任何兼容 OpenAI 标准协议的服务商，以及 Ollama 等本地模型。可为模型设置上下文窗口、图片输入与思考模式，用量在界面实时可见。',
+        q: 'AI 助手支持接入哪些模型？',
+        a: '支持使用 OpenAI Chat Completions 或 Anthropic Messages 接口的云端服务，也可通过兼容接口连接 Ollama 等本地服务。在 AI 设置中选择接口类型、填写服务地址并添加模型。',
       },
       {
         q: '监控面板对服务器有什么要求？',

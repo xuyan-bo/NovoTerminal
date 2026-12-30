@@ -4,12 +4,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // 官网前端是独立工程：root 指向本目录，产物为 website/frontend/dist，由后端一体托管。
-// 截图素材位于仓库根 screenshots/，开发期需要把文件访问范围放宽到仓库根。
+// 截图素材在官网根目录之外，开发期需显式监听新增和移除。
 const websiteRoot = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = path.resolve(websiteRoot, '../..');
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    {
+      name: 'watch-tour-assets',
+      configureServer(server) {
+        server.watcher.add(path.join(repoRoot, 'screenshots'));
+      },
+    },
+  ],
   root: websiteRoot,
   resolve: {
     alias: {

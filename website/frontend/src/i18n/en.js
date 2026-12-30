@@ -1,6 +1,6 @@
 export default {
   meta: {
-    title: 'NovoTerminal — A terminal that thinks',
+    title: 'NovoTerminal · A terminal that thinks',
     description: 'NovoTerminal is an open-source desktop operations terminal: SSH, Telnet, SFTP, RDP and VNC share one asset and credential library, with a built-in AI assistant, live performance monitoring and a customizable dashboard. Data stays on your machine.',
   },
   nav: {
@@ -19,18 +19,20 @@ export default {
   },
   hero: {
     badge: 'v{version} released · Apache-2.0',
-    rot: ['A terminal that [[thinks]]', 'All protocols, [[one app]]', 'AI [[multi-asset ops]]', 'Efficient ops start [[here]]'],
+    titles: ['A terminal that [[thinks]]', 'All protocols, [[one app]]', 'AI [[multi-server operations]]', 'Efficient ops start [[here]]'],
     sub: 'Switch freely between Terminal and AI modes, with SSH, Telnet, SFTP, RDP and VNC managed in one place',
     primary: 'Download now',
     tour: 'Feature details',
     meta: ['Windows · macOS · Linux', 'x64 / arm64'],
     shotAlt: 'NovoTerminal screenshot: {alt}',
+    carousel: { label: 'Product demo carousel', previous: 'Previous screenshot', next: 'Next screenshot', goTo: 'Show {label}' },
     shots: {
-      home: { label: 'Dashboard', alt: 'Dashboard with assets and status overview' },
-      ai: { label: 'AI mode', alt: 'AI mode session' },
-      terminal: { label: 'Terminal', alt: 'SSH terminal with a custom color scheme' },
-      rdp: { label: 'RDP', alt: 'RDP remote desktop on the built-in engine' },
-      vnc: { label: 'VNC', alt: 'VNC remote desktop' },
+      home: { label: 'Dashboard', detail: 'Arrange widgets to see AI model usage and asset metrics on one screen.', alt: 'Dashboard with assets and status overview' },
+      ai: { label: 'AI mode', detail: 'Coordinate multiple assets to deploy and manage clusters with ease.', alt: 'AI mode session' },
+      terminal: { label: 'Terminal mode', detail: 'SSH terminal with a built-in AI sidebar and quick access to monitoring.', alt: 'SSH terminal with live performance monitoring' },
+      rdp: { label: 'RDP', detail: 'Connect directly to Windows desktops with your choice of RDP client.', alt: 'RDP remote desktop on the built-in engine' },
+      vnc: { label: 'VNC', detail: 'Quickly access and control a remote graphical desktop over VNC.', alt: 'VNC remote desktop' },
+      sftp: { label: 'SFTP', detail: 'Browse local and remote files side by side for efficient transfers.', alt: 'SFTP local and remote file panels' },
     },
   },
   features: {
@@ -57,15 +59,15 @@ export default {
       },
       {
         title: 'A dashboard you arrange',
-        body: 'Six widget types, drag to place and resize; reconnect to recent sessions in one click.',
+        body: 'Make the dashboard your own with six widget types you can drag into place and resize.',
         tag: '6 widget types',
         more: 'Dark, light and system themes · Multi-asset monitoring rotation · Local usage in view',
       },
       {
-        title: 'Live monitoring beside the terminal',
-        body: 'CPU, memory, disk and network sampled live right next to your session.',
-        tag: 'Linux · macOS · Windows',
-        more: 'Cores, load, partitions, disk I/O · Adjustable interval · Pauses on disconnect',
+        title: 'Personalization',
+        body: 'Switch between light and dark themes and customize the accent color and background.',
+        tag: 'Custom appearance',
+        more: 'Adjust interface fonts and zoom · Preview appearance changes instantly',
       },
       {
         title: 'SFTP file manager',
@@ -81,9 +83,9 @@ export default {
       },
       {
         title: 'Custom shortcuts',
-        body: 'Four shortcut groups, editable and conflict-checked before saving.',
+        body: 'Customize four shortcut groups and switch modes with a single keystroke.',
         tag: 'Four groups',
-        more: 'Terminal / app / split / window shortcuts · Toggle Terminal and AI modes in one key',
+        more: 'App and window / tab and session / content / split layout shortcuts · Toggle Terminal and AI modes in one key',
       },
       {
         title: 'Runtime logs and masking',
@@ -96,55 +98,195 @@ export default {
   tour: {
     eyebrow: 'PRODUCT TOUR',
     title: 'Feature tour',
-    shotAlt: 'NovoTerminal screenshot: {name} · {label}',
+    shotAlt: 'NovoTerminal screenshot · {name}',
     items: {
       home: {
         nav: 'Dashboard',
-        points: { dark: 'Dark theme', light: 'Light theme', layout: 'Custom layout' },
+        points: {
+          layout: {
+            label: 'Arrange dashboard widgets',
+            description: 'Hold the right mouse button to customize and add widgets, then drag to position or resize them on your dashboard.',
+          },
+          monitor: {
+            label: 'Multi-asset monitoring',
+            description: 'Add multiple assets to the dashboard and track each host’s live performance.',
+          },
+          widgets: {
+            label: 'Other widgets',
+            description: 'Add model usage, local resources, and other widgets from the widget library.',
+          },
+        },
       },
-      ai: {
-        nav: 'AI mode',
-        points: { chat: 'Chat and commands', multi: 'Multi-asset', plan: 'Plan mode & sub-agents', approval: 'Three approvals' },
+      credentials: {
+        nav: 'Credential management',
+        points: {
+          manage: {
+            label: 'Manage credentials',
+            description: 'Store frequently used credentials in the vault and reference them from assets.',
+          },
+          auth: {
+            label: 'System authentication',
+            description: 'Verify your identity through the operating system when viewing sensitive data such as passwords or private keys.',
+          },
+        },
+      },
+      assets: {
+        nav: 'Asset management',
+        points: {
+          groups: {
+            label: 'Nested groups',
+            description: 'Organize the asset tree into nested groups by environment, project, or purpose.',
+          },
+          sort: {
+            label: 'Drag to reorder',
+            description: 'Drag assets or groups within the asset tree to change their order.',
+          },
+          access: {
+            label: 'Manage assets',
+            description: 'Configure access methods such as SSH and RDP for the same asset.',
+          },
+        },
       },
       ssh: {
         nav: 'SSH terminal',
-        points: { terminal: 'Terminal & colors', search: 'Search & selection', jump: 'Jump host & forwarding' },
+        points: {
+          translate: {
+            label: 'AI translation',
+            description: 'Select terminal text and use AI translation to read the original and translated text side by side.',
+          },
+          explain: {
+            label: 'AI explanations',
+            description: 'Select a command or error and use AI explanations to understand it.',
+          },
+          search: {
+            label: 'Search terminal output',
+            description: 'Find keywords throughout the current terminal output and jump between matches.',
+          },
+          assistant: {
+            label: 'AI sidebar',
+            description: 'Ask the AI assistant questions beside the terminal while troubleshooting the current session.',
+          },
+          monitor: {
+            label: 'Monitoring sidebar',
+            description: 'See CPU, memory, disk, and network metrics beside an SSH session.',
+          },
+        },
+      },
+      ai: {
+        nav: 'AI mode',
+        points: {
+          multi: {
+            label: 'Multi-asset management',
+            description: 'Select multiple servers in one session to run parallel diagnostics or batch tasks.',
+          },
+          ask: {
+            label: 'Ask AI',
+            description: 'Ask about the current asset and see the analysis and answers in the conversation.',
+          },
+          plan: {
+            label: 'Plan mode',
+            description: 'Review task steps and see what is pending, in progress, or complete.',
+          },
+          agent: {
+            label: 'Subagents',
+            description: 'Delegate read-only diagnostics to parallel subagents and review their findings in the conversation.',
+          },
+        },
       },
       remote: {
-        nav: 'Remote desktop',
-        points: { rdp: 'Built-in RDP', rdpConfig: 'RDP settings', vnc: 'VNC desktop', vncConfig: 'VNC advanced settings' },
+        nav: 'VNC and RDP',
+        points: {
+          vnc: {
+            label: 'VNC remote desktop',
+            description: 'View and control a graphical desktop and switch to fullscreen when needed.',
+          },
+          rdp: {
+            label: 'RDP remote desktop',
+            description: 'Connect to a Windows desktop and control it in an app tab.',
+          },
+          rdpConfig: {
+            label: 'Choose an RDP client',
+            description: 'In advanced RDP settings, choose the built-in client or switch to mstsc or FreeRDP where available.',
+          },
+        },
       },
       sftp: {
-        nav: 'SFTP files',
-        points: { panel: 'Dual-pane files', queue: 'Transfer queue', edit: 'Online editing' },
+        nav: 'SFTP file management',
+        points: {
+          transfer: {
+            label: 'Dual-pane transfers and queue',
+            description: 'Drag files or folders between local and remote panes and manage transfers in one queue.',
+          },
+          edit: {
+            label: 'Edit remote files',
+            description: 'Open a remote file in a local editor and upload changes when you save.',
+          },
+        },
       },
-      monitor: {
-        nav: 'Monitoring',
-        points: { panel: 'Performance panel', rotate: 'Multi-asset rotation' },
+      workspace: {
+        nav: 'Split views and detachable tabs',
+        points: {
+          split: {
+            label: 'Split session views',
+            description: 'Arrange several sessions side by side or stacked in one window.',
+          },
+          detach: {
+            label: 'Detach and dock tabs',
+            description: 'Drag session tabs into separate windows or dock them back into the original window.',
+          },
+        },
       },
-      assets: {
-        nav: 'Assets & credentials',
-        points: { tree: 'Groups & asset tree', asset: 'Asset & access methods', credentials1: 'Credential manager', credentials2: 'System authentication' },
-      },
-      tabs: {
-        nav: 'Tabs & split',
-        points: { split: 'Tab split', detach: 'Detached window' },
+      models: {
+        nav: 'AI settings',
+        points: {
+          model: {
+            label: 'Model configuration',
+            description: 'Add model services by API type with their service URL and API key, and keep several providers configured.',
+          },
+          search: {
+            label: 'Web search',
+            description: 'Turn on web search, pick a search provider, and enter that provider\'s API key.',
+          },
+          approval: {
+            label: 'Approval rules',
+            description: 'Define allow, ask or deny rules by operation and matched resource, with built-in read-only protection for sensitive files.',
+          },
+        },
       },
       personalize: {
         nav: 'Personalization',
-        points: { colors: 'Palette', font: 'Font & zoom', scroll: 'Scrollback' },
+        points: {
+          theme: {
+            label: 'App theme',
+            description: 'Switch the interface between dark, light or system, adjust page zoom and UI font, and customize the accent color, background color and background image.',
+          },
+          terminal: {
+            label: 'Terminal colors',
+            description: 'Pick a scheme such as Xshell, Dracula, Solarized or Nord, or define your own terminal colors.',
+          },
+        },
       },
       shortcuts: {
-        nav: 'Shortcuts',
-        points: { groups: 'Four key groups', conflict: 'Conflict check' },
+        nav: 'Custom shortcuts',
+        points: {
+          shortcuts: {
+            label: 'Custom shortcuts',
+            description: 'Customize keys by group — app and windows, tabs and sessions, content, and split layout — with search and conflict detection.',
+          },
+        },
       },
-      settings: {
-        nav: 'Settings',
-        points: { general: 'General', data: 'Data & backups', ai: 'AI assistant' },
-      },
-      logs: {
-        nav: 'Logs',
-        points: { logs: 'Runtime logs' },
+      backup: {
+        nav: 'Backup and recovery',
+        points: {
+          export: {
+            label: 'Export an encrypted backup',
+            description: 'Choose what to back up, set a password, and export the encrypted file.',
+          },
+          restore: {
+            label: 'Restore from a backup',
+            description: 'Select a backup file, enter its password, and follow the import steps to restore your data.',
+          },
+        },
       },
     },
   },
@@ -208,8 +350,8 @@ export default {
         a: 'The default is “ask”, so every command needs your approval. “Auto” only passes read-only commands. “Full access” requires double confirmation. Every action stays in the conversation for review.',
       },
       {
-        q: 'Which model providers are supported?',
-        a: 'Any OpenAI-compatible provider and local models such as Ollama. Context window, image input and thinking mode are configurable, and usage is visible in the UI.',
+        q: 'Which models can I connect to the AI assistant?',
+        a: 'Connect to cloud services that use OpenAI Chat Completions or Anthropic Messages, or to local services such as Ollama through a compatible API. In AI settings, choose the API type, enter the service URL, and add your model.',
       },
       {
         q: 'What does the monitoring panel need on the server?',

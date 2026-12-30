@@ -40,7 +40,7 @@
 
 <div align="center">
   <img src="screenshots/home-dark.png" alt="深色主题首页" width="49%" />
-  <img src="screenshots/home-light.png" alt="浅色主题首页" width="49%" />
+  <img src="screenshots/home-light.avif" alt="浅色主题首页" width="49%" />
 </div>
 
 #### 2. 凭证管理
@@ -74,8 +74,8 @@
 
 <div align="center">
   <img src="screenshots/ssh-2.png" alt="SSH 监控面板" width="49%" />
-  <img src="screenshots/ssh-3.png" alt="SSH Agent 运维助手" width="49%" />
-  <img src="screenshots/ssh-1.png" alt="SSH 终端配色" width="49%" />
+  <img src="screenshots/ssh-3.avif" alt="SSH Agent 运维助手" width="49%" />
+  <img src="screenshots/ssh-1.avif" alt="SSH 终端配色" width="49%" />
 </div>
 
 #### 6. RDP 协议
@@ -83,7 +83,7 @@
 支持多种引擎可选，内置 IronRDP 引擎，支持 mstsc、wfreerdp 客户端访问，多平台随心配。
 
 <div align="center">
-  <img src="screenshots/rdp-1.png" alt="RDP 内置引擎桌面" width="49%" />
+  <img src="screenshots/rdp-1.avif" alt="RDP 内置引擎桌面" width="49%" />
   <img src="screenshots/rdp-2.png" alt="RDP 外部客户端桌面" width="40%" />
   <img src="screenshots/rdp-3.png" alt="RDP 客户端程序配置" width="49%" />
 </div>
@@ -93,7 +93,7 @@
 Linux 共享桌面。
 
 <div align="center">
-  <img src="screenshots/vnc-1.png" alt="VNC 远程桌面" width="49%" />
+  <img src="screenshots/vnc-1.avif" alt="VNC 远程桌面" width="49%" />
   <img src="screenshots/vnc-2.png" alt="VNC 高级设置" width="33%" />
 </div>
 
@@ -102,7 +102,7 @@ Linux 共享桌面。
 支持在线文件编辑，文件及文件夹传输，目标服务器多页签管理。
 
 <div align="center">
-  <img src="screenshots/sftp.png" alt="SFTP 文件管理" width="80%" />
+  <img src="screenshots/sftp.avif" alt="SFTP 文件管理" width="80%" />
 </div>
 
 #### 9. 百变页签栏
@@ -234,7 +234,7 @@ The home screen is a draggable, resizable dashboard that starts with five widget
 
 <div align="center">
   <img src="screenshots/home-dark.png" alt="Home, dark theme" width="49%" />
-  <img src="screenshots/home-light.png" alt="Home, light theme" width="49%" />
+  <img src="screenshots/home-light.avif" alt="Home, light theme" width="49%" />
 </div>
 
 #### 2. Credential management
@@ -268,8 +268,8 @@ Custom terminal colour schemes, plus a built-in monitoring panel and the Agent o
 
 <div align="center">
   <img src="screenshots/ssh-2.png" alt="SSH monitoring panel" width="49%" />
-  <img src="screenshots/ssh-3.png" alt="SSH Agent assistant" width="49%" />
-  <img src="screenshots/ssh-1.png" alt="SSH terminal theme" width="49%" />
+  <img src="screenshots/ssh-3.avif" alt="SSH Agent assistant" width="49%" />
+  <img src="screenshots/ssh-1.avif" alt="SSH terminal theme" width="49%" />
 </div>
 
 #### 6. RDP
@@ -277,7 +277,7 @@ Custom terminal colour schemes, plus a built-in monitoring panel and the Agent o
 Several engines to pick from: the built-in IronRDP engine together with the mstsc and wfreerdp clients — configure freely on every platform.
 
 <div align="center">
-  <img src="screenshots/rdp-1.png" alt="Built-in RDP desktop" width="49%" />
+  <img src="screenshots/rdp-1.avif" alt="Built-in RDP desktop" width="49%" />
   <img src="screenshots/rdp-2.png" alt="External RDP client window" width="40%" />
   <img src="screenshots/rdp-3.png" alt="RDP client settings" width="49%" />
 </div>
@@ -287,7 +287,7 @@ Several engines to pick from: the built-in IronRDP engine together with the msts
 Shared Linux desktops.
 
 <div align="center">
-  <img src="screenshots/vnc-1.png" alt="VNC desktop" width="49%" />
+  <img src="screenshots/vnc-1.avif" alt="VNC desktop" width="49%" />
   <img src="screenshots/vnc-2.png" alt="VNC advanced settings" width="33%" />
 </div>
 
@@ -296,7 +296,7 @@ Shared Linux desktops.
 Edit files online, transfer files and whole folders, and manage several target servers through tabs.
 
 <div align="center">
-  <img src="screenshots/sftp.png" alt="SFTP file management" width="80%" />
+  <img src="screenshots/sftp.avif" alt="SFTP file management" width="80%" />
 </div>
 
 #### 9. Flexible tab bar

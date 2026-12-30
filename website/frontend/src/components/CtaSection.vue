@@ -1,5 +1,5 @@
 <template>
-  <section class="cta" id="opensource">
+  <section class="section cta" id="opensource">
     <div class="wrap cta-in rv">
       <div class="eyebrow">{{ $t('cta.eyebrow') }}</div>
       <h2>{{ $t('cta.title') }}</h2>
